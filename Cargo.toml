@@ -18,7 +18,7 @@ gpu = ["vulkan"]
 vulkan = []
 
 [dependencies]
-kairux-macros = { path = "macros" }
+kairux-macros = { version = "0.0.4", path = "macros" }
 
 [workspace]
 members = ["macros"]
