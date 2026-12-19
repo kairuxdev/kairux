@@ -4,6 +4,13 @@ version = "0.0.4"
 rust-version = "1.88"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+description = "Independent Rust UI framework: own runtime, layout engine, CPU/Vulkan renderers and typography engine. Zero external production dependencies."
+documentation = "https://docs.rs/kairux"
+repository = "https://github.com/kairuxdev/kairux"
+homepage = "https://github.com/kairuxdev/kairux"
+readme = "README.md"
+keywords = ["gui", "ui-framework", "rendering", "vulkan", "typography"]
+categories = ["gui", "rendering::engine"]
 
 [features]
 default = []
