@@ -67,6 +67,27 @@ use crate::{
 /// a 4K display may still have a small logical viewport.
 /// `scale` is the requested integer density for desktop
 /// hosts until a host reports a measured density.
+///
+/// # Declarative text form
+///
+/// The canonical text syntax is one `key: value` entry per
+/// line (quoted strings welcome for free text):
+///
+/// ```text
+/// title: "My App"
+/// theme: dark
+/// font: roboto
+/// backend: cpu
+/// width: 800
+/// height: 600
+/// scale: 2
+/// ```
+///
+/// The legacy `key = value` spelling is still accepted so
+/// existing projects (including old `window.rc` contents)
+/// keep parsing unchanged. Keys are `title`, `width`,
+/// `height`, `scale`, `theme`, `font` and `backend`;
+/// `#` starts a comment line.
 pub struct AppConfig {
     title: CString,
     width: usize,
@@ -258,6 +279,44 @@ impl Default for AppConfig {
     }
 }
 
+/// Strips one pair of surrounding double quotes from a
+/// config value, processing the usual backslash escapes
+/// (`\"`, `\\`, `\n`, `\t`, `\r`). Unquoted values pass
+/// through unchanged (legacy form); a lone or unterminated
+/// quote is an error rather than a silent literal.
+fn unquote_value(value: &str, invalid: &mut dyn FnMut(&str) -> io::Error) -> io::Result<String> {
+    if !value.starts_with('"') {
+        return Ok(value.to_string());
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value[1..].chars();
+    loop {
+        match chars.next() {
+            None => return Err(invalid("unterminated quoted value")),
+            Some('"') => {
+                let rest: String = chars.collect();
+                if rest.trim().is_empty() {
+                    return Ok(out);
+                }
+                return Err(invalid("unexpected text after closing quote"));
+            }
+            Some('\\') => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => return Err(invalid("unterminated quoted value")),
+            },
+            Some(ch) => out.push(ch),
+        }
+    }
+}
+
 impl FromStr for AppConfig {
     type Err = io::Error;
 
@@ -278,11 +337,22 @@ impl FromStr for AppConfig {
                     format!("app.rc, line {}: {message}", index + 1),
                 )
             };
-            let (key, value) = line
-                .split_once('=')
-                .ok_or_else(|| invalid("use key = value"))?;
+            // Canonical separator is ":" (see the type docs);
+            // "=" remains accepted for legacy configurations.
+            // A legacy line has its "=" before any ":" inside
+            // the value (e.g. `title = App: Pro`), so pick the
+            // separator that comes first.
+            let (colon_at, equals_at) = (line.find(':'), line.find('='));
+            let (key, value) = match (colon_at, equals_at) {
+                (Some(c), Some(e)) if e < c => line.split_once('=').expect("both present"),
+                (Some(_), _) => line.split_once(':').expect("both present"),
+                (None, Some(_)) => line.split_once('=').expect("both present"),
+                (None, None) => {
+                    return Err(invalid("use key: value (or legacy key = value)"));
+                }
+            };
             let key = key.trim();
-            let value = value.trim();
+            let value = unquote_value(value.trim(), &mut |message| invalid(message))?;
             if !seen.insert(key) {
                 return Err(invalid("duplicate key"));
             }
@@ -307,17 +377,17 @@ impl FromStr for AppConfig {
                     config.scale = dimension()?;
                     config.scale_explicit = true;
                 }
-                "theme" => match value {
+                "theme" => match value.as_str() {
                     "light" => mode = ThemeMode::Light,
                     "dark" => mode = ThemeMode::Dark,
                     "system" => mode = ThemeMode::System,
                     _ => return Err(invalid("theme accepts light, dark or system")),
                 },
-                "font" => match value {
+                "font" => match value.as_str() {
                     "roboto" => font = FontFamily::Roboto,
                     _ => return Err(invalid("font accepts roboto")),
                 },
-                "backend" => match value {
+                "backend" => match value.as_str() {
                     "auto" => config.backend_preference = crate::BackendPreference::Auto,
                     "cpu" => config.backend_preference = crate::BackendPreference::Cpu,
                     "gpu" => config.backend_preference = crate::BackendPreference::Gpu,
