@@ -350,6 +350,7 @@ fn app_macro_declares_settings_and_home_like_flutter() {
 #[test]
 fn app_macro_accepts_title_and_theme_expressions_and_defaults() {
     let minimal = app! {
+        locale: "fr",
         home: Scaffold {
             title: "Minimal"
             Text("body") { size: 16 }
@@ -357,6 +358,7 @@ fn app_macro_accepts_title_and_theme_expressions_and_defaults() {
     };
     let config = Application::config(&minimal).unwrap();
     assert_eq!(config.title().to_str().unwrap(), "K A I R U X");
+    assert_eq!(config.locale(), Some("fr"));
 
     let explicit = app! {
         title: format!("Custom {}", 1),
@@ -419,12 +421,14 @@ impl AppRoutes {
                     .service::<Greeter>()
                     .map(|greeter| greeter.0)
                     .unwrap_or("missing");
+                let locale = ctx.locale().to_string();
                 let go = get.clone();
                 let missing = get.clone();
                 ui!(ctx;
                     Column {
                         spacing: 8
                         Text(greeting) { size: 14 }
+                        Text(locale) { size: 14 }
                         Text(slogan) { size: 14 }
                         Text("home page") { size: 20 }
                         Button("Go about") {
@@ -473,13 +477,16 @@ fn app_macro_getx_pages_bindings_and_named_routes() {
     let app = app! {
         title: "Routed App",
         theme: light,
+        locale: "es_co",
         initial_binding: AppBindings,
         initial_route: AppRoutes::initial(),
         pages: AppRoutes::pages(),
         unknown_route: not_found_page,
     };
 
-    let mut runtime = Runtime::new(config(), app).unwrap();
+    let resolved = Application::config(&app).unwrap();
+    assert_eq!(resolved.locale(), Some("es-CO"));
+    let mut runtime = Runtime::new(resolved, app).unwrap();
     let labels = |runtime: &Runtime<_>| -> Vec<String> {
         runtime
             .semantics_tree()
@@ -510,6 +517,7 @@ fn app_macro_getx_pages_bindings_and_named_routes() {
         initial.iter().any(|label| label == "hello from service"),
         "{initial:?}"
     );
+    assert!(initial.iter().any(|label| label == "es-CO"), "{initial:?}");
     assert!(
         initial.iter().any(|label| label == "binding slogan"),
         "{initial:?}"
@@ -740,6 +748,11 @@ fn invalid_declarations_fail_with_targeted_diagnostics() {
             "app duplicate title",
             "pub fn app() -> impl Application { app! { title: \"a\", title: \"b\", home: Scaffold { Text(\"x\") {} } } }",
             "duplicate `title:` in app!",
+        ),
+        (
+            "app duplicate locale",
+            "pub fn app() -> impl Application { app! { locale: \"es\", locale: \"en\", home: Scaffold { Text(\"x\") {} } } }",
+            "duplicate `locale:` in app!",
         ),
         (
             "app duplicate initial_binding",

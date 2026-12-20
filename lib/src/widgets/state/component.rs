@@ -43,6 +43,8 @@ pub(crate) struct RetainedRegistration {
     pub factory: RetainedFactory,
     /// Resolved theme at declaration (local inheritance snapshot).
     pub theme: MaterialTheme,
+    /// Resolved locale at declaration.
+    pub locale: String,
     /// App service snapshot at declaration.
     pub services: Option<ServiceRegistry>,
     /// Scoped service overrides active at declaration.
@@ -58,6 +60,7 @@ pub(crate) struct RetainedRegion {
     pub parent: Option<WidgetKey>,
     pub factory: RetainedFactory,
     pub theme: MaterialTheme,
+    pub locale: String,
     pub services: Option<ServiceRegistry>,
     pub scoped_services: Vec<(TypeId, Arc<dyn Any + Send + Sync>)>,
     pub overlay_depth: usize,
@@ -86,6 +89,7 @@ pub(crate) fn regions_from_outcome(
                     parent: registration.parent.clone(),
                     factory: registration.factory.clone(),
                     theme: registration.theme.clone(),
+                    locale: registration.locale.clone(),
                     services: registration.services.clone(),
                     scoped_services: registration.scoped_services.clone(),
                     overlay_depth: registration.overlay_depth,
@@ -241,6 +245,7 @@ impl BuildContext<'_> {
             key: key.clone(),
             factory: Arc::new(factory),
             theme: self.theme().clone(),
+            locale: self.locale().to_string(),
             services: self.services.clone(),
             scoped_services: self.scoped_services.clone(),
             overlay_depth: self.overlay_depth,

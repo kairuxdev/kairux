@@ -77,9 +77,9 @@ pub use material::MaterialTheme;
 /// `docs/modernization/public-api-spec.md` §Themes.
 pub use material::MaterialTheme as Theme;
 pub use runtime::{
-    AppConfig, Application, AsyncValue, CancellationToken, CursorKind, DensitySource, KeyChord,
-    KeyCode, KeyModifiers, PointerDevice, Runtime, ServiceRegistry, SurfaceMetrics, TaskHandle,
-    TaskHub,
+    AppConfig, Application, AsyncValue, CancellationToken, CursorKind, DEFAULT_LOCALE,
+    DensitySource, KeyChord, KeyCode, KeyModifiers, PointerDevice, Runtime, ServiceRegistry,
+    SurfaceMetrics, TaskHandle, TaskHub, normalize_locale,
 };
 pub use state::State;
 pub use typography::{
@@ -128,8 +128,9 @@ pub mod prelude {
     pub use crate::core::{BoxConstraints, EdgePadding, Insets, Length, OverflowPolicy};
     pub use crate::material::{MaterialApp, MaterialTheme, Scaffold};
     pub use crate::runtime::{
-        AppConfig, Application, Bindings, CursorKind, KeyChord, KeyCode, KeyModifiers,
-        PointerDevice, PointerId, Runtime, ServiceRegistry, SurfaceMetrics,
+        AppConfig, Application, Bindings, CursorKind, DEFAULT_LOCALE, KeyChord, KeyCode,
+        KeyModifiers, PointerDevice, PointerId, Runtime, ServiceRegistry, SurfaceMetrics,
+        normalize_locale,
     };
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
     pub use crate::{app, ui};

@@ -319,6 +319,11 @@ pub fn app() -> impl Application {
   (the initial window title; hosts apply it at creation, it
   is not hot-reactive), `theme: light | dark | system`
   (`Home::theme_mode`) or `theme: <expr>` (`Home::theme`),
+  `locale: <expr>` (`Home::locale`, evaluated once at
+  declaration: normalized BCP 47 (`es_co` -> `es-CO`),
+  resolved explicit > host system locale > `en` fallback,
+  and read in builds with `ctx.locale()` — the framework
+  ships no dictionary format),
   `initial_binding: <expr>` (`Home::initial_binding`: a
   `Bindings` value such as `AppBindings`; optional — its
   `dependencies` run once with the runtime
@@ -373,7 +378,7 @@ pub fn app() -> impl Application {
   hooks that `Home` does not model keep implementing
   `Application` directly.
 - Diagnostics mirror `ui!`: missing root, duplicate
-  `title:`/`theme:`/`initial_binding:`/`initial_route:`/`pages:`/`unknown_route:`,
+  `title:`/`theme:`/`locale:`/`initial_binding:`/`initial_route:`/`pages:`/`unknown_route:`,
   mutually exclusive `home:`/`pages:` roots, unpaired
   routing headers, unterminated `let`, unknown header tokens
   and all component diagnostics from `ui!`.

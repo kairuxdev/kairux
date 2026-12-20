@@ -81,6 +81,7 @@ pub fn render_app(config: &AppConfig, application: &impl Application) -> io::Res
     let mut store = crate::widgets::StateStore::default();
     let mut ctx = crate::widgets::BuildContext::new(&mut store);
     ctx.set_theme(config.theme().clone());
+    ctx.set_locale(config.resolved_locale(None));
     let root = application.build_with_context(config.theme(), &mut ctx);
     ctx.finish(&root)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -327,6 +328,14 @@ where
         self
     }
 
+    /// Application locale override (BCP 47; normalized by
+    /// `AppConfig::with_locale`). Pages read the resolved
+    /// value with `BuildContext::locale`.
+    pub fn locale(mut self, locale: impl Into<String>) -> Self {
+        self.config = self.config.with_locale(locale);
+        self
+    }
+
     /// Window title override.
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.config = self.config.with_title(title);
@@ -386,6 +395,7 @@ where
         let mut store = StateStore::default();
         let mut ctx = BuildContext::new(&mut store);
         ctx.set_theme(theme.clone());
+        ctx.set_locale(self.config.resolved_locale(None));
         (self.home)(&mut ctx)
     }
 
@@ -432,6 +442,34 @@ mod tests {
         // so old unquoted titles containing colons still parse.
         let legacy_colon: AppConfig = "title = App: Pro\nwidth = 320\n".parse().unwrap();
         assert_eq!(legacy_colon.title().to_str().unwrap(), "App: Pro");
+    }
+
+    /// Locale resolution: explicit > system > framework
+    /// fallback, with BCP 47-basic normalization at
+    /// construction (`es_co` -> `es-CO`).
+    #[test]
+    fn locale_resolves_explicit_then_system_then_fallback() {
+        use crate::runtime::{DEFAULT_LOCALE, normalize_locale};
+
+        assert_eq!(normalize_locale("es_co"), "es-CO");
+        assert_eq!(normalize_locale("EN-us"), "en-US");
+        assert_eq!(normalize_locale("zh-hans"), "zh-Hans");
+        assert_eq!(normalize_locale("  es  "), "es");
+        assert_eq!(normalize_locale(""), "");
+
+        let explicit = AppConfig::default().with_locale("es_co");
+        assert_eq!(explicit.locale(), Some("es-CO"));
+        assert_eq!(explicit.resolved_locale(Some("en-US")), "es-CO");
+        assert_eq!(explicit.resolved_locale(None), "es-CO");
+
+        let unset = AppConfig::default();
+        assert_eq!(unset.locale(), None);
+        assert_eq!(unset.resolved_locale(Some("en_us")), "en-US");
+        assert_eq!(unset.resolved_locale(None), DEFAULT_LOCALE);
+
+        let parsed: AppConfig = "locale: es_co\n".parse().unwrap();
+        assert_eq!(parsed.locale(), Some("es-CO"));
+        assert_eq!(parsed.resolved_locale(None), "es-CO");
     }
 
     /// Legacy `key = value` spelling stays fully supported

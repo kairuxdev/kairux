@@ -1065,6 +1065,10 @@ pub struct BuildContext<'store> {
     /// Host-reported system appearance for this build
     /// (M07.1; installed by the Runtime, `None` = unknown).
     system_dark: Option<bool>,
+    /// Resolved application locale for this build
+    /// (installed by the Runtime from `AppConfig`;
+    /// default `en` for ephemeral contexts).
+    locale: String,
     /// Interaction-identity diagnostics raised this build
     /// (API-21 counter; interior because widget snapshot
     /// builds receive `&BuildContext`).
@@ -1167,6 +1171,7 @@ impl<'store> BuildContext<'store> {
             callbacks: HashMap::new(),
             root_theme: MaterialTheme::light(),
             system_dark: None,
+            locale: crate::runtime::DEFAULT_LOCALE.to_string(),
             interaction_warnings: std::cell::Cell::new(0),
             overlays: Vec::new(),
             theme_stack: Vec::new(),
@@ -1521,6 +1526,27 @@ impl<'store> BuildContext<'store> {
 
     pub(crate) fn set_system_dark(&mut self, dark: Option<bool>) {
         self.system_dark = dark;
+    }
+
+    /// Resolved application locale for this build (BCP 47,
+    /// already normalized): explicit `locale:` wins, then
+    /// the host system locale, then the framework fallback.
+    /// Apps switch their own texts with a plain `match` on
+    /// this value; the framework ships no dictionary format.
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    /// Installs the resolved locale of this context (the
+    /// Runtime does it before every build from `AppConfig`;
+    /// manual previews can do it explicitly).
+    pub fn set_locale(&mut self, locale: impl Into<String>) {
+        let normalized = crate::runtime::normalize_locale(&locale.into());
+        self.locale = if normalized.is_empty() {
+            crate::runtime::DEFAULT_LOCALE.to_string()
+        } else {
+            normalized
+        };
     }
 
     /// Records an interaction-identity diagnostic for this

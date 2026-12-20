@@ -372,6 +372,7 @@ impl<A: Application> Runtime<A> {
             previous_detectors: std::collections::HashMap::new(),
             scroll_metrics: std::collections::HashMap::new(),
             system_dark: None,
+            locale: config.resolved_locale(None),
             scroll_offsets: scroll_offsets.clone(),
             painted_rects: painted_rects.clone(),
             focused: None,

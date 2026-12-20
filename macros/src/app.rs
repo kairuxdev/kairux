@@ -35,6 +35,9 @@
 //! - `theme: light | dark | system` — appearance mode
 //!   (`Home::theme_mode`, resolved by the runtime). Any other
 //!   expression calls `Home::theme(<expr>)`.
+//! - `locale: <expr>` — application locale (`Home::locale`):
+//!   evaluated once at declaration; pages read the resolved
+//!   value with `ctx.locale()`.
 //! - `initial_binding: <expr>` — app-scoped bindings
 //!   (`Home::initial_binding`): a `Bindings` value such as
 //!   `AppBindings`. Its `dependencies` run once before the
@@ -103,6 +106,7 @@ fn is_punct_at(trees: &[TokenTree], at: usize, ch: char) -> bool {
 fn is_header_start(trees: &[TokenTree], at: usize) -> bool {
     prop_at(trees, at, "title")
         || prop_at(trees, at, "theme")
+        || prop_at(trees, at, "locale")
         || prop_at(trees, at, "initial_binding")
         || prop_at(trees, at, "initial_route")
         || prop_at(trees, at, "pages")
@@ -151,6 +155,7 @@ enum ThemeValue {
 struct ParsedApp {
     title: Option<TokenStream>,
     theme: Option<ThemeValue>,
+    locale: Option<TokenStream>,
     initial_binding: Option<TokenStream>,
     initial_route: Option<TokenStream>,
     pages: Option<TokenStream>,
@@ -172,6 +177,8 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
     let mut title_seen: Option<Span> = None;
     let mut theme: Option<ThemeValue> = None;
     let mut theme_seen: Option<Span> = None;
+    let mut locale: Option<TokenStream> = None;
+    let mut locale_seen: Option<Span> = None;
     let mut initial_binding: Option<TokenStream> = None;
     let mut initial_binding_seen: Option<Span> = None;
     let mut initial_route: Option<TokenStream> = None;
@@ -228,6 +235,16 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
                 },
                 _ => ThemeValue::Expr(value),
             });
+            continue;
+        }
+        if prop_at(&trees, at, "locale") {
+            let name_span = span_at(&trees, at);
+            if let Some(first) = locale_seen {
+                return Err(err("duplicate `locale:` in app!", first));
+            }
+            locale_seen = Some(name_span);
+            at += 2;
+            locale = Some(collect_value(&trees, &mut at, "locale")?);
             continue;
         }
         if prop_at(&trees, at, "initial_binding") {
@@ -291,7 +308,7 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
             continue;
         }
         return Err(err(
-            "unexpected token in app!; expected `title:`, `theme:`, `initial_binding:`, `initial_route:`, `pages:`, `unknown_route:`, `let` state or `home:`",
+            "unexpected token in app!; expected `title:`, `theme:`, `locale:`, `initial_binding:`, `initial_route:`, `pages:`, `unknown_route:`, `let` state or `home:`",
             span_at(&trees, at),
         ));
     }
@@ -332,6 +349,7 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
     Ok(ParsedApp {
         title,
         theme,
+        locale,
         initial_binding,
         initial_route,
         pages,
@@ -416,6 +434,10 @@ pub fn expand_app(input: TokenStream) -> Result<TokenStream, Vec<Diag>> {
                 out.extend(std::iter::once(group(Delimiter::Parenthesis, expr)));
             }
         }
+    }
+    if let Some(locale) = parsed.locale {
+        out.extend(parse_static(".locale"));
+        out.extend(std::iter::once(group(Delimiter::Parenthesis, locale)));
     }
     if let Some(binding) = parsed.initial_binding {
         out.extend(parse_static(".initial_binding"));

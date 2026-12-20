@@ -86,8 +86,50 @@ use crate::{
 /// The legacy `key = value` spelling is still accepted so
 /// existing projects (including old `window.rc` contents)
 /// keep parsing unchanged. Keys are `title`, `width`,
-/// `height`, `scale`, `theme`, `font` and `backend`;
+/// `height`, `scale`, `theme`, `font`, `locale` and `backend`;
 /// `#` starts a comment line.
+/// Deterministic locale fallback when neither the app nor
+/// the host supplies one (English-first policy).
+pub const DEFAULT_LOCALE: &str = "en";
+
+/// Normalizes a BCP 47-basic locale tag: trims whitespace,
+/// converts `_` separators to `-`, lowercases the language
+/// subtag, uppercases a two-letter region (`es-co` ->
+/// `es-CO`), titlecases a four-letter script (`zh-hans` ->
+/// `zh-Hans`) and lowercases everything else. Empty input
+/// normalizes to empty (callers treat it as unset).
+pub fn normalize_locale(value: &str) -> String {
+    let cleaned: String = value
+        .trim()
+        .chars()
+        .map(|c| if c == '_' { '-' } else { c })
+        .collect();
+    cleaned
+        .split('-')
+        .enumerate()
+        .map(|(index, part)| {
+            if index == 0 {
+                part.to_ascii_lowercase()
+            } else if part.len() == 2 && part.chars().all(|c| c.is_ascii_alphabetic()) {
+                part.to_ascii_uppercase()
+            } else if part.len() == 4 && part.chars().all(|c| c.is_ascii_alphabetic()) {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => {
+                        first.to_ascii_uppercase().to_string()
+                            + &chars.as_str().to_ascii_lowercase()
+                    }
+                    None => String::new(),
+                }
+            } else {
+                part.to_ascii_lowercase()
+            }
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 #[derive(Clone)]
 pub struct AppConfig {
     title: CString,
@@ -105,6 +147,10 @@ pub struct AppConfig {
     /// (`with_theme`): explicit themes win over `ThemeMode`
     /// resolution (including system appearance changes).
     theme_explicit: bool,
+    /// Explicit application locale (BCP 47, normalized at
+    /// construction): `None` resolves from the system locale
+    /// when a host reports one, else the framework fallback.
+    locale: Option<String>,
     backend_preference: crate::BackendPreference,
 }
 
@@ -207,6 +253,39 @@ impl AppConfig {
         self.theme_explicit
     }
 
+    /// Explicitly configured locale (normalized BCP 47), if
+    /// any. Builds read the resolved value through
+    /// `BuildContext::locale` instead of this raw setting.
+    pub fn locale(&self) -> Option<&str> {
+        self.locale.as_deref()
+    }
+
+    /// Sets the application locale (builder style): the
+    /// value is normalized (see [`normalize_locale`]); an
+    /// empty value clears the explicit locale.
+    pub fn with_locale(mut self, locale: impl Into<String>) -> Self {
+        let normalized = normalize_locale(&locale.into());
+        self.locale = (!normalized.is_empty()).then_some(normalized);
+        self
+    }
+
+    /// Deterministic locale resolution: explicit locale
+    /// wins, then the host-reported system locale (when a
+    /// host supplies one), then the framework fallback
+    /// ([`DEFAULT_LOCALE`]). All inputs are normalized.
+    pub fn resolved_locale(&self, system: Option<&str>) -> String {
+        if let Some(locale) = &self.locale {
+            return locale.clone();
+        }
+        if let Some(system) = system {
+            let normalized = normalize_locale(system);
+            if !normalized.is_empty() {
+                return normalized;
+            }
+        }
+        DEFAULT_LOCALE.to_string()
+    }
+
     /// Effective theme for a host-reported system appearance
     /// (`None` = unavailable: deterministic light fallback
     /// for `System`). Typography family of the configured
@@ -275,6 +354,7 @@ impl Default for AppConfig {
             theme: MaterialTheme::light(),
             theme_mode: ThemeMode::Light,
             theme_explicit: false,
+            locale: None,
             backend_preference: crate::BackendPreference::Auto,
         }
     }
@@ -388,6 +468,13 @@ impl FromStr for AppConfig {
                     "roboto" => font = FontFamily::Roboto,
                     _ => return Err(invalid("font accepts roboto")),
                 },
+                "locale" => {
+                    let normalized = normalize_locale(&value);
+                    if normalized.is_empty() {
+                        return Err(invalid("empty locale"));
+                    }
+                    config.locale = Some(normalized);
+                }
                 "backend" => match value.as_str() {
                     "auto" => config.backend_preference = crate::BackendPreference::Auto,
                     "cpu" => config.backend_preference = crate::BackendPreference::Cpu,
@@ -933,6 +1020,10 @@ struct BuildShared {
     /// Host-reported system appearance for this build
     /// (M07.1 ThemeMode::System resolution input).
     system_dark: Option<bool>,
+    /// Resolved application locale for this build
+    /// (explicit > system > fallback; installed from
+    /// `AppConfig` at runtime construction).
+    locale: String,
     /// Scroll offsets snapshot for this build.
     scroll_offsets: std::collections::HashMap<crate::ScrollId, usize>,
     /// Painted button rects snapshot for this build
@@ -959,6 +1050,7 @@ fn build_with_store<A: Application>(
 ) -> Result<(View, BuildOutcome), StateError> {
     let mut ctx = BuildContext::new(store);
     ctx.set_theme(theme.clone());
+    ctx.set_locale(shared.locale.clone());
     ctx.set_system_dark(shared.system_dark);
     ctx.set_pending_arc(shared.pending.clone());
     ctx.set_dirty_shared(shared.dirty.clone(), shared.dirty_snapshot.clone());
@@ -2029,6 +2121,7 @@ impl<A: Application> Runtime<A> {
                         .collect(),
                     scroll_metrics: self.scroll_metrics_map(),
                     system_dark: self.system_dark,
+                    locale: self.config.resolved_locale(None),
                     scroll_offsets: scroll_offsets.clone(),
                     painted_rects: painted_rects.clone(),
                     focused,

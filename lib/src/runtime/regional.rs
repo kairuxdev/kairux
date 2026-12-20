@@ -415,6 +415,7 @@ impl<A: Application> Runtime<A> {
 
         let mut ctx = BuildContext::new(store);
         ctx.set_theme(region.theme.clone());
+        ctx.set_locale(region.locale.clone());
         if let Some(services) = &region.services {
             ctx.set_services(services.clone());
         }
