@@ -134,8 +134,8 @@ pub mod prelude {
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
     pub use crate::{app, ui};
     pub use crate::widgets::{
-        AdaptiveGrid, Align, AspectClass, AspectRatio, Breakpoints, BuildContext, Button, Card,
-        Center, Column, Computed, ConstrainedBox, Container, CtxWidget, Expanded, Flexible,
+        AdaptiveGrid, Align, AppBar, AspectClass, AspectRatio, Breakpoints, BuildContext, Button,
+        Card, Center, Column, Computed, ConstrainedBox, Container, CtxWidget, Expanded, Flexible,
         GestureDetector, GestureEvent, HeightBreakpoints, HeightClass, LayoutBuilder, Orientation,
         Padding, Positioned, Responsive, Row, SafeArea, ScrollBar, ScrollController, ScrollMetrics,
         ScrollView, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription, Text, Transform,

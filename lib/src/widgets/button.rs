@@ -6,6 +6,7 @@ use super::style::{
 };
 use super::{DefaultButtonTemplate, Text, Widget};
 use crate::material::MaterialTheme;
+use crate::runtime::CursorKind;
 use crate::{ButtonId, Color, TextStyle, View};
 
 /// Legacy default label color (kept for unstyled buttons).
@@ -44,6 +45,7 @@ pub struct Button {
     template: Option<Box<dyn ButtonTemplate>>,
     transparent_default: bool,
     semantics_label: Option<String>,
+    cursor: Option<CursorKind>,
     modifiers: ViewModifiers,
 }
 
@@ -65,6 +67,7 @@ impl Button {
             template: None,
             transparent_default: false,
             semantics_label: None,
+            cursor: None,
             modifiers: ViewModifiers::default(),
         }
     }
@@ -184,6 +187,15 @@ impl Button {
     /// buttons need this to join the semantics tree.
     pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
         self.semantics_label = Some(label.into());
+        self
+    }
+
+    /// System cursor shown while this button is hovered
+    /// (Phase 07G). Unset keeps the runtime default
+    /// (`Pointer` over enabled buttons); `Default` keeps the
+    /// ordinary arrow for apps that do not want a cursor change.
+    pub fn cursor(mut self, kind: CursorKind) -> Self {
+        self.cursor = Some(kind);
         self
     }
 
@@ -408,6 +420,12 @@ impl Widget for Button {
         // The inherent snapshot build (hover/focus state
         // merging, Phase 07G) is the context-aware path;
         // the pure build() above remains for ctx-free use.
-        Button::build_with_context(self, ctx)
+        let id = self.id;
+        let cursor = self.cursor;
+        let view = Button::build_with_context(self, ctx);
+        if let (Some(id), Some(kind)) = (id, cursor) {
+            ctx.set_cursor(id, kind);
+        }
+        view
     }
 }

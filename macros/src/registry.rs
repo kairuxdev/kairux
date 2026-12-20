@@ -272,6 +272,7 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
                 p("text_color"),
                 p("text_style"),
                 p("semantics_label"),
+                p("cursor"),
                 p("variant"),
                 p("themed"),
                 p("child"),
