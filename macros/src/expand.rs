@@ -182,7 +182,7 @@ fn expand_node(node: &Node, ctx: Option<&TokenStream>, errors: &mut Vec<Diag>) -
     }
 }
 
-fn finish(builder: Ident, ctx: Option<&TokenStream>) -> TokenStream {
+fn finish(builder: Ident, ctx: Option<&TokenStream>, qualified_widget: bool) -> TokenStream {
     if let Some(ctx) = ctx {
         // Fully-qualified `CtxWidget` dispatch: the method
         // name also exists on `Widget` (default impl), so
@@ -196,6 +196,17 @@ fn finish(builder: Ident, ctx: Option<&TokenStream>) -> TokenStream {
         let mut args = vec![TokenTree::Ident(builder), punct(',', Span::mixed_site())];
         args.extend(ctx_borrow(ctx));
         out.push(group(Delimiter::Parenthesis, stream(args)));
+        stream(out)
+    } else if qualified_widget {
+        // `Scaffold::build(&theme)` shadows `Widget::build`
+        // in method resolution; dispatch through the trait.
+        let mut out: Vec<TokenTree> = kairux_path(&["Widget"], Span::mixed_site());
+        out.extend(colon2(Span::mixed_site()));
+        out.push(ident("build", Span::mixed_site()));
+        out.push(group(
+            Delimiter::Parenthesis,
+            stream(vec![TokenTree::Ident(builder)]),
+        ));
         stream(out)
     } else {
         let mut core = stream(vec![TokenTree::Ident(builder)]);
@@ -356,6 +367,20 @@ fn expand_known(
                     ),
                 );
             }
+            PropKind::AsF32 => {
+                let mut args = Vec::new();
+                for value in &prop.values {
+                    args.push(transform_as_f32(value, prop.value_span));
+                }
+                push_stmt(
+                    &mut statements,
+                    call_chain(
+                        builder.clone(),
+                        vec![(pspec.setter, join_commas(&args, prop.value_span))],
+                        prop.value_span,
+                    ),
+                );
+            }
             PropKind::Plain => {
                 if node.name == "Button"
                     && (prop.name == "callback"
@@ -444,7 +469,10 @@ fn expand_known(
         }
     }
 
-    block(stream(statements), finish(builder, ctx))
+    block(
+        stream(statements),
+        finish(builder, ctx, node.name == "Scaffold"),
+    )
 }
 
 /// Whether a prop was consumed as a constructor argument.
@@ -547,6 +575,21 @@ fn construct(
             ctor.extend(colon2(span));
             ctor.push(ident("new", span));
             ctor.push(group(Delimiter::Parenthesis, id_ts));
+        }
+        CtorKind::MaterialZero => {
+            if !node.args.is_empty() {
+                errors.push(diag(
+                    format!("{} takes no positional arguments", node.name),
+                    node.args_span.unwrap_or(span),
+                ));
+            }
+            ctor.extend(kairux_path(&["material", &node.name], span));
+            ctor.extend(colon2(span));
+            // `Scaffold::new(body)` stays the builder ctor;
+            // the declarative shell starts empty and the
+            // single child fills the body slot via `child`.
+            ctor.push(ident("empty", span));
+            ctor.push(group(Delimiter::Parenthesis, TokenStream::new()));
         }
         CtorKind::ImageCover => {
             if node.args.len() != 1 {
@@ -844,7 +887,7 @@ fn expand_generic(node: &Node, ctx: Option<&TokenStream>, errors: &mut Vec<Diag>
     for child in &node.children {
         statements.extend(expand_child_stmt(&builder, child, ctx, errors));
     }
-    block(stream(statements), finish(builder, ctx))
+    block(stream(statements), finish(builder, ctx, false))
 }
 
 /// `<builder>.<setter>(<args>)` chained assignment statement
@@ -945,10 +988,65 @@ fn transform_whole_px(value: &TokenStream, span: Span) -> Result<TokenStream, Di
             span_of(first),
         ));
     }
+    if trees.len() == 1
+        && let TokenTree::Literal(lit) = &trees[0]
+        && is_integer_literal(&lit.to_string())
+    {
+        // Unsuffixed integer literals adopt `usize`
+        // by inference; casting them is a clippy
+        // `unnecessary_cast`. Float literals keep the cast.
+        return Ok(value.clone());
+    }
     let mut inner: Vec<TokenTree> = trees;
     inner.push(ident("as", span));
     inner.push(ident("usize", span));
     Ok(stream(vec![group(Delimiter::Parenthesis, stream(inner))]))
+}
+
+fn transform_as_f32(value: &TokenStream, span: Span) -> TokenStream {
+    let trees: Vec<TokenTree> = value.clone().into_iter().collect();
+    if trees.len() == 1
+        && let TokenTree::Literal(lit) = &trees[0]
+    {
+        let text = lit.to_string();
+        if is_float_literal(&text) && !text.ends_with("f64") {
+            // Float literals already adopt `f32`; casting
+            // them is a clippy `unnecessary_cast`.
+            return value.clone();
+        }
+        if is_integer_literal(&text)
+            && !text.ends_with(|c: char| c.is_ascii_alphabetic())
+        {
+            // Unsuffixed integer literal: emit it already
+            // suffixed (`24` -> `24_f32`) — the form
+            // clippy itself suggests, with no cast.
+            if let Ok(ts) = format!("{text}_f32").parse::<TokenStream>() {
+                return ts;
+            }
+        }
+    }
+    let mut inner = trees;
+    inner.push(ident("as", span));
+    inner.push(ident("f32", span));
+    stream(vec![group(Delimiter::Parenthesis, stream(inner))])
+}
+
+fn is_integer_literal(text: &str) -> bool {
+    let digits = [
+        "usize", "isize", "u128", "i128", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8",
+    ]
+    .iter()
+    .find_map(|suffix| text.strip_suffix(suffix))
+    .unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+}
+
+fn is_float_literal(text: &str) -> bool {
+    let body = ["f32", "f64"]
+        .iter()
+        .find_map(|suffix| text.strip_suffix(suffix))
+        .unwrap_or(text);
+    body.contains('.') || body.contains('e') || body.contains('E')
 }
 
 fn span_of(tt: &TokenTree) -> Span {

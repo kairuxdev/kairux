@@ -35,11 +35,11 @@ impl Application for SketchApp {
         // The canonical sketch from the phase spec.
         ui! {
             Column {
-                spacing: 12.0,
-                padding: 16.0,
+                spacing: 12,
+                padding: 16,
 
                 Text("Welcome") {
-                    font_size: 28.0
+                    font_size: 28
                 }
 
                 Button("Start") {
@@ -89,11 +89,11 @@ fn canonical_sketch_compiles_and_routes_clicks() {
 fn ui_expansion_matches_builder_pixels() {
     let via_ui = ui! {
         Column {
-            spacing: 6.0,
-            padding: 8.0,
-            Text("Hello world") { font_size: 18.0 }
+            spacing: 6,
+            padding: 8,
+            Text("Hello world") { font_size: 18 }
             Row {
-                spacing: 4.0,
+                spacing: 4,
                 Button("One") { on_click: START }
                 Button("Two") {}
             }
@@ -187,6 +187,88 @@ fn ctx_form_stateful_and_control_flow() {
         .find(|n| n.role == kairux::AccessibilityRole::Slider)
         .unwrap();
     assert_eq!(slider.value, Some(kairux::SemanticsValue::Number(25.0)));
+}
+
+/// Reusable screen frame: `Scaffold`/`AppBar` declare in
+/// `ui!` exactly like leaf widgets (single child = body,
+/// `title:` shorthand for the bar), and whole numbers are
+/// accepted for pixel/float props (`spacing: 16`,
+/// `size: 24`) without decimal literals.
+#[test]
+fn scaffold_appbar_and_integer_numbers_expand_like_builders() {
+    let via_ui = ui! {
+        Scaffold {
+            title: "Mi App"
+            Column {
+                spacing: 16
+                padding: 24
+                Text("Clicks: 0") { size: 24 }
+                Button("Incrementar") { on_click: START }
+            }
+        }
+    };
+    let via_builders = kairux::material::Scaffold::new(
+        Column::new()
+            .spacing(16)
+            .padding(24)
+            .child(Text::new("Clicks: 0").size(24.0))
+            .child(Button::new("Incrementar").on_click(START)),
+    )
+    .title("Mi App")
+    .build(&MaterialTheme::light());
+    let mut a = Frame::new(320, 240, Color(0, 0, 0)).unwrap();
+    let mut b = Frame::new(320, 240, Color(0, 0, 0)).unwrap();
+    a.render(&via_ui).unwrap();
+    b.render(&via_builders).unwrap();
+    assert_eq!(
+        a.pixels(),
+        b.pixels(),
+        "declarative Scaffold must match the builder form"
+    );
+    let labels: Vec<String> = a
+        .semantics_nodes()
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    assert!(labels.iter().any(|l| l == "Mi App"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Clicks: 0"), "{labels:?}");
+
+    // Standalone AppBar with a plain-string title slot.
+    let bar = ui! {
+        AppBar {
+            title: "Bar"
+            height: 44
+        }
+    };
+    let mut frame = Frame::new(200, 80, Color(0, 0, 0)).unwrap();
+    frame.render(&bar).unwrap();
+    let labels: Vec<String> = frame
+        .semantics_nodes()
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    assert!(labels.iter().any(|l| l == "Bar"), "{labels:?}");
+
+    // Context form: the frame resolves the configured
+    // (dark) theme through `BuildContext`, identically.
+    let mut store = kairux::widgets::StateStore::default();
+    let mut ctx_owned = BuildContext::new(&mut store);
+    ctx_owned.set_theme(MaterialTheme::dark());
+    let ctx = &mut ctx_owned;
+    let themed = ui!(ctx;
+        Scaffold {
+            title: "Dark"
+            Text("body") { size: 16 }
+        }
+    );
+    let expected = kairux::material::Scaffold::new(Text::new("body").size(16.0))
+        .title("Dark")
+        .build(&MaterialTheme::dark());
+    let mut a = Frame::new(200, 120, Color(0, 0, 0)).unwrap();
+    let mut b = Frame::new(200, 120, Color(0, 0, 0)).unwrap();
+    a.render(&themed).unwrap();
+    b.render(&expected).unwrap();
+    assert_eq!(a.pixels(), b.pixels(), "ctx Scaffold must use the ctx theme");
 }
 
 /// Custom component by builder convention (PascalCase →

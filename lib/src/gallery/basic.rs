@@ -2,7 +2,7 @@ use super::GalleryApp;
 use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    AppBar, Avatar, Badge, BuildContext, Card, Chip, Column, Divider, Row, Text, component_gallery,
+    Avatar, Badge, BuildContext, Card, Chip, Column, Divider, Row, Text, component_gallery,
 };
 use crate::{Button, ButtonId, Color, View};
 
@@ -34,15 +34,17 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         .child(section(
             theme,
             "AppBar with actions",
-            "Real leading and trailing: identified button in trailing.",
-            AppBar::new()
-                .leading(Button::new("Menu").id(ButtonId(65)))
-                .title(Text::new("App bar").color(theme.colors.on_surface))
-                .trailing(Badge::count(5))
-                .height(44)
-                .background(theme.colors.elevated)
-                .padding(12)
-                .build(),
+            "Real leading and trailing: identified button in trailing. Declared with ui!.",
+            crate::ui!(ctx;
+                AppBar {
+                    leading: Button::new("Menu").id(ButtonId(65)),
+                    title: Text::new("App bar").color(theme.colors.on_surface),
+                    trailing: Badge::count(5),
+                    height: 44,
+                    background: theme.colors.elevated,
+                    padding: 12
+                }
+            ),
         ))
         .child(section(
             theme,

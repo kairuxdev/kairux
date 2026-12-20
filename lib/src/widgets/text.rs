@@ -135,3 +135,19 @@ impl Widget for Text {
         Text::build(self)
     }
 }
+
+/// Plain strings are the smallest reusable widget: a
+/// `Text` with default styling. This lets title/slot
+/// props accept `title: "Home"` directly instead of
+/// requiring an explicit `Text::new("Home")` wrapper.
+impl Widget for &str {
+    fn build(self) -> View {
+        Text::new(self).build()
+    }
+}
+
+impl Widget for String {
+    fn build(self) -> View {
+        Text::new(self).build()
+    }
+}

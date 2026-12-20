@@ -27,6 +27,9 @@ pub enum CtorKind {
     ScrollKeyed,
     /// `(arg).cover(width, height)` — Image special case.
     ImageCover,
+    /// `Name::new()` in its non-widget home module
+    /// (`Scaffold` lives in `material`, not `widgets`).
+    MaterialZero,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,6 +54,9 @@ pub enum PropKind {
     /// Argless setter; the value must be a `true`/`false`
     /// literal (`true` emits the call, `false` emits nothing).
     Flag,
+    /// Float-typed: emits `(value as f32)` so whole numbers
+    /// (`size: 24`) and fractions (`size: 24.5`) both work.
+    AsF32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,14 +76,6 @@ const fn p(name: &'static str) -> PropSpec {
         arity: 1,
     }
 }
-const fn p2(name: &'static str, setter: &'static str) -> PropSpec {
-    PropSpec {
-        name,
-        setter,
-        kind: PropKind::Plain,
-        arity: 1,
-    }
-}
 const fn len(name: &'static str) -> PropSpec {
     PropSpec {
         name,
@@ -91,6 +89,14 @@ const fn px(name: &'static str) -> PropSpec {
         name,
         setter: name,
         kind: PropKind::WholePx,
+        arity: 1,
+    }
+}
+const fn f32p(name: &'static str) -> PropSpec {
+    PropSpec {
+        name,
+        setter: name,
+        kind: PropKind::AsF32,
         arity: 1,
     }
 }
@@ -233,8 +239,13 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
             stateful: false,
             children: ChildrenKind::None,
             props: vec![
-                p2("font_size", "size"),
-                p("size"),
+                PropSpec {
+                    name: "font_size",
+                    setter: "size",
+                    kind: PropKind::AsF32,
+                    arity: 1,
+                },
+                f32p("size"),
                 p("weight"),
                 p("color"),
                 p("style"),
@@ -243,8 +254,8 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
                 p("font_width"),
                 p("wrap"),
                 p("align"),
-                p("letter_spacing"),
-                p("line_height"),
+                f32p("letter_spacing"),
+                f32p("line_height"),
                 flag("heading"),
             ],
         },
@@ -415,6 +426,28 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
                 p("semantics_label"),
             ],
         },
+        // Material frame (reusable screen shell): the single
+        // child in braces is the body; `title:` is shorthand
+        // for a generated AppBar and `app_bar:` installs a
+        // fully custom bar. No box modifiers: a screen root
+        // is not inset/rotated like a leaf widget.
+        "Scaffold" => CompSpec {
+            ctor: CtorKind::MaterialZero,
+            stateful: false,
+            children: ChildrenKind::SingleSetter,
+            props: vec![p("title"), p("app_bar"), p("background")],
+        },
+        "AppBar" => spec(
+            CtorKind::Zero,
+            false,
+            ChildrenKind::None,
+            vec![
+                p("leading"),
+                p("title"),
+                p("trailing"),
+                px("height"),
+            ],
+        ),
         _ => return None,
     };
     Some(s)

@@ -8,11 +8,14 @@
 //!
 //! ```ignore
 //! ui! {
-//!     Column {
-//!         spacing: 12.0,
-//!         padding: 16.0,
-//!         Text("Bienvenido") { font_size: 28.0 }
-//!         Button("Comenzar") { on_click: START }
+//!     Scaffold {
+//!         title: "Welcome"
+//!         Column {
+//!             spacing: 12,
+//!             padding: 16,
+//!             Text("Hello") { size: 28 }
+//!             Button("Start") { on_click: START }
+//!         }
 //!     }
 //! }
 //! ```
