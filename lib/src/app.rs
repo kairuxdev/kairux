@@ -244,6 +244,41 @@ mod tests {
     use super::*;
     use crate::{FontFamily, material::MaterialTheme};
 
+    /// Canonical declarative form: `key: value` lines with
+    /// quoted free text (KCP.01H follow-up). `theme` here is
+    /// a bare enum word, exactly like the legacy spelling.
+    #[test]
+    fn reads_canonical_colon_syntax() {
+        let config: AppConfig =
+            "# Project\ntitle: \"My application\"\nwidth: 320\nheight: 240\nscale: 2\ntheme: dark\nfont: roboto\nbackend: cpu"
+                .parse()
+                .unwrap();
+        assert_eq!(config.title().to_str().unwrap(), "My application");
+        assert_eq!(config.dimensions(), (320, 240));
+        assert_eq!(config.scale(), 2);
+        assert!(config.scale_explicit());
+        assert_eq!(config.theme_mode(), crate::material::ThemeMode::Dark);
+        assert_eq!(config.theme().typography.family, FontFamily::Roboto);
+        assert_eq!(config.backend_preference(), BackendPreference::Cpu);
+
+        // Quoted enum words and quoted numbers are accepted.
+        let quoted: AppConfig = "theme: \"dark\"\nwidth: \"320\"\n".parse().unwrap();
+        assert_eq!(quoted.theme_mode(), crate::material::ThemeMode::Dark);
+        assert_eq!(quoted.dimensions().0, 320);
+
+        // Escapes inside quoted titles.
+        let escaped: AppConfig = "title: \"Say \\\"hi\\\"\\tnow\"\n".parse().unwrap();
+        assert_eq!(escaped.title().to_str().unwrap(), "Say \"hi\"\tnow");
+
+        // Legacy `=` wins when it precedes a ":" in the value,
+        // so old unquoted titles containing colons still parse.
+        let legacy_colon: AppConfig = "title = App: Pro\nwidth = 320\n".parse().unwrap();
+        assert_eq!(legacy_colon.title().to_str().unwrap(), "App: Pro");
+    }
+
+    /// Legacy `key = value` spelling stays fully supported
+    /// so existing projects and old window.rc contents keep
+    /// parsing unchanged.
     #[test]
     fn reads_window_theme_and_font_from_app_rc() {
         let config: AppConfig =
@@ -336,6 +371,21 @@ mod tests {
             "color = blue",
             // Only Roboto is currently bundled.
             "font = noto",
+        ] {
+            assert!(invalid.parse::<AppConfig>().is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_colon_syntax() {
+        for invalid in [
+            "title: \"unterminated",
+            "title: \"ok\" trailing",
+            "width: 0",
+            "theme: opaque",
+            "width 320",
+            ": orphan",
+            "title:",
         ] {
             assert!(invalid.parse::<AppConfig>().is_err(), "{invalid}");
         }

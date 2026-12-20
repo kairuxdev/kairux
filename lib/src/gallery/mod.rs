@@ -534,7 +534,7 @@ impl Application for GalleryApp {
         // Tall enough for the full index without clipping
         // navigation buttons on desktop (default 640×420
         // falls short); on mobile the safe rect governs.
-        "width = 640\nheight = 900\ntheme = light\nfont = roboto"
+        "width: 640\nheight: 900\ntheme: light\nfont: roboto"
             .parse()
             .map_err(std::io::Error::other)
     }
