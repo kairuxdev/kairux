@@ -2355,6 +2355,23 @@ impl<'store> BuildContext<'store> {
         result
     }
 
+    /// Builds a subtree with every entry of `registry`
+    /// installed as scoped services for the duration (the
+    /// page-binding role: `GetPage::binding` populates a
+    /// fresh registry whose entries shadow app-scoped
+    /// services only inside that page's build).
+    pub fn with_services<R>(
+        &mut self,
+        registry: &ServiceRegistry,
+        build: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let start = self.scoped_services.len();
+        self.scoped_services.extend(registry.snapshot_entries());
+        let result = build(self);
+        self.scoped_services.truncate(start);
+        result
+    }
+
     /// Number of claims so far, excluding retention-only keys.
     pub fn claimed_count(&self) -> usize {
         self.present.len()

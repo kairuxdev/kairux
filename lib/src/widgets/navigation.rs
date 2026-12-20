@@ -42,7 +42,7 @@ use std::sync::Mutex;
 use super::animation::{AnimatedSwitcher, AnimationSpec, SwitchTransition};
 use super::reactive::Signal;
 use super::state::BuildContext;
-use super::{Widget, WidgetKey};
+use super::{CtxWidget, Widget, WidgetKey};
 
 /// A typed stack of screens with an optional result slot.
 ///
@@ -348,215 +348,165 @@ impl<S: Clone, R: Clone + Send> Navigator<S, R> {
     }
 }
 
-/// Application router over [`Navigator`]: the named surface
-/// for the Flutter-style declaration (`initialRoute` +
-/// `getPages` roles) without string routes or global state.
-///
-/// The app owns one `Router` value — typically inside a
-/// `Signal` in an `app!`/`Home` build, or a field of an
-/// `Application` struct — plus a page dispatch function:
-///
-/// ```ignore
-/// #[derive(Clone, PartialEq)]
-/// enum AppRoute { Counter, About }
-///
-/// fn page(ctx: &mut BuildContext, route: &AppRoute) -> View {
-///     match route {
-///         AppRoute::Counter => counter_page(ctx),
-///         AppRoute::About => about_page(ctx),
-///     }
-/// }
-///
-/// // In a build:
-/// let router = ctx.signal(&ctx.local_key("router"),
-///     || Router::new(AppRoute::Counter));
-/// let current = ctx.observe(&router);
-/// current.view(ctx, page) // or `view_animated` for transitions
-/// // In a click handler:
-/// router.update(|r| r.push(AppRoute::About));
-/// router.update(|r| { r.pop(); });
-/// ```
-///
-/// Routes are typed Rust values (payloads included), so
-/// arguments travel in the enum variant itself; string
-/// paths/deep links remain an app-owned mapping
-/// (`path()`/`from_path()`) when wanted. The stack, entry
-/// identities, transitions and results are exactly the
-/// [`Navigator`] semantics — `Router` adds no second store.
-pub struct Router<S, R = ()> {
-    navigator: Navigator<S, R>,
+/// Declarative bindings for one application or page (the
+/// GetX `Bindings` role): `dependencies` puts the services
+/// of that scope into the handed registry. Re-export of the
+/// runtime trait so pages/routes stay in one import surface.
+pub use crate::runtime::Bindings;
+
+/// Navigation handle handed to every page builder (the
+/// `Get` role): the smallest surface pages need — go to a
+/// named route, go back, read the active route. Clones
+/// share the single router signal owned by [`RouterHost`];
+/// updating it invalidates the observing build.
+#[derive(Clone)]
+pub struct Get {
+    router: Signal<Navigator<String>>,
 }
 
-impl<S: Clone, R: Clone + Send> Clone for Router<S, R> {
-    fn clone(&self) -> Self {
+impl Get {
+    /// Pushes the named route (`Get.toNamed`).
+    pub fn to_named(&self, name: &str) {
+        let name = name.to_string();
+        self.router.update(|nav| nav.push(name));
+    }
+
+    /// Replaces the active route (`Get.offNamed`).
+    pub fn off_named(&self, name: &str) {
+        let name = name.to_string();
+        self.router.update(|nav| nav.replace(name));
+    }
+
+    /// Pops the active route (`Get.back`); a no-op at root.
+    pub fn back(&self) {
+        self.router.update(|nav| {
+            nav.pop();
+        });
+    }
+
+    /// The active route name.
+    pub fn current_route(&self) -> String {
+        self.router.get().current().clone()
+    }
+
+    /// True when `back` would leave the root.
+    pub fn can_back(&self) -> bool {
+        self.router.get().can_pop()
+    }
+}
+
+/// One page of the route table (the GetX `GetPage` role):
+/// a stable name, its builder, and an optional page-scoped
+/// binding whose services are visible only while this page
+/// is the active entry.
+/// Erased page builder stored by `GetPage`.
+type PageBuilder = dyn Fn(&mut BuildContext, &Get) -> crate::View + Send + Sync;
+
+pub struct GetPage {
+    name: &'static str,
+    page: std::sync::Arc<PageBuilder>,
+    binding: Option<std::sync::Arc<dyn Bindings>>,
+}
+
+impl GetPage {
+    pub fn new(
+        name: &'static str,
+        page: impl Fn(&mut BuildContext, &Get) -> crate::View + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            navigator: self.navigator.clone(),
+            name,
+            page: std::sync::Arc::new(page),
+            binding: None,
         }
     }
+
+    /// Attaches the page-scoped binding for this page.
+    pub fn binding(mut self, binding: impl Bindings + 'static) -> Self {
+        self.binding = Some(std::sync::Arc::new(binding));
+        self
+    }
+
+    /// The route name this page answers to.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
 }
 
-impl<S: Clone + PartialEq, R: Send> Router<S, R> {
-    /// Creates a router rooted at the initial route.
-    pub fn new(initial: S) -> Self {
+struct BindingCache {
+    entry: u64,
+    registry: crate::runtime::ServiceRegistry,
+}
+
+/// Route host: the root widget of a `pages:` declaration.
+/// Owns the route-name stack in a signal, observes it, and
+/// builds the active page through its `GetPage` entry —
+/// with the entry's binding services scoped to that build.
+/// Unknown route names render a plain diagnostic view
+/// instead of panicking.
+pub struct RouterHost {
+    pages: Vec<GetPage>,
+    initial: String,
+    key: WidgetKey,
+}
+
+impl RouterHost {
+    pub fn new(pages: Vec<GetPage>, initial: impl Into<String>) -> Self {
         Self {
-            navigator: Navigator::new(initial),
+            pages,
+            initial: initial.into(),
+            key: WidgetKey::root("router-host"),
         }
     }
 
-    /// The underlying typed stack (escape hatch for
-    /// `bind_navigator_back`, swipe-back and preservation
-    /// helpers that take a `Navigator`).
-    pub fn navigator(&self) -> &Navigator<S, R> {
-        &self.navigator
-    }
-
-    /// Mutable access to the underlying stack.
-    pub fn navigator_mut(&mut self) -> &mut Navigator<S, R> {
-        &mut self.navigator
-    }
-
-    /// The active (top) route.
-    pub fn current(&self) -> &S {
-        self.navigator.current()
-    }
-
-    /// Full history, root first, active last.
-    pub fn history(&self) -> &[S] {
-        self.navigator.history()
-    }
-
-    /// Stack depth including the root.
-    pub fn len(&self) -> usize {
-        self.navigator.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.navigator.is_empty()
-    }
-
-    /// True when `pop` would leave the root.
-    pub fn can_pop(&self) -> bool {
-        self.navigator.can_pop()
-    }
-
-    /// Stable identity of the active entry (state scoping).
-    pub fn current_entry_id(&self) -> u64 {
-        self.navigator.current_entry_id()
-    }
-
-    /// Pushes a route on top with a fresh entry identity.
-    pub fn push(&mut self, route: S) {
-        self.navigator.push(route);
-    }
-
-    /// Replaces the active route without changing depth.
-    pub fn replace(&mut self, route: S) {
-        self.navigator.replace(route);
-    }
-
-    /// Pops the active route (`None` at the root).
-    pub fn pop(&mut self) -> Option<S> {
-        self.navigator.pop()
-    }
-
-    /// Alias for `pop` (system Back semantics).
-    pub fn back(&mut self) -> Option<S> {
-        self.navigator.back()
-    }
-
-    /// Pops and stores `result` for the route underneath.
-    pub fn pop_with_result(&mut self, result: R) -> Option<S> {
-        self.navigator.pop_with_result(result)
-    }
-
-    /// Pops until `target` is active.
-    pub fn pop_to(&mut self, target: &S) -> bool {
-        self.navigator.pop_to(target)
-    }
-
-    /// Pops everything above the root.
-    pub fn pop_to_root(&mut self) -> usize {
-        self.navigator.pop_to_root()
-    }
-
-    /// Takes the pending result delivered exactly once.
-    pub fn take_result(&self) -> Option<R> {
-        self.navigator.take_result()
-    }
-
-    /// Drops any pending result without consuming it.
-    pub fn clear_result(&self) {
-        self.navigator.clear_result();
-    }
-
-    /// `(switch_key, transition)` of the last navigation.
-    pub fn transition_token(&self) -> (u64, SwitchTransition) {
-        self.navigator.transition_token()
-    }
-
-    /// Peeks at the last recorded transition.
-    pub fn peek_transition(&self) -> Option<NavTransition<S>> {
-        self.navigator.peek_transition()
-    }
-
-    /// Takes the last recorded transition (read once).
-    pub fn take_transition(&self) -> Option<NavTransition<S>> {
-        self.navigator.take_transition()
-    }
-
-    /// Builds the active page by dispatching the current
-    /// route through the app's page function (the
-    /// `getPages` role): `page(ctx, route) -> View`.
-    pub fn view(
-        &self,
-        ctx: &mut BuildContext,
-        page: impl FnOnce(&mut BuildContext, &S) -> crate::View,
-    ) -> crate::View {
-        page(ctx, self.current())
-    }
-
-    /// Like [`Router::view`], wrapping the page in the
-    /// stack's `AnimatedSwitcher` so Push/Pop/Replace play
-    /// their `Slide`/`SlideBack`/`Fade` transitions.
-    pub fn view_animated(
-        &self,
-        ctx: &mut BuildContext,
-        key: WidgetKey,
-        spec: AnimationSpec,
-        page: impl FnOnce(&mut BuildContext, &S) -> crate::View,
-    ) -> crate::View {
-        let child = page(ctx, self.current());
-        self.navigator.switcher(key, spec, child).build(ctx)
+    /// Identity scope for the router signal and binding cache.
+    pub fn key(mut self, key: WidgetKey) -> Self {
+        self.key = key;
+        self
     }
 }
 
-impl<S: Clone, R: Clone + Send> Router<S, R> {
-    /// Clones the pending result without consuming it.
-    pub fn peek_result(&self) -> Option<R> {
-        self.navigator.peek_result()
+impl CtxWidget for RouterHost {
+    fn build_with_context(self, ctx: &mut BuildContext) -> crate::View {
+        let initial = self.initial.clone();
+        let signal = ctx
+            .signal(&self.key, || Navigator::new(initial));
+        let current = ctx.observe(&signal);
+        let get = Get { router: signal };
+        let route = current.current().clone();
+        let Some(page) = self.pages.iter().find(|page| page.name == route) else {
+            return crate::widgets::Text::new(format!("Route not found: {route}")).build();
+        };
+        let entry = current.current_entry_id();
+        let cache_key = WidgetKey::new(
+            self.key.scope().to_string(),
+            format!("{}:binding-cache", self.key.name()),
+        );
+        let registry = {
+            let cache = ctx.state::<BindingCache>(&cache_key, || BindingCache {
+                entry: u64::MAX,
+                registry: crate::runtime::ServiceRegistry::new(),
+            });
+            if cache.entry != entry {
+                cache.registry = crate::runtime::ServiceRegistry::new();
+                if let Some(binding) = &page.binding {
+                    binding.dependencies(&mut cache.registry);
+                }
+                cache.entry = entry;
+            }
+            cache.registry.clone()
+        };
+        let page_fn = &page.page;
+        ctx.with_services(&registry, |ctx| page_fn(ctx, &get))
     }
 }
 
 /// Route-stack equality: same history and entry identities.
 /// Pending results, transition records and the operation
 /// counter are delivery state, not navigation content.
-/// This is what lets a `Router`/`Navigator` live in a
-/// `Signal` (change detection compares before/after).
+/// This is what lets a `Navigator` live in a `Signal`.
 impl<S: PartialEq, R> PartialEq for Navigator<S, R> {
     fn eq(&self, other: &Self) -> bool {
         self.stack == other.stack && self.entry_ids == other.entry_ids
-    }
-}
-
-impl<S: PartialEq, R> PartialEq for Router<S, R> {
-    fn eq(&self, other: &Self) -> bool {
-        self.navigator == other.navigator
-    }
-}
-
-impl<S: Clone + PartialEq + Default, R: Send> Default for Router<S, R> {
-    fn default() -> Self {
-        Self::new(S::default())
     }
 }
 

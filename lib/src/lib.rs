@@ -128,18 +128,19 @@ pub mod prelude {
     pub use crate::core::{BoxConstraints, EdgePadding, Insets, Length, OverflowPolicy};
     pub use crate::material::{MaterialApp, MaterialTheme, Scaffold};
     pub use crate::runtime::{
-        AppConfig, Application, CursorKind, KeyChord, KeyCode, KeyModifiers, PointerDevice,
-        PointerId, Runtime, ServiceRegistry, SurfaceMetrics,
+        AppConfig, Application, Bindings, CursorKind, KeyChord, KeyCode, KeyModifiers,
+        PointerDevice, PointerId, Runtime, ServiceRegistry, SurfaceMetrics,
     };
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
     pub use crate::{app, ui};
     pub use crate::widgets::{
         AdaptiveGrid, Align, AppBar, AspectClass, AspectRatio, Breakpoints, BuildContext, Button,
         Card, Center, Column, Computed, ConstrainedBox, Container, CtxWidget, Expanded, Flexible,
-        GestureDetector, GestureEvent, HeightBreakpoints, HeightClass, LayoutBuilder, Navigator,
-        Orientation, Padding, Positioned, Responsive, Router, Row, SafeArea, ScrollBar, ScrollController,
-        ScrollMetrics, ScrollView, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription,
-        Text, Transform, VerticalScroll, ViewportInfo, Widget, WindowInsets, Wrap,
+        GestureDetector, GestureEvent, Get, GetPage, HeightBreakpoints, HeightClass,
+        LayoutBuilder, Navigator, Orientation, Padding, Positioned, Responsive, RouterHost, Row,
+        SafeArea, ScrollBar, ScrollController, ScrollMetrics, ScrollView, Signal, SizedBox, Spacer,
+        Stack, StatefulWidget, Subscription, Text, Transform, VerticalScroll, ViewportInfo, Widget,
+        WindowInsets, Wrap,
     };
     pub use crate::{
         ButtonId, Color, ColorA, ScrollDirection, ScrollId, ScrollPhysics, SizeClass,
@@ -212,8 +213,8 @@ pub mod animation {
 /// Typed navigation and overlays (Phase M01 facade).
 pub mod navigation {
     pub use crate::widgets::{
-        NavKind, NavTransition, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack,
-        OverlayView, Router, overlay_host, overlay_host_animated,
+        Bindings, Get, GetPage, NavKind, NavTransition, Navigator, OverlayEntry, OverlayId,
+        OverlayKind, OverlayStack, OverlayView, RouterHost, overlay_host, overlay_host_animated,
     };
 }
 

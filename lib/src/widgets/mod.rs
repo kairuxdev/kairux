@@ -234,9 +234,9 @@ pub use key::WidgetKey;
 pub use layout_builder::LayoutBuilder;
 pub use list_tile::ListTile;
 pub use navigation::{
-    NavKind, NavTransition, Navigator, RoutePreservation, Router, SWIPE_COMMIT_MIN_PROGRESS,
-    SWIPE_COMMIT_PROGRESS, SWIPE_COMMIT_VELOCITY, SwipeBackHandle, bind_navigator_back, route_key,
-    swipe_back_detector,
+    Bindings, Get, GetPage, NavKind, NavTransition, Navigator, RoutePreservation, RouterHost,
+    SWIPE_COMMIT_MIN_PROGRESS, SWIPE_COMMIT_PROGRESS, SWIPE_COMMIT_VELOCITY, SwipeBackHandle,
+    bind_navigator_back, route_key, swipe_back_detector,
 };
 pub use overlay::{
     OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView, overlay_host,

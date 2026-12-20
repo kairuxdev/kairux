@@ -33,7 +33,7 @@ pub use invalidation::Invalidation;
 pub(crate) use invalidation::PendingSlot;
 pub use lifecycle::LifecycleState;
 pub use scheduler::{FrameOutcome, FrameScheduler, TickOutcome};
-pub use services::ServiceRegistry;
+pub use services::{Bindings, ServiceRegistry};
 
 use std::{
     ffi::{CStr, CString},

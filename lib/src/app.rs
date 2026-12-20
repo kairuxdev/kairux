@@ -283,13 +283,13 @@ impl<A: Application> App<A> {
 /// `save_reload_state`, live-layout values, replaced
 /// click routing) keep implementing [`Application`]
 /// directly; `Home` covers the conventional case.
-/// Erased service-registration hook stored by `Home`.
-type ServiceRegistrar = dyn Fn(&mut ServiceRegistry) + Send + Sync;
+/// Erased app-scoped binding stored by `Home`.
+type AppBinding = dyn crate::runtime::Bindings;
 
 pub struct Home<H> {
     home: H,
     config: AppConfig,
-    services: Option<Box<ServiceRegistrar>>,
+    initial_binding: Option<std::sync::Arc<AppBinding>>,
 }
 
 impl<H> Home<H>
@@ -300,21 +300,21 @@ where
         Self {
             home,
             config: AppConfig::default(),
-            services: None,
+            initial_binding: None,
         }
     }
 
-    /// Registers app-scoped shared services (the `initialBinding`
-    /// role): `register` runs once with the runtime
-    /// [`ServiceRegistry`] before the first build, exactly like
-    /// [`Application::services`]. Pages resolve services with
-    /// `BuildContext::service`; `with_service` shadows one for a
-    /// subtree. The `app!` sugar spells this as `services:`.
-    pub fn services(
+    /// App-scoped bindings (the `initialBinding` role): the
+    /// binding's `dependencies` run once with the runtime
+    /// [`ServiceRegistry`] before the first build, exactly
+    /// like [`Application::services`]. Pages resolve what it
+    /// put with `BuildContext::service`. The `app!` sugar
+    /// spells this as `initial_binding:`.
+    pub fn initial_binding(
         mut self,
-        register: impl Fn(&mut ServiceRegistry) + Send + Sync + 'static,
+        binding: impl crate::runtime::Bindings + 'static,
     ) -> Self {
-        self.services = Some(Box::new(register));
+        self.initial_binding = Some(std::sync::Arc::new(binding));
         self
     }
 
@@ -374,8 +374,8 @@ where
     }
 
     fn services(&self, registry: &mut ServiceRegistry) {
-        if let Some(register) = &self.services {
-            register(registry);
+        if let Some(binding) = &self.initial_binding {
+            binding.dependencies(registry);
         }
     }
 

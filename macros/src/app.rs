@@ -35,10 +35,16 @@
 //! - `theme: light | dark | system` — appearance mode
 //!   (`Home::theme_mode`, resolved by the runtime). Any other
 //!   expression calls `Home::theme(<expr>)`.
-//! - `services: <expr>` — app-scoped service registration
-//!   (`Home::services`): a closure `|registry| ...` or a
-//!   function such as `bindings::register`. Runs once before
-//!   the first build; pages resolve with `ctx.service::<T>()`.
+//! - `initial_binding: <expr>` — app-scoped bindings
+//!   (`Home::initial_binding`): a `Bindings` value such as
+//!   `AppBindings`. Its `dependencies` run once before the
+//!   first build; pages resolve with `ctx.service::<T>()`.
+//! - `initial_route: <expr>` + `pages: <expr>` — the route
+//!   table root (alternative to `home:`): `pages` is a
+//!   `Vec<GetPage>` (built by an app function such as
+//!   `AppRoutes::pages()`) and `initial_route` its starting
+//!   name. The active page is built by `RouterHost` and
+//!   navigates through the `Get` handle pages receive.
 //! - `let <binding>;` — local declarations evaluated on every
 //!   build with the active `ctx` (`ctx.signal`, `ctx.theme`,
 //!   `ctx.observe`, ...).
@@ -95,7 +101,9 @@ fn is_punct_at(trees: &[TokenTree], at: usize, ch: char) -> bool {
 fn is_header_start(trees: &[TokenTree], at: usize) -> bool {
     prop_at(trees, at, "title")
         || prop_at(trees, at, "theme")
-        || prop_at(trees, at, "services")
+        || prop_at(trees, at, "initial_binding")
+        || prop_at(trees, at, "initial_route")
+        || prop_at(trees, at, "pages")
         || prop_at(trees, at, "home")
         || ident_str_at(trees, at).as_deref() == Some("let")
 }
@@ -140,9 +148,11 @@ enum ThemeValue {
 struct ParsedApp {
     title: Option<TokenStream>,
     theme: Option<ThemeValue>,
-    services: Option<TokenStream>,
+    initial_binding: Option<TokenStream>,
+    initial_route: Option<TokenStream>,
+    pages: Option<TokenStream>,
     prelude: TokenStream,
-    home: TokenStream,
+    home: Option<TokenStream>,
 }
 
 fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
@@ -158,8 +168,12 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
     let mut title_seen: Option<Span> = None;
     let mut theme: Option<ThemeValue> = None;
     let mut theme_seen: Option<Span> = None;
-    let mut services: Option<TokenStream> = None;
-    let mut services_seen: Option<Span> = None;
+    let mut initial_binding: Option<TokenStream> = None;
+    let mut initial_binding_seen: Option<Span> = None;
+    let mut initial_route: Option<TokenStream> = None;
+    let mut initial_route_seen: Option<Span> = None;
+    let mut pages: Option<TokenStream> = None;
+    let mut pages_seen: Option<Span> = None;
     let mut prelude: Vec<TokenTree> = Vec::new();
     let mut home: Option<TokenStream> = None;
 
@@ -210,14 +224,34 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
             });
             continue;
         }
-        if prop_at(&trees, at, "services") {
+        if prop_at(&trees, at, "initial_binding") {
             let name_span = span_at(&trees, at);
-            if let Some(first) = services_seen {
-                return Err(err("duplicate `services:` in app!", first));
+            if let Some(first) = initial_binding_seen {
+                return Err(err("duplicate `initial_binding:` in app!", first));
             }
-            services_seen = Some(name_span);
+            initial_binding_seen = Some(name_span);
             at += 2;
-            services = Some(collect_value(&trees, &mut at, "services")?);
+            initial_binding = Some(collect_value(&trees, &mut at, "initial_binding")?);
+            continue;
+        }
+        if prop_at(&trees, at, "initial_route") {
+            let name_span = span_at(&trees, at);
+            if let Some(first) = initial_route_seen {
+                return Err(err("duplicate `initial_route:` in app!", first));
+            }
+            initial_route_seen = Some(name_span);
+            at += 2;
+            initial_route = Some(collect_value(&trees, &mut at, "initial_route")?);
+            continue;
+        }
+        if prop_at(&trees, at, "pages") {
+            let name_span = span_at(&trees, at);
+            if let Some(first) = pages_seen {
+                return Err(err("duplicate `pages:` in app!", first));
+            }
+            pages_seen = Some(name_span);
+            at += 2;
+            pages = Some(collect_value(&trees, &mut at, "pages")?);
             continue;
         }
         if ident_str_at(&trees, at).as_deref() == Some("let") {
@@ -241,21 +275,44 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
             continue;
         }
         return Err(err(
-            "unexpected token in app!; expected `title:`, `theme:`, `services:`, `let` state or `home:`",
+            "unexpected token in app!; expected `title:`, `theme:`, `initial_binding:`, `initial_route:`, `pages:`, `let` state or `home:`",
             span_at(&trees, at),
         ));
     }
 
-    let Some(home) = home else {
+    match (&home, &pages) {
+        (Some(_), Some(_)) => {
+            return Err(err(
+                "`home:` and `pages:` are mutually exclusive roots in app!",
+                pages_seen.unwrap_or_else(Span::call_site),
+            ));
+        }
+        (None, Some(_)) if initial_route.is_none() => {
+            return Err(err(
+                "`pages:` requires `initial_route:` in app!",
+                pages_seen.unwrap_or_else(Span::call_site),
+            ));
+        }
+        (_, None) if initial_route.is_some() => {
+            return Err(err(
+                "`initial_route:` requires `pages:` in app!",
+                initial_route_seen.unwrap_or_else(Span::call_site),
+            ));
+        }
+        _ => {}
+    }
+    if home.is_none() && pages.is_none() {
         return Err(err(
-            "app! requires a `home:` component",
+            "app! requires a `home:` component (or `initial_route:` + `pages:`)",
             span_at(&trees, trees.len().saturating_sub(1)),
         ));
-    };
+    }
     Ok(ParsedApp {
         title,
         theme,
-        services,
+        initial_binding,
+        initial_route,
+        pages,
         prelude: prelude.into_iter().collect(),
         home,
     })
@@ -264,23 +321,47 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
 pub fn expand_app(input: TokenStream) -> Result<TokenStream, Vec<Diag>> {
     let parsed = parse_app(input).map_err(|d| vec![d])?;
 
-    // Compile `home:` with the canonical `ui!(ctx; ...)`
-    // grammar and expander: app! adds only the surrounding
-    // adapter. The generated closure parameter uses the call
-    // site span so `ctx` in the user's `let` declarations
-    // resolves to it.
-    let ctx = Ident::new("ctx", Span::call_site());
-    let mut ui_input: Vec<TokenTree> = Vec::new();
-    ui_input.push(TokenTree::Ident(ctx));
-    let mut semi = Punct::new(';', Spacing::Alone);
-    semi.set_span(Span::call_site());
-    ui_input.push(TokenTree::Punct(semi));
-    ui_input.extend(parsed.home);
-    let expanded_ui = crate::expand::expand_ui(ui_input.into_iter().collect())?;
-
     let mut body = TokenStream::new();
     body.extend(parsed.prelude);
-    body.extend(expanded_ui);
+    if let Some(home) = parsed.home {
+        // Compile `home:` with the canonical `ui!(ctx; ...)`
+        // grammar and expander: app! adds only the surrounding
+        // adapter. The generated closure parameter uses the call
+        // site span so `ctx` in the user's `let` declarations
+        // resolves to it.
+        let ctx = Ident::new("ctx", Span::call_site());
+        let mut ui_input: Vec<TokenTree> = Vec::new();
+        ui_input.push(TokenTree::Ident(ctx));
+        let mut semi = Punct::new(';', Spacing::Alone);
+        semi.set_span(Span::call_site());
+        ui_input.push(TokenTree::Punct(semi));
+        ui_input.extend(home);
+        let expanded_ui = crate::expand::expand_ui(ui_input.into_iter().collect())?;
+        body.extend(expanded_ui);
+    } else {
+        // Route-table root: `RouterHost` owns the named
+        // stack and builds the active `GetPage` (its binding
+        // services scoped to that build). `pages:` and
+        // `initial_route:` are validated as a pair in parse.
+        let pages = parsed
+            .pages
+            .clone()
+            .expect("parse_app validates pages/initial_route pairing");
+        let initial = parsed
+            .initial_route
+            .clone()
+            .expect("parse_app validates pages/initial_route pairing");
+        let mut host = parse_static("::kairux::navigation::RouterHost::new");
+        let mut host_args = pages;
+        host_args.extend(parse_static(", "));
+        host_args.extend(initial);
+        host.extend(std::iter::once(group(Delimiter::Parenthesis, host_args)));
+        let mut call = parse_static("::kairux::CtxWidget::build_with_context");
+        let mut call_args = host;
+        call_args.extend(parse_static(", ctx"));
+        call.extend(std::iter::once(group(Delimiter::Parenthesis, call_args)));
+        body.extend(call);
+    }
 
     let closure = parse_static("move |ctx: &mut ::kairux::BuildContext| -> ::kairux::View");
     let mut closure_parts: Vec<TokenTree> = closure.into_iter().collect();
@@ -309,9 +390,9 @@ pub fn expand_app(input: TokenStream) -> Result<TokenStream, Vec<Diag>> {
             }
         }
     }
-    if let Some(services) = parsed.services {
-        out.extend(parse_static(".services"));
-        out.extend(std::iter::once(group(Delimiter::Parenthesis, services)));
+    if let Some(binding) = parsed.initial_binding {
+        out.extend(parse_static(".initial_binding"));
+        out.extend(std::iter::once(group(Delimiter::Parenthesis, binding)));
     }
     Ok(out)
 }

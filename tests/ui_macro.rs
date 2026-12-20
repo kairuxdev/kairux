@@ -373,77 +373,90 @@ fn app_macro_accepts_title_and_theme_expressions_and_defaults() {
     );
 }
 
-/// App-scoped service registered through `app!` `services:` (the
-/// `initialBinding` role) and resolved from a page build.
-struct Greeter(&'static str);
+/// App-scoped binding (the `initialBinding` role): puts the
+/// shared service pages resolve.
+struct AppBindings;
 
-#[derive(Clone, PartialEq)]
-enum RoutedPage {
-    Home,
-    About,
+impl Bindings for AppBindings {
+    fn dependencies(&self, registry: &mut ServiceRegistry) {
+        registry.put(Greeter("hello from service"));
+    }
 }
 
-fn routed_page(
-    ctx: &mut BuildContext,
-    current: &Router<RoutedPage>,
-    router: &Signal<Router<RoutedPage>>,
-) -> View {
-    let nav = router.clone();
-    current.view(ctx, move |ctx, route| match route {
-        RoutedPage::Home => {
-            let nav = nav.clone();
-            ui!(ctx;
-                Column {
-                    spacing: 8
-                    Text("home page") { size: 20 }
-                    Button("Go about") {
-                        on_click: move || nav.update(|router| router.push(RoutedPage::About))
-                    }
-                }
-            )
-        }
-        RoutedPage::About => {
-            let nav = nav.clone();
-            ui!(ctx;
-                Column {
-                    spacing: 8
-                    Text("about page") { size: 20 }
-                    Button("Back") {
-                        on_click: move || {
-                            nav.update(|router| {
-                                router.pop();
-                            })
+/// Page-scoped binding (the `GetPage.binding` role): visible
+/// only while its page is the active entry.
+struct HomeBinding;
+
+impl Bindings for HomeBinding {
+    fn dependencies(&self, registry: &mut ServiceRegistry) {
+        registry.put(PageSlogan("binding slogan"));
+    }
+}
+
+struct Greeter(&'static str);
+struct PageSlogan(&'static str);
+
+/// Route table (the `AppRoutes` role): stable names, the
+/// initial route, and one `GetPage` per page.
+struct AppRoutes;
+
+impl AppRoutes {
+    const HOME: &'static str = "/home";
+    const ABOUT: &'static str = "/about";
+
+    fn initial() -> &'static str {
+        Self::HOME
+    }
+
+    fn pages() -> Vec<GetPage> {
+        vec![
+            GetPage::new(Self::HOME, |ctx, get| {
+                let slogan = ctx
+                    .service::<PageSlogan>()
+                    .map(|slogan| slogan.0)
+                    .unwrap_or("missing slogan");
+                let greeting = ctx
+                    .service::<Greeter>()
+                    .map(|greeter| greeter.0)
+                    .unwrap_or("missing");
+                let go = get.clone();
+                ui!(ctx;
+                    Column {
+                        spacing: 8
+                        Text(greeting) { size: 14 }
+                        Text(slogan) { size: 14 }
+                        Text("home page") { size: 20 }
+                        Button("Go about") {
+                            on_click: move || go.to_named(AppRoutes::ABOUT)
                         }
                     }
-                }
-            )
-        }
-    })
+                )
+            })
+            .binding(HomeBinding),
+            GetPage::new(Self::ABOUT, |ctx, get| {
+                let back = get.clone();
+                ui!(ctx;
+                    Column {
+                        spacing: 8
+                        Text("about page") { size: 20 }
+                        Button("Back") {
+                            on_click: move || back.back()
+                        }
+                    }
+                )
+            }),
+        ]
+    }
 }
 
 #[test]
-fn app_macro_services_and_router_pages() {
+fn app_macro_getx_pages_bindings_and_named_routes() {
     let app = app! {
         title: "Routed App",
         theme: light,
-        services: |registry: &mut ServiceRegistry| {
-            registry.provide(Arc::new(Greeter("hello from service")));
-        },
-        let router = ctx.signal(&ctx.local_key("router"), || Router::new(RoutedPage::Home));
-        let current = ctx.observe(&router);
-        let greeting = ctx
-            .service::<Greeter>()
-            .map(|greeter| greeter.0)
-            .unwrap_or("missing");
-        home: Scaffold {
-            title: "Routed App"
-            Column {
-                spacing: 16
-                padding: 24
-                Text(greeting) { size: 14 }
-                routed_page(ctx, &current, &router) {}
-            }
-        }
+        initial_binding: AppBindings,
+        initial_route: AppRoutes::initial(),
+        pages: AppRoutes::pages(),
     };
 
     let mut runtime = Runtime::new(config(), app).unwrap();
@@ -477,11 +490,19 @@ fn app_macro_services_and_router_pages() {
         initial.iter().any(|label| label == "hello from service"),
         "{initial:?}"
     );
+    assert!(
+        initial.iter().any(|label| label == "binding slogan"),
+        "{initial:?}"
+    );
     assert!(initial.iter().any(|label| label == "home page"), "{initial:?}");
 
     tap(&mut runtime, "Go about");
     let about = labels(&runtime);
     assert!(about.iter().any(|label| label == "about page"), "{about:?}");
+    assert!(
+        !about.iter().any(|label| label == "binding slogan"),
+        "page binding must not leak into other pages: {about:?}"
+    );
 
     tap(&mut runtime, "Back");
     let home = labels(&runtime);
@@ -690,9 +711,19 @@ fn invalid_declarations_fail_with_targeted_diagnostics() {
             "duplicate `title:` in app!",
         ),
         (
-            "app duplicate services",
-            "pub fn app() -> impl Application { app! { services: |r: &mut ServiceRegistry| {}, services: |r: &mut ServiceRegistry| {}, home: Scaffold { Text(\"x\") {} } } }",
-            "duplicate `services:` in app!",
+            "app duplicate initial_binding",
+            "pub fn app() -> impl Application { app! { initial_binding: B, initial_binding: B, home: Scaffold { Text(\"x\") {} } } }",
+            "duplicate `initial_binding:` in app!",
+        ),
+        (
+            "app pages without initial_route",
+            "pub fn app() -> impl Application { app! { pages: vec![], } }",
+            "`pages:` requires `initial_route:` in app!",
+        ),
+        (
+            "app home and pages roots",
+            "pub fn app() -> impl Application { app! { initial_route: \"/\", pages: vec![], home: Scaffold { Text(\"x\") {} } } }",
+            "mutually exclusive roots in app!",
         ),
         (
             "app invalid home root",

@@ -33,6 +33,17 @@ impl ServiceRegistry {
             .insert(TypeId::of::<T>(), service as Arc<dyn Any + Send + Sync>);
     }
 
+    /// The `Get.put` role: wraps `service` in an `Arc`,
+    /// registers it as the shared instance for `T` and
+    /// returns the handle. Registrations live as long as
+    /// the runtime (the "permanent" default), so bindings
+    /// stay one-liners inside `Bindings::dependencies`.
+    pub fn put<T: Send + Sync + 'static>(&self, service: T) -> Arc<T> {
+        let service = Arc::new(service);
+        self.provide(service.clone());
+        service
+    }
+
     /// Resolves the shared instance for `T`, if registered.
     pub fn get<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         let erased = self
@@ -50,4 +61,26 @@ impl ServiceRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .contains_key(&TypeId::of::<T>())
     }
+
+    /// Snapshot of every registered entry, for installing
+    /// this registry as a build subtree's scoped services
+    /// (page bindings in `RouterHost`).
+    pub(crate) fn snapshot_entries(&self) -> Vec<(TypeId, Arc<dyn Any + Send + Sync>)> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .map(|(id, service)| (*id, service.clone()))
+            .collect()
+    }
+}
+
+/// Declarative service registration (the GetX `Bindings`
+/// role): an app declares one for the whole application
+/// (`initial_binding`) and optionally one per page
+/// (`GetPage::binding`); each puts its services into the
+/// registry it is handed. No container, factories or
+/// lifecycle beyond the registry's own lifetime.
+pub trait Bindings: Send + Sync {
+    fn dependencies(&self, registry: &mut ServiceRegistry);
 }
