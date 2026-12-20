@@ -125,6 +125,25 @@ pub fn grapheme_boundaries(text: &str) -> Vec<usize> {
             (_, Gcb::SpacingMark) => true,
             // GB9b: do not break after Prepend.
             (Gcb::Prepend, _) => true,
+            // GB9c: consonant (extend | linker)* linker
+            // (extend | linker)* × consonant.
+            _ if super::indic_conjunct::kind(chars[i].1)
+                == super::indic_conjunct::Kind::Consonant =>
+            {
+                use super::indic_conjunct::{Kind, kind};
+                let mut j = i;
+                let mut linker = false;
+                while j > 0 {
+                    j -= 1;
+                    match kind(chars[j].1) {
+                        Kind::Linker => linker = true,
+                        Kind::Extend => {}
+                        Kind::Consonant => break,
+                        Kind::None => break,
+                    }
+                }
+                linker && kind(chars[j].1) == Kind::Consonant
+            }
             // GB11: emoji ZWJ sequence — ExtPict Extend* ZWJ x ExtPict.
             (Gcb::Zwj, _) if is_extended_pictographic(chars[i].1) => {
                 let mut j = i - 1;

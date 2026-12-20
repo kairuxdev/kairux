@@ -55,6 +55,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
     let mut scripts = Column::new().stretch().spacing(6);
     for (label, sample, tag) in [
         ("Arabic", "سلام بالعالم 123", *b"ARA "),
+        ("Arabic marks", "السَّلَامُ لَا", *b"ARA "),
+        ("Persian", "فارسی · گچپ · پارسی", *b"FAR "),
+        ("Urdu", "اردو · پاکستان", *b"URD "),
         ("Hindi", "हिन्दी · क्षिति", *b"HIN "),
         ("Chinese", "中文 · 你好世界", *b"ZHS "),
         ("Japanese", "日本語 · こんにちは", *b"JAN "),

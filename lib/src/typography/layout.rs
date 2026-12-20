@@ -1222,69 +1222,6 @@ impl TextLayout {
         state: &mut ExecState,
         bidi_ctx: Option<&BidiContext>,
     ) {
-        // Preserve logical characters and source offsets for bidi and editing.
-        if paragraph.iter().any(|g| matches!(g.character, 'ء'..='ي')) {
-            let mut out = 0;
-            let mut i = 0;
-            let mut joins_next = false;
-            while i < paragraph.len() {
-                let mut item = paragraph[i];
-                if matches!(item.character, '\u{64b}'..='\u{65f}' | '\u{670}') {
-                    paragraph[out] = item;
-                    out += 1;
-                    i += 1;
-                    continue;
-                }
-                let forms = super::arabic::forms(item.character);
-                let prev = joins_next && forms[1] != 0;
-                joins_next = forms[2] != 0 || item.character == 'ـ';
-                let next = paragraph[i + 1..]
-                    .iter()
-                    .find(|g| !matches!(g.character, '\u{64b}'..='\u{65f}' | '\u{670}'));
-                let connects = joins_next
-                    && next.is_some_and(|g| {
-                        super::arabic::forms(g.character)[1] != 0 || g.character == 'ـ'
-                    });
-                let mut code = forms[usize::from(prev) + 2 * usize::from(connects)];
-                let ligature = if item.character == 'ل' {
-                    paragraph
-                        .get(i + 1)
-                        .filter(|g| g.font_id == item.font_id)
-                        .and_then(|g| match g.character {
-                            'آ' => Some(0xfef5),
-                            'أ' => Some(0xfef7),
-                            'إ' => Some(0xfef9),
-                            'ا' => Some(0xfefb),
-                            _ => None,
-                        })
-                } else {
-                    None
-                };
-                if let Some(base) = ligature {
-                    code = base + u32::from(prev);
-                }
-                if code != 0
-                    && let Some(parser) = lookup.parser_for(item.font_id)
-                    && let Some(ch) = char::from_u32(code)
-                    && let Ok(Some(id)) = parser.glyph_id(ch)
-                    && let Ok(metrics) = parser.horizontal_metrics(id)
-                {
-                    item.id = id;
-                    item.advance = f32::from(metrics.advance_width)
-                        * Self::scale_for(scale_cache, &parser, item.font_id, font_size);
-                    if ligature.is_some() {
-                        i += 1;
-                        item.byte_end = paragraph[i].byte_end;
-                        item.components = 2;
-                        joins_next = false;
-                    }
-                }
-                paragraph[out] = item;
-                out += 1;
-                i += 1;
-            }
-            paragraph.truncate(out);
-        }
         state.reset_paragraph(paragraph);
         // Snapshot (font, script, level) runs over the
         // paragraph (level split only when directional).

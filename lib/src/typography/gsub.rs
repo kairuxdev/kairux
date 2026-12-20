@@ -326,6 +326,7 @@ pub(crate) struct LookupPlan {
 pub(crate) struct GsubProgram {
     pub plans: Vec<LookupPlan>,
     by_id: HashMap<u16, usize>,
+    joining_features: HashMap<u16, u8>,
 }
 
 impl GsubProgram {
@@ -1270,6 +1271,8 @@ pub(crate) fn build_program(
         return empty;
     };
     let mut ids = std::collections::BTreeSet::new();
+    let mut joining_features = HashMap::new();
+    let mut stages = HashMap::<u16, u8>::new();
     let devanagari = script_tag == *b"deva";
     let selection = if devanagari && table.script_tags().contains(b"dev2") {
         table.select_script(*b"dev2", language)
@@ -1286,9 +1289,37 @@ pub(crate) fn build_program(
         for idx in wanted {
             if let Some(tag) = tag_of(idx)
                 && (ENABLED_FEATURES.contains(&&tag)
-                    || (devanagari && matches!(&tag, b"akhn" | b"cjct" | b"half" | b"nukt")))
+                    || (devanagari && matches!(&tag, b"akhn" | b"cjct" | b"half" | b"nukt"))
+                    || (script_tag == *b"arab"
+                        && matches!(&tag, b"isol" | b"init" | b"medi" | b"fina" | b"rlig")))
                 && let Some(looks) = table.feature_lookups_at(idx)
             {
+                if script_tag == *b"arab" {
+                    let stage = match &tag {
+                        b"ccmp" | b"locl" => 0,
+                        b"isol" | b"init" | b"medi" | b"fina" => 1,
+                        b"rlig" => 2,
+                        _ => 3,
+                    };
+                    for id in &looks {
+                        stages
+                            .entry(*id)
+                            .and_modify(|old| *old = (*old).min(stage))
+                            .or_insert(stage);
+                    }
+                    let mask = match &tag {
+                        b"isol" => 1,
+                        b"init" => 2,
+                        b"medi" => 4,
+                        b"fina" => 8,
+                        _ => 0,
+                    };
+                    if mask != 0 {
+                        for id in &looks {
+                            *joining_features.entry(*id).or_insert(0) |= mask;
+                        }
+                    }
+                }
                 ids.extend(looks);
             }
         }
@@ -1301,7 +1332,9 @@ pub(crate) fn build_program(
     }
     let mut plans = Vec::new();
     let mut by_id = HashMap::new();
-    for id in ids {
+    let mut ordered: Vec<_> = ids.into_iter().collect();
+    ordered.sort_by_key(|id| (stages.get(id).copied().unwrap_or(0), *id));
+    for id in ordered {
         if let Some(info) = table.lookup(id)
             && let Some(plan) = plan_for_lookup(&table, id, &info, parser.metrics().glyph_count)
         {
@@ -1309,7 +1342,11 @@ pub(crate) fn build_program(
             plans.push(plan);
         }
     }
-    let program = Arc::new(GsubProgram { plans, by_id });
+    let program = Arc::new(GsubProgram {
+        plans,
+        by_id,
+        joining_features,
+    });
     if program.retained_bytes() > super::opentype::MAX_PLAN_BYTES {
         return Arc::new(GsubProgram::default());
     }
@@ -1515,6 +1552,12 @@ fn exec_scan(
         if state.guard.spend(1).is_err() {
             break;
         }
+        if let Some(&mask) = program.joining_features.get(&plan.id)
+            && joining_form(seg, lo, *hi, i) & mask == 0
+        {
+            i += 1;
+            continue;
+        }
         match apply_at(seg, lo, *hi, i, plan, program, state, adv, gdef, classes) {
             Some(applied) => {
                 *hi = (*hi as i64 + applied.delta).max(0) as usize;
@@ -1524,6 +1567,35 @@ fn exec_scan(
         }
     }
     state.guard.leave(plan.id);
+}
+
+// Joining is evaluated on source characters even after glyph substitution.
+fn joining_form(seg: &[GlyphItem], lo: usize, hi: usize, pos: usize) -> u8 {
+    use super::arabic::{Joining, joining};
+    let current = joining(seg[pos].character);
+    let previous = seg[lo..pos]
+        .iter()
+        .filter(|g| g.byte_index != seg[pos].byte_index)
+        .rev()
+        .map(|g| joining(g.character))
+        .find(|kind| *kind != Joining::Transparent)
+        .unwrap_or(Joining::None);
+    let next = seg[pos + 1..hi]
+        .iter()
+        .filter(|g| g.byte_index != seg[pos].byte_index)
+        .map(|g| joining(g.character))
+        .find(|kind| *kind != Joining::Transparent)
+        .unwrap_or(Joining::None);
+    let joins_before = matches!(previous, Joining::Dual | Joining::Left | Joining::Causing)
+        && matches!(current, Joining::Dual | Joining::Right | Joining::Causing);
+    let joins_after = matches!(current, Joining::Dual | Joining::Left | Joining::Causing)
+        && matches!(next, Joining::Dual | Joining::Right | Joining::Causing);
+    match (joins_before, joins_after) {
+        (false, false) => 1,
+        (false, true) => 2,
+        (true, true) => 4,
+        (true, false) => 8,
+    }
 }
 
 /// Try to apply `plan` with its first glyph at `pos`.

@@ -20,10 +20,10 @@ implies specification conformance.
 | Line breaking | Partial | whitespace/word-oriented breaking in `layout.rs`; UAX #14 subset only (TYP-05) |
 | Kerning | Partial | GPOS `kern` PairPos (types 2 + extension 9) formats 1–2 with value-format filtering; legacy `kern` format 0 fallback (`kerning.rs`) |
 | GSUB shaping | Partial | `liga` feature, lookup type 4 format 1 only (`shaping.rs`) |
-| GPOS positioning beyond kern | Missing | no mark/cursive/contextual positioning |
-| Bidi / RTL | Missing (by design, TYP-06) | no bidi property tables or reordering anywhere |
-| Arabic joining/shaping | Missing | no joining-property data, no contextual forms |
-| Indic shaping | Missing | no syllable analysis or reordering |
+| GPOS positioning beyond kern | Partial | mark and cursive positioning in gpos.rs |
+| Bidi / RTL | Partial | Unicode bidi resolution and line reordering; caret validation remains open |
+| Arabic joining/shaping | Partial | Unicode 16 joining types, contextual GSUB and GPOS; script tests |
+| Indic shaping | Partial | dev2 selection, short-i positioning and GB9c segmentation; syllable shaping remains open |
 | Script itemization | Missing | fallback resolves per codepoint, not per script run |
 | Combining-mark positioning | Missing | marks render as spacing glyphs via fallback |
 | Color glyphs (COLR/CBDT/SVG) | Missing | monochrome coverage only |
@@ -1066,18 +1066,21 @@ not comparable as equivalent outputs. Structure sizes
 unchanged (`PositionedGlyph`/`GlyphRun` untouched);
 per-layout directional context is O(scalars) transient.
 
-### KTE.5 readiness (Arabic shaping)
+### KTE.5 Arabic shaping
 
-Next increment inputs are ready: Joining_Type/Group
-(KTE.1 tables), resolved levels and directional ranges
-above, ligature component spans (KTE.3B-H), mark/cursive
-attachment machinery (KTE.3C). Required work: joining
-rules over transparent (Joining_Type=T) and control
-characters (ZWJ/ZWNJ), isolated/initial/medial/final
-form selection (via GSUB features such as init/medi/fina
-and required ligatures), feature scheduling per script
-run, cursive attachment validation against real Arabic
-fonts (none vendored; Roboto lacks Arabic — a
-license-compatible Arabic test font must be vendored
-with provenance), and differential validation. Arabic
-joining was deliberately not implemented in KTE.4.
+Arabic runs use Unicode 16.0 joining types and contextual OpenType
+features (isol/init/medi/fina/rlig). The engine also executes GPOS
+mark and cursive positioning. Reproducible tests use DejaVu Sans and
+Noto Sans Arabic, including Persian letters, lam-alef, marks and ZWNJ.
+The Linux gallery includes Arabic, Persian and Urdu samples for CPU
+and Vulkan inspection.
+
+### Indic editing and remaining work
+
+GSUB and GPOS select dev2 consistently when available. Grapheme
+segmentation includes Unicode 16.0 GB9c for Indic conjuncts, so
+ordinary deletion preserves clusters such as क्ष. Full Indic syllable
+shaping, including reph and staged feature scheduling, still needs
+conformance testing and implementation. UAX #14 line breaking,
+bidirectional caret behavior, TTC/CFF, variable fonts and color
+glyphs remain open.

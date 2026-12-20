@@ -790,7 +790,12 @@ pub(crate) fn build_gpos_program(
             }
         }
     };
-    if let Some(selection) = table.select_script(script_tag, language) {
+    let selection = if script_tag == *b"deva" && table.script_tags().contains(b"dev2") {
+        table.select_script(*b"dev2", language)
+    } else {
+        table.select_script(script_tag, language)
+    };
+    if let Some(selection) = selection {
         let mut indices = selection.feature_indices.clone();
         if let Some(req) = selection.required_feature_index {
             indices.push(req);
