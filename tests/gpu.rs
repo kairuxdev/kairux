@@ -53,6 +53,66 @@ impl CustomPaint for Scene {
     }
 }
 
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_readback_is_allocated_only_when_requested() {
+    let Some(mut gpu) = common::gpu_frame(200, 120, Color(10, 10, 10), "lazy readback") else {
+        return;
+    };
+    assert!(gpu.pixels().is_empty());
+    gpu.set_gpu_readback(false);
+    let view = Custom::from_paint(Scene).build();
+    gpu.render(&view).unwrap();
+    assert!(gpu.pixels().is_empty());
+    gpu.readback();
+    assert_eq!(gpu.pixels()[60 * 200 + 100], Color(0, 220, 0));
+    gpu.set_gpu_readback(false);
+    assert!(gpu.pixels().is_empty());
+    gpu.set_gpu_readback(true);
+    gpu.render(&view).unwrap();
+    gpu.readback();
+    assert_eq!(gpu.pixels()[60 * 200 + 100], Color(0, 220, 0));
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "run explicitly to measure Vulkan resource lifecycle on the local device"]
+fn gpu_resource_lifecycle_report() {
+    use kairux::widgets::{Column, Text};
+    use kairux::{BackendPreference, Frame};
+    use std::time::Instant;
+
+    for (width, height) in [(954, 1072), (1920, 1080), (2560, 1440)] {
+        for _ in 0..3 {
+            let start = Instant::now();
+            let mut frame = Frame::with_backend_preference(
+                width,
+                height,
+                Color(6, 10, 21),
+                BackendPreference::Gpu,
+            )
+            .expect("Vulkan device required for lifecycle report");
+            let init_us = start.elapsed().as_micros();
+            let cold = frame.gpu_info().memory_bytes;
+            frame.set_gpu_readback(false);
+            let disabled = frame.gpu_info().memory_bytes;
+            let view = Column::new()
+                .child(Text::new("Kairux graphics sample").size(24.0))
+                .build();
+            let start = Instant::now();
+            frame.render(&view).unwrap();
+            let first_us = start.elapsed().as_micros();
+            let drawn = frame.gpu_info().memory_bytes;
+            frame.readback();
+            let info = frame.gpu_info();
+            println!(
+                "{width}x{height} device={} init_us={init_us} first_us={first_us} bytes_cold={cold} disabled={disabled} drawn={drawn} readback={}",
+                info.device_name, info.memory_bytes
+            );
+        }
+    }
+}
+
 #[test]
 fn gpu_preference_without_vulkan_feature_errors() {
     #[cfg(not(feature = "vulkan"))]

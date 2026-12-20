@@ -57,7 +57,6 @@ use super::RenderBackend;
 
 /// Initial vertex buffer capacity (bytes); grows on demand
 /// between frames (previous submission already waited).
-const INITIAL_VERTEX_BYTES: usize = 1024 * 1024;
 /// Bytes per rect vertex (66 floats, layout in pipeline.rs).
 const RECT_VERTEX_BYTES: usize = 264;
 const RECT_VERTEX_FLOATS: usize = 66;
@@ -170,7 +169,7 @@ pub(crate) struct PersistentTarget {
     depth: GpuImage,
     /// Text-pass scratch sized to this target (content
     /// size when placed, swapchain size otherwise).
-    text_scratch: GpuImage,
+    text_scratch: Option<GpuImage>,
     text_scratch_layout: u32,
     fb_clear: VkFramebuffer,
     fb_load: VkFramebuffer,
@@ -271,6 +270,8 @@ pub(crate) struct GpuBackend {
     pending_present: Option<(usize, usize)>,
     swapchain_dirty: bool,
     mirror_valid: bool,
+    offscreen_frame_valid: bool,
+    native_frame_available: bool,
     /// Deferred execution error from `finish_frame`
     /// (present/readback): surfaced by the next
     /// `execute`/`execute_partial` call instead of being
@@ -461,8 +462,6 @@ impl GpuBackend {
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         )?;
         let pipeline = GpuPipeline::create(&ctx, passes_off.clear, 0, StencilMode::Disabled)?;
-        let rect_stencil_pipeline =
-            GpuPipeline::create(&ctx, passes_off.clear, 0, StencilMode::TestAtLeastDepth)?;
         let physical = (
             crate::engine::surface::physical_dimension(logical_width, density)
                 .unwrap_or(logical_width),
@@ -471,15 +470,9 @@ impl GpuBackend {
         );
         let commands = CommandResources::create(&ctx)?;
         let query_pool = create_query_pool(&ctx)?;
-        let index_buffer = GpuBuffer::create(
-            &ctx,
-            64 * 1024,
-            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-        )?;
         let mut backend = Self {
             pipeline,
-            rect_stencil_pipeline: Some(rect_stencil_pipeline),
+            rect_stencil_pipeline: None,
             rect_stencil_format: VK_FORMAT_R8G8B8A8_UNORM,
             color_image: None,
             scratch_off: None,
@@ -504,7 +497,7 @@ impl GpuBackend {
             passes_present: None,
             destroy_framebuffer: ctx.lib.destroy_framebuffer,
             vertex_buffer: None,
-            index_buffer: Some(index_buffer),
+            index_buffer: None,
             readback_buffer: None,
             commands,
             query_pool,
@@ -532,6 +525,8 @@ impl GpuBackend {
             pending_present: None,
             swapchain_dirty: false,
             mirror_valid: true,
+            offscreen_frame_valid: false,
+            native_frame_available: false,
             deferred_error: None,
             last_execution_fallback: false,
             readback_enabled: true,
@@ -629,9 +624,10 @@ impl GpuBackend {
             ctx,
             spatial: spatial::SpatialGpuState::default(),
         };
-        backend.create_target(physical)?;
+        // Native hosts may attach before the first frame. Defer the
+        // offscreen color attachments until an offscreen frame is needed.
+        backend.create_target(physical, false)?;
         backend.init_image_resources()?;
-        backend.ensure_vertex_capacity(INITIAL_VERTEX_BYTES)?;
         Ok(backend)
     }
 
@@ -656,7 +652,9 @@ impl GpuBackend {
         Ok(())
     }
 
-    fn create_target(&mut self, physical: (usize, usize)) -> GpuResult<()> {
+    fn create_target(&mut self, physical: (usize, usize), offscreen: bool) -> GpuResult<()> {
+        self.offscreen_frame_valid = false;
+        self.native_frame_available = false;
         self.free_all_text_fb_sets();
         self.destroy_offscreen_fbs();
         self.color_image = None;
@@ -671,6 +669,18 @@ impl GpuBackend {
         if count == 0 {
             self.physical = physical;
             self.mirror = Vec::new();
+            self.mirror_valid = true;
+            return Ok(());
+        }
+        // Pixel storage is only needed after a GPU readback. In native
+        // mode the window system presents directly from the swapchain.
+        self.mirror = Vec::new();
+        self.mirror_valid = false;
+        let depth = GpuImage::create_depth_target(&self.ctx, width as u32, height as u32)?;
+        if !offscreen {
+            self.depth_image = Some(depth);
+            self.physical = physical;
+            self.refresh_memory_stat();
             return Ok(());
         }
         let image = GpuImage::create_color_target(&self.ctx, width as u32, height as u32)?;
@@ -680,7 +690,6 @@ impl GpuBackend {
             height as u32,
             VK_FORMAT_R8G8B8A8_UNORM,
         )?;
-        let depth = GpuImage::create_depth_target(&self.ctx, width as u32, height as u32)?;
         let mut fbs = [VK_NULL_HANDLE; 3];
         let mut created: Vec<VkFramebuffer> = Vec::new();
         let mut build = || -> GpuResult<()> {
@@ -722,8 +731,6 @@ impl GpuBackend {
         self.color_image = Some(image);
         self.depth_image = Some(depth);
         self.physical = physical;
-        self.mirror = vec![self.background; count];
-        self.mirror_valid = true;
         self.refresh_memory_stat();
         Ok(())
     }
@@ -769,6 +776,20 @@ impl GpuBackend {
         self.framebuffers_off = [VK_NULL_HANDLE; 3];
     }
 
+    /// Native presentation records into the persistent target or the
+    /// swapchain. Neither path uses the offscreen color attachments.
+    /// The depth attachment remains shared with the swapchain framebuffers.
+    fn release_offscreen_colors(&mut self) {
+        self.idle();
+        self.offscreen_frame_valid = false;
+        self.destroy_offscreen_fbs();
+        self.color_image = None;
+        self.scratch_off = None;
+        self.scratch_off_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        self.readback_buffer = None;
+        self.refresh_memory_stat();
+    }
+
     /// Real allocated bytes by category (06A memory
     /// diagnostics; each image's bytes come from
     /// VkMemoryRequirements, buffers from their allocation
@@ -777,7 +798,7 @@ impl GpuBackend {
     /// mask caches, and the render-target pool. Swapchain
     /// images are driver-owned and not counted.
     fn memory_breakdown(&self) -> (usize, usize, usize, usize, usize, usize) {
-        let framebuffer = [
+        let mut framebuffer: usize = [
             &self.color_image,
             &self.depth_image,
             &self.scratch_off,
@@ -787,6 +808,10 @@ impl GpuBackend {
         .flatten()
         .map(|image| image.bytes)
         .sum();
+        if let Some(target) = &self.persistent {
+            framebuffer += target.color.bytes + target.depth.bytes;
+            framebuffer += target.text_scratch.as_ref().map_or(0, |image| image.bytes);
+        }
         let vertex = [
             &self.vertex_buffer,
             &self.index_buffer,
@@ -1497,6 +1522,15 @@ impl RenderBackend for GpuBackend {
 
     fn set_readback_enabled(&mut self, enabled: bool) {
         self.readback_enabled = enabled;
+        if !enabled {
+            if self.readback_buffer.is_some() {
+                self.idle();
+                self.readback_buffer = None;
+                self.refresh_memory_stat();
+            }
+            self.mirror = Vec::new();
+            self.mirror_valid = false;
+        }
     }
 
     fn supports_scene(&self, commands: &[DrawCommand]) -> bool {
@@ -1533,14 +1567,18 @@ impl RenderBackend for GpuBackend {
         // re-executing, publishing a blank frame. This is the
         // Android HOME → HOT-resume defect (M06.1): lifecycle
         // callbacks replay same-size resizes after resume.
-        if self.physical == physical && self.density == density && self.color_image.is_some() {
+        if self.physical == physical
+            && self.density == density
+            && (self.color_image.is_some() || self.swapchain.is_some())
+        {
             self.logical = (width, height);
             return Ok(());
         }
         self.idle();
         self.logical = (width, height);
         self.density = density;
-        self.create_target(physical).map_err(io::Error::from)?;
+        self.create_target(physical, self.swapchain.is_none())
+            .map_err(io::Error::from)?;
         self.target_generation += 1;
         if self.swapchain.is_some() {
             self.swapchain_dirty = true;
@@ -1557,7 +1595,7 @@ impl RenderBackend for GpuBackend {
         // Same-geometry no-op, as in `resize_with_density` above.
         if self.physical == (physical_width, physical_height)
             && self.density == density
-            && self.color_image.is_some()
+            && (self.color_image.is_some() || self.swapchain.is_some())
         {
             return Ok(());
         }
@@ -1569,7 +1607,7 @@ impl RenderBackend for GpuBackend {
             crate::engine::surface::logical_dimension(physical_height, density)
                 .unwrap_or(physical_height),
         );
-        self.create_target((physical_width, physical_height))
+        self.create_target((physical_width, physical_height), self.swapchain.is_none())
             .map_err(io::Error::from)?;
         self.target_generation += 1;
         if self.swapchain.is_some() {
@@ -1618,6 +1656,12 @@ impl RenderBackend for GpuBackend {
     }
 
     fn write_terminal(&self, output: &mut dyn Write) -> io::Result<()> {
+        if !self.mirror_valid {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "GPU mirror is stale; call readback() first",
+            ));
+        }
         let mut surface = Surface::new(
             self.physical.0.max(1),
             self.physical.1.max(1),
@@ -1629,16 +1673,12 @@ impl RenderBackend for GpuBackend {
 }
 
 impl GpuBackend {
-    /// Attaches an Xlib surface and builds the swapchain +
-    /// frame slots. Returns false (keeping the mirror
-    /// presentation path) when WSI is unavailable or any
-    /// creation step fails — never a partial attach.
     /// Detaches the native surface (05E.1 lifecycle):
     /// idles the device, destroys text framebuffers bound
     /// to swapchain views, then drops swapchain, present
     /// passes and present scratch. Safe to call when
-    /// nothing is attached. Offscreen resources and
-    /// caches survive (they are surface-independent).
+    /// nothing is attached. Offscreen colors are recreated on the
+    /// next offscreen frame if native presentation was active.
     fn detach_native(&mut self) {
         if self.swapchain.is_none() {
             return;
@@ -1648,6 +1688,7 @@ impl GpuBackend {
         self.destroy_present_text_fbs();
         self.destroy_persistent();
         self.swapchain = None;
+        self.native_frame_available = false;
         self.passes_present = None;
         self.scratch_present = None;
         self.scratch_present_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1656,6 +1697,8 @@ impl GpuBackend {
         self.refresh_memory_stat();
     }
 
+    /// Attach the native surface, keeping the offscreen path if
+    /// swapchain creation fails.
     fn attach_native(&mut self, surface: &crate::NativeSurface) -> bool {
         if let Some((_, offset_x, offset_y)) = surface.android_parts() {
             self.present_offset = (offset_x, offset_y);
@@ -1697,7 +1740,7 @@ impl GpuBackend {
         );
         if extent != desired
             && self
-                .create_target((extent.0 as usize, extent.1 as usize))
+                .create_target((extent.0 as usize, extent.1 as usize), false)
                 .is_err()
         {
             if let Some(destroy) = self.ctx.lib.destroy_surface {
@@ -1768,76 +1811,6 @@ impl GpuBackend {
         self.retained_layers.clear();
         self.flush_lazy_blend_sets();
         self.passes_pool_present = Some(passes_pool_present);
-        if self
-            .ensure_image_pipeline_for_format(format, passes_present.clear)
-            .is_err()
-        {
-            if let Some(destroy) = self.ctx.lib.destroy_surface {
-                unsafe {
-                    destroy(self.ctx.instance, query.surface, std::ptr::null());
-                }
-            }
-            return false;
-        }
-        if self
-            .ensure_text_pipeline_for_format(format, passes_present.text)
-            .is_err()
-        {
-            if let Some(destroy) = self.ctx.lib.destroy_surface {
-                unsafe {
-                    destroy(self.ctx.instance, query.surface, std::ptr::null());
-                }
-            }
-            return false;
-        }
-        if self
-            .ensure_vector_pipeline_for_format(format, passes_present.clear)
-            .is_err()
-        {
-            if let Some(destroy) = self.ctx.lib.destroy_surface {
-                unsafe {
-                    destroy(self.ctx.instance, query.surface, std::ptr::null());
-                }
-            }
-            return false;
-        }
-        if self
-            .ensure_stencil_pipelines_for_format(format, passes_present.clear, passes_present.text)
-            .is_err()
-        {
-            if let Some(destroy) = self.ctx.lib.destroy_surface {
-                unsafe {
-                    destroy(self.ctx.instance, query.surface, std::ptr::null());
-                }
-            }
-            return false;
-        }
-        if self
-            .ensure_effect_main_pipelines(format, passes_present.clear, passes_present.text)
-            .is_err()
-        {
-            if let Some(destroy) = self.ctx.lib.destroy_surface {
-                unsafe {
-                    destroy(self.ctx.instance, query.surface, std::ptr::null());
-                }
-            }
-            return false;
-        }
-        {
-            let rp_pool_clear = self
-                .passes_pool_present
-                .as_ref()
-                .expect("pool passes created above")
-                .clear;
-            if self.ensure_pool_pipelines(format, rp_pool_clear).is_err() {
-                if let Some(destroy) = self.ctx.lib.destroy_surface {
-                    unsafe {
-                        destroy(self.ctx.instance, query.surface, std::ptr::null());
-                    }
-                }
-                return false;
-            }
-        }
         let depth_view = self
             .depth_image
             .as_ref()
@@ -1876,18 +1849,14 @@ impl GpuBackend {
         self.present_pipeline = present_pipeline;
         self.passes_present = Some(passes_present);
         self.swapchain = Some(swapchain);
-        if self.rebuild_present_text().is_err() {
-            self.swapchain = None;
-            self.passes_present = None;
-            self.present_pipeline = None;
-            self.scratch_present = None;
-            return false;
-        }
         self.rebuild_persistent();
+        self.release_offscreen_colors();
+        self.mirror = Vec::new();
+        self.mirror_valid = false;
         self.frame_slots = slots;
         self.frame_index = 0;
         self.swapchain_dirty = false;
-        self.mirror_valid = false;
+        self.native_frame_available = false;
         true
     }
 
@@ -1930,6 +1899,8 @@ impl GpuBackend {
                 }
             };
             let result = present(self.ctx.queue, &present_info);
+            self.native_frame_available =
+                result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR_RESULT;
             self.stats.present_duration = started.elapsed();
             match result {
                 VK_SUCCESS => {}
@@ -1954,54 +1925,17 @@ impl GpuBackend {
             self.last_present_slot = slot_idx;
             self.frame_index = (slot_idx + 1) % self.frame_slots.len().max(1);
             self.mirror_valid = false;
+            if !self.mirror.is_empty() {
+                self.mirror = Vec::new();
+                self.readback_buffer = None;
+                self.refresh_memory_stat();
+            }
         }
     }
 
     fn init_image_resources(&mut self) -> GpuResult<()> {
         self.sampler = create_sampler(&self.ctx)?;
         self.descriptor_pool = create_descriptor_pool(&self.ctx)?;
-        self.image_pipeline = Some(GpuImagePipeline::create(
-            &self.ctx,
-            self.passes_off.clear,
-            StencilMode::Disabled,
-        )?);
-        self.image_pipeline_format = VK_FORMAT_R8G8B8A8_UNORM;
-        self.image_stencil_pipeline = Some(GpuImagePipeline::create(
-            &self.ctx,
-            self.passes_off.clear,
-            StencilMode::TestAtLeastDepth,
-        )?);
-        self.image_stencil_format = VK_FORMAT_R8G8B8A8_UNORM;
-        self.vector_pipeline = Some(GpuImagePipeline::create_vector(
-            &self.ctx,
-            self.passes_off.clear,
-            StencilMode::Disabled,
-        )?);
-        self.vector_pipeline_format = VK_FORMAT_R8G8B8A8_UNORM;
-        self.vector_stencil_pipeline = Some(GpuImagePipeline::create_vector(
-            &self.ctx,
-            self.passes_off.clear,
-            StencilMode::TestAtLeastDepth,
-        )?);
-        self.vector_stencil_format = VK_FORMAT_R8G8B8A8_UNORM;
-        self.clip_inc_pipeline = Some(GpuImagePipeline::create_clip(
-            &self.ctx,
-            self.passes_off.clear,
-            StencilMode::ClipIncrement,
-        )?);
-        self.clip_dec_pipeline = Some(GpuImagePipeline::create_clip(
-            &self.ctx,
-            self.passes_off.clear,
-            StencilMode::ClipDecrement,
-        )?);
-        self.clip_pipeline_format = VK_FORMAT_R8G8B8A8_UNORM;
-        self.init_effect_pipelines(
-            self.passes_off.clear,
-            self.passes_off.text,
-            self.passes_off.clear,
-        )?;
-        self.effect_main_format = VK_FORMAT_R8G8B8A8_UNORM;
-        self.effect_pool_format = VK_FORMAT_R8G8B8A8_UNORM;
         // Atlas availability: R8_UNORM sampled support +
         // a sane page size for this device.
         let sampled = {
@@ -2021,20 +1955,110 @@ impl GpuBackend {
         if self.atlas_available {
             self.atlas =
                 self::glyph_atlas::GlyphAtlas::with_pages(page_dim, self.budget.atlas_pages);
-            self.text_pipeline = Some(GpuImagePipeline::create_text(
-                &self.ctx,
-                self.passes_off.text,
-                StencilMode::Disabled,
-            )?);
-            self.text_pipeline_format = VK_FORMAT_R8G8B8A8_UNORM;
-            self.text_stencil_pipeline = Some(GpuImagePipeline::create_text(
-                &self.ctx,
-                self.passes_off.text,
-                StencilMode::TestAtLeastDepth,
-            )?);
-            self.text_stencil_format = VK_FORMAT_R8G8B8A8_UNORM;
         }
         Ok(())
+    }
+
+    /// Prepare only the pipeline families used by this display list.
+    /// Effect and stencil families are deliberately conservative because
+    /// nested layers can use several variants of each family.
+    fn ensure_scene_pipelines(&mut self, commands: &[DrawCommand]) -> GpuResult<()> {
+        let mut image = false;
+        let mut text = false;
+        let mut vector = false;
+        let mut stencil = false;
+        let mut effects = false;
+        for command in commands {
+            match command {
+                DrawCommand::DrawImage { .. } => image = true,
+                DrawCommand::DrawText { .. } => text = true,
+                DrawCommand::DrawPath { paint, .. } => {
+                    vector = true;
+                    effects |= paint.blend_mode != crate::core::BlendMode::SourceOver;
+                }
+                DrawCommand::PushTransformedClip { .. } => stencil = true,
+                DrawCommand::DrawShadow { .. }
+                | DrawCommand::BeginLayer { .. }
+                | DrawCommand::DrawBackdropBlur { .. }
+                | DrawCommand::PushOpacityMask(_) => effects = true,
+                _ => {}
+            }
+        }
+        let (format, clear, text_pass, pool_clear) = if let Some(sc) = &self.swapchain {
+            let passes = self.passes_present.as_ref().expect("present passes");
+            let pool = self.passes_pool_present.as_ref().expect("pool passes");
+            (sc.format, passes.clear, passes.text, pool.clear)
+        } else {
+            (
+                VK_FORMAT_R8G8B8A8_UNORM,
+                self.passes_off.clear,
+                self.passes_off.text,
+                self.passes_off.clear,
+            )
+        };
+        if image {
+            self.ensure_image_pipeline_for_format(format, clear)?;
+        }
+        if text {
+            self.ensure_text_pipeline_for_format(format, text_pass)?;
+        }
+        if vector {
+            self.ensure_vector_pipeline_for_format(format, clear)?;
+        }
+        if stencil {
+            self.ensure_stencil_pipelines_for_format(format, clear, text_pass)?;
+        }
+        if effects {
+            self.ensure_effect_main_pipelines(format, clear, text_pass)?;
+            self.ensure_pool_pipelines(format, pool_clear)?;
+        }
+        if self.swapchain.is_some() && (text || effects) {
+            self.ensure_present_scratch(text_pass)?;
+        }
+        Ok(())
+    }
+
+    /// Allocate the destination snapshot only for text or effects that
+    /// sample it. The caller has waited for the native frame slots.
+    fn ensure_present_scratch(&mut self, text_pass: VkRenderPass) -> GpuResult<()> {
+        if let Some(target) = self.persistent.as_mut() {
+            if target.text_scratch.is_some() {
+                return Ok(());
+            }
+            let (width, height) = target.extent;
+            let scratch = GpuImage::create_color_scratch(&self.ctx, width, height, target.format)?;
+            let fb = create_framebuffer(
+                &self.ctx,
+                text_pass,
+                &[scratch.view, target.depth.view, target.color.view],
+                width,
+                height,
+            )?;
+            target.text_scratch = Some(scratch);
+            target.text_scratch_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            target.fb_text = fb;
+            self.refresh_memory_stat();
+        } else if self.scratch_present.is_none() {
+            self.rebuild_present_text()?;
+        }
+        Ok(())
+    }
+
+    fn main_scratch_view(&self) -> VkImageView {
+        if let Some(target) = &self.persistent {
+            target
+                .text_scratch
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |image| image.view)
+        } else if self.swapchain.is_some() {
+            self.scratch_present
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |image| image.view)
+        } else {
+            self.scratch_off
+                .as_ref()
+                .map_or(VK_NULL_HANDLE, |image| image.view)
+        }
     }
 
     /// (Re)creates the vector pipeline for a render-pass
@@ -2097,82 +2121,6 @@ impl GpuBackend {
         }
     }
 
-    /// Creates all Phase 05D effect pipelines (main-format
-    /// group against the main passes, pool group against
-    /// the pool passes). Caller idles when replacing live
-    /// pipelines (see the ensure_* wrappers).
-    fn init_effect_pipelines(
-        &mut self,
-        rp_main_clear: VkRenderPass,
-        rp_main_text: VkRenderPass,
-        rp_pool_clear: VkRenderPass,
-    ) -> GpuResult<()> {
-        self.composite_pipeline = Some(GpuImagePipeline::create_composite(
-            &self.ctx,
-            rp_main_clear,
-            StencilMode::Disabled,
-        )?);
-        self.composite_stencil_pipeline = Some(GpuImagePipeline::create_composite(
-            &self.ctx,
-            rp_main_clear,
-            StencilMode::TestAtLeastDepth,
-        )?);
-        self.blend_pipeline = Some(GpuImagePipeline::create_blend(
-            &self.ctx,
-            rp_main_text,
-            StencilMode::Disabled,
-        )?);
-        self.blend_stencil_pipeline = Some(GpuImagePipeline::create_blend(
-            &self.ctx,
-            rp_main_text,
-            StencilMode::TestAtLeastDepth,
-        )?);
-        self.shadow_analytic_pipeline = Some(GpuImagePipeline::create_shadow_analytic(
-            &self.ctx,
-            rp_main_clear,
-            StencilMode::Disabled,
-        )?);
-        self.shadow_analytic_stencil_pipeline = Some(GpuImagePipeline::create_shadow_analytic(
-            &self.ctx,
-            rp_main_clear,
-            StencilMode::TestAtLeastDepth,
-        )?);
-        self.vector_blend_pipeline = Some(GpuImagePipeline::create_vector_blend(
-            &self.ctx,
-            rp_main_text,
-            StencilMode::Disabled,
-        )?);
-        self.vector_blend_stencil_pipeline = Some(GpuImagePipeline::create_vector_blend(
-            &self.ctx,
-            rp_main_text,
-            StencilMode::TestAtLeastDepth,
-        )?);
-        self.blur_pipeline = Some(GpuImagePipeline::create_blur(&self.ctx, rp_pool_clear)?);
-        self.mask_grad_pipeline = Some(GpuImagePipeline::create_mask_grad(
-            &self.ctx,
-            rp_pool_clear,
-        )?);
-        self.mask_raster_pipeline = Some(GpuImagePipeline::create_mask_raster(
-            &self.ctx,
-            rp_pool_clear,
-        )?);
-        self.tint_pipeline = Some(GpuImagePipeline::create_tint(
-            &self.ctx,
-            rp_pool_clear,
-            StencilMode::Disabled,
-        )?);
-        self.tint_stencil_pipeline = Some(GpuImagePipeline::create_tint(
-            &self.ctx,
-            rp_pool_clear,
-            StencilMode::TestAtLeastDepth,
-        )?);
-        self.shadow_extract_pipeline = Some(GpuImagePipeline::create_shadow_extract(
-            &self.ctx,
-            rp_pool_clear,
-        )?);
-        Ok(())
-    }
-
     /// Frees lazy blend/vector-blend descriptor sets (their
     /// pipeline layouts are being replaced). Caller idles first.
     fn flush_lazy_blend_sets(&mut self) {
@@ -2199,8 +2147,13 @@ impl GpuBackend {
     ) -> GpuResult<()> {
         let needs = self.effect_main_format != format
             || self.composite_pipeline.is_none()
+            || self.composite_stencil_pipeline.is_none()
             || self.blend_pipeline.is_none()
-            || self.vector_blend_pipeline.is_none();
+            || self.blend_stencil_pipeline.is_none()
+            || self.shadow_analytic_pipeline.is_none()
+            || self.shadow_analytic_stencil_pipeline.is_none()
+            || self.vector_blend_pipeline.is_none()
+            || self.vector_blend_stencil_pipeline.is_none();
         if !needs {
             return Ok(());
         }
@@ -2262,7 +2215,10 @@ impl GpuBackend {
         let needs = self.effect_pool_format != format
             || self.blur_pipeline.is_none()
             || self.mask_grad_pipeline.is_none()
-            || self.tint_pipeline.is_none();
+            || self.mask_raster_pipeline.is_none()
+            || self.tint_pipeline.is_none()
+            || self.tint_stencil_pipeline.is_none()
+            || self.shadow_extract_pipeline.is_none();
         if !needs {
             return Ok(());
         }
@@ -2607,6 +2563,7 @@ impl GpuBackend {
                     &copy,
                 );
                 let barrier_to_read = VkImageMemoryBarrier {
+                    src_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
                     dst_access_mask: VK_ACCESS_SHADER_READ_BIT,
                     old_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     new_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -3154,6 +3111,7 @@ impl GpuBackend {
                     );
                 }
                 let barrier_to_read = VkImageMemoryBarrier {
+                    src_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
                     dst_access_mask: VK_ACCESS_SHADER_READ_BIT,
                     old_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     new_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -3739,7 +3697,7 @@ impl GpuBackend {
         let Some(passes) = self.passes_present.as_ref() else {
             return;
         };
-        let (rp_clear, rp_load, rp_text) = (passes.clear, passes.load, passes.text);
+        let (rp_clear, rp_load) = (passes.clear, passes.load);
         let color = match GpuImage::create_color_scratch(&self.ctx, width, height, format) {
             Ok(c) => c,
             Err(_) => return,
@@ -3748,11 +3706,6 @@ impl GpuBackend {
             Ok(d) => d,
             Err(_) => return,
         };
-        let text_scratch = match GpuImage::create_color_scratch(&self.ctx, width, height, format) {
-            Ok(s) => s,
-            Err(_) => return,
-        };
-        let scratch_view = text_scratch.view;
         let fb_clear = create_framebuffer(
             &self.ctx,
             rp_clear,
@@ -3762,25 +3715,18 @@ impl GpuBackend {
         );
         let fb_load =
             create_framebuffer(&self.ctx, rp_load, &[color.view, depth.view], width, height);
-        let fb_text = create_framebuffer(
-            &self.ctx,
-            rp_text,
-            &[scratch_view, depth.view, color.view],
-            width,
-            height,
-        );
-        let (fb_clear, fb_load, fb_text) = match (fb_clear, fb_load, fb_text) {
-            (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+        let (fb_clear, fb_load) = match (fb_clear, fb_load) {
+            (Ok(a), Ok(b)) => (a, b),
             _ => return,
         };
         self.persistent = Some(PersistentTarget {
             color,
             depth,
-            text_scratch,
+            text_scratch: None,
             text_scratch_layout: VK_IMAGE_LAYOUT_UNDEFINED,
             fb_clear,
             fb_load,
-            fb_text,
+            fb_text: VK_NULL_HANDLE,
             extent: (width, height),
             format,
             placed,
@@ -3902,6 +3848,13 @@ impl GpuBackend {
         if self.swapchain.is_some() {
             return self.execute_present(commands, fonts);
         }
+        // Detaching a native surface releases its offscreen color targets.
+        // Restore them only if a subsequent frame actually needs them.
+        if self.color_image.is_none() && self.physical.0 != 0 && self.physical.1 != 0 {
+            self.idle();
+            self.create_target(self.physical, true)?;
+        }
+        self.ensure_scene_pipelines(commands)?;
         // Handles come from this backend's own context;
         // recording only happens between begin/submit with
         // the fence waited on beforehand; buffer growth
@@ -3922,6 +3875,7 @@ impl GpuBackend {
             self.stats.record_duration = record_started.elapsed();
             let submit_started = Instant::now();
             self.commands.submit(&self.ctx)?;
+            self.offscreen_frame_valid = true;
             self.stats.submit_duration = submit_started.elapsed();
             Ok(())
         }
@@ -4232,15 +4186,7 @@ impl GpuBackend {
         // main-target paths (allocation during recording is
         // avoided for these; layer paths allocate lazily).
         {
-            let main_scratch_view = if self.swapchain.is_some() {
-                self.scratch_present
-                    .as_ref()
-                    .map_or(VK_NULL_HANDLE, |img| img.view)
-            } else {
-                self.scratch_off
-                    .as_ref()
-                    .map_or(VK_NULL_HANDLE, |img| img.view)
-            };
+            let main_scratch_view = self.main_scratch_view();
             if !main_scratch_view.is_null() {
                 let mut depth = 0usize;
                 for (idx, command) in commands.iter().enumerate() {
@@ -4709,6 +4655,7 @@ impl GpuBackend {
                             &copy,
                         );
                         let barrier_to_read = VkImageMemoryBarrier {
+                            src_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
                             dst_access_mask: VK_ACCESS_SHADER_READ_BIT,
                             old_layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                             new_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -4810,15 +4757,7 @@ impl GpuBackend {
                         // Main-target blend paths get their
                         // blend sets pre-allocated here (the
                         // pre-pass above only covers cache hits).
-                        let main_scratch_view = if self.swapchain.is_some() {
-                            self.scratch_present
-                                .as_ref()
-                                .map_or(VK_NULL_HANDLE, |img| img.view)
-                        } else {
-                            self.scratch_off
-                                .as_ref()
-                                .map_or(VK_NULL_HANDLE, |img| img.view)
-                        };
+                        let main_scratch_view = self.main_scratch_view();
                         let needs_blend = item.dsts.iter().any(|dst| {
                             matches!(dst, MaskDst::Path(i)
                                 if matches!(&commands[*i], DrawCommand::DrawPath { paint, .. }
@@ -5078,6 +5017,12 @@ impl GpuBackend {
         let mut backdrop_sets: Vec<Option<BackdropSets>> =
             (0..command_count).map(|_| None).collect();
         let mut shadow_sets: Vec<Option<ShadowSets>> = (0..command_count).map(|_| None).collect();
+        if !plan.layers.iter().any(Option::is_some)
+            && !plan.backdrops.iter().any(Option::is_some)
+            && !plan.shadows.iter().any(Option::is_some)
+        {
+            return Ok((layer_sets, backdrop_sets, shadow_sets));
+        }
         let mut pending: Vec<VkDescriptorSet> = Vec::new();
         macro_rules! alloc1 {
             ($layout:expr, $view:expr) => {{
@@ -5272,9 +5217,15 @@ impl GpuBackend {
         }
         self.ensure_vertex_capacity(quads * 4 * RECT_VERTEX_BYTES + RECT_VERTEX_BYTES)?;
         self.ensure_index_capacity(quads * 24 + 24)?;
-        self.ensure_image_capacity(image_quads * 4 * 48 + 48, image_quads * 24 + 24)?;
-        self.ensure_vector_capacity(vector_quads * 4 * 224 + 224, vector_quads * 24 + 24)?;
-        self.ensure_clip_capacity(clip_quads * 4 * 8 + 32, clip_quads * 24 + 24)?;
+        if image_quads > 0 {
+            self.ensure_image_capacity(image_quads * 4 * 48 + 48, image_quads * 24 + 24)?;
+        }
+        if vector_quads > 0 {
+            self.ensure_vector_capacity(vector_quads * 4 * 224 + 224, vector_quads * 24 + 24)?;
+        }
+        if clip_quads > 0 {
+            self.ensure_clip_capacity(clip_quads * 4 * 8 + 32, clip_quads * 24 + 24)?;
+        }
         self.vertices.clear();
         self.indices.clear();
         self.image_vertices.clear();
@@ -5496,8 +5447,14 @@ impl GpuBackend {
                         fb_load: persistent.fb_load,
                         fb_text: persistent.fb_text,
                         color_image: persistent.color.image,
-                        scratch_image: persistent.text_scratch.image,
-                        input_view: persistent.text_scratch.view,
+                        scratch_image: persistent
+                            .text_scratch
+                            .as_ref()
+                            .map_or(VK_NULL_HANDLE, |image| image.image),
+                        input_view: persistent
+                            .text_scratch
+                            .as_ref()
+                            .map_or(VK_NULL_HANDLE, |image| image.view),
                         scratch_owner: self::composition::ScratchOwner::PresentMain,
                         final_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                         origin_x: 0,
@@ -7201,6 +7158,7 @@ impl GpuBackend {
                 slot.resources.wait_previous(&self.ctx)?;
             }
             self.stats.fence_wait_duration = fence_started.elapsed();
+            self.ensure_scene_pipelines(commands)?;
             let slot_pool = self.frame_slots[slot_idx].query_pool;
             let written = self.frame_slots[slot_idx].queries_written;
             let read_submission = self.frame_slots[slot_idx].submission;
@@ -7379,6 +7337,7 @@ impl GpuBackend {
     }
 
     fn recreate_swapchain(&mut self) -> GpuResult<()> {
+        self.native_frame_available = false;
         // Keep depth/offscreen targets matched to the extent
         // the driver will actually give us.
         if let Some(sc) = self.swapchain.as_ref() {
@@ -7398,7 +7357,7 @@ impl GpuBackend {
             if extent != (self.physical.0 as u32, self.physical.1 as u32)
                 && self.present_offset == (0, 0)
             {
-                self.create_target((extent.0 as usize, extent.1 as usize))?;
+                self.create_target((extent.0 as usize, extent.1 as usize), false)?;
             }
         }
         self.free_all_text_fb_sets();
@@ -7415,16 +7374,13 @@ impl GpuBackend {
             Some(sc) => sc.recreate(&self.ctx, passes, depth_view, desired),
             None => Ok(()),
         }?;
-        let needs_text_rebuild = self.swapchain.as_ref().is_some_and(|sc| {
-            self.present_text_fbs.is_empty()
-                || self.scratch_present_format != sc.format
-                || self.scratch_present_extent != (sc.extent.width, sc.extent.height)
-        });
-        if needs_text_rebuild {
-            self.rebuild_present_text()?;
-        }
+        // Text framebuffers reference the old swapchain views and are
+        // rebuilt lazily when a subsequent scene needs a snapshot.
+        self.scratch_present = None;
+        self.scratch_present_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         if self.swapchain.is_some() {
             self.rebuild_persistent();
+            self.release_offscreen_colors();
         }
         self.stats.swapchain_recreations += 1;
         self.swapchain_dirty = false;
@@ -7841,7 +7797,18 @@ impl GpuBackend {
         if self.swapchain.is_some() {
             return self.readback_presented();
         }
-        if self.color_image.is_none() || self.physical.0 == 0 || self.physical.1 == 0 {
+        if !self.offscreen_frame_valid {
+            let count = self
+                .physical
+                .0
+                .checked_mul(self.physical.1)
+                .ok_or_else(|| GpuError::Unsupported("mirror too large".into()))?;
+            self.mirror.resize(count, self.background);
+            self.mirror.fill(self.background);
+            self.mirror_valid = true;
+            return Ok(());
+        }
+        if self.physical.0 == 0 || self.physical.1 == 0 {
             return Ok(());
         }
         self.ensure_readback_buffer()?;
@@ -7873,7 +7840,7 @@ impl GpuBackend {
             );
             self.commands.submit(&self.ctx)?;
             self.commands.wait_previous(&self.ctx)?;
-            self.finish_mirror(readback_started)?;
+            self.finish_mirror(readback_started, false)?;
             Ok(())
         }
     }
@@ -7900,7 +7867,13 @@ impl GpuBackend {
 
     /// Maps the readback buffer into the mirror (caller has
     /// waited for the copy submission) and updates stats.
-    fn finish_mirror(&mut self, readback_started: Instant) -> GpuResult<()> {
+    fn finish_mirror(&mut self, readback_started: Instant, bgra: bool) -> GpuResult<()> {
+        let count = self
+            .physical
+            .0
+            .checked_mul(self.physical.1)
+            .ok_or_else(|| GpuError::Unsupported("mirror too large".into()))?;
+        self.mirror.resize(count, self.background);
         // SAFETY: copy submission fenced+waited by caller;
         // buffer is host-visible/coherent/cached.
         unsafe {
@@ -7911,7 +7884,11 @@ impl GpuBackend {
             let mapped = buffer.map(&self.ctx)?;
             let bytes = std::slice::from_raw_parts(mapped, self.mirror.len() * 4);
             for (pixel, rgba) in self.mirror.iter_mut().zip(bytes.as_chunks::<4>().0) {
-                *pixel = Color(rgba[0], rgba[1], rgba[2]);
+                *pixel = if bgra {
+                    Color(rgba[2], rgba[1], rgba[0])
+                } else {
+                    Color(rgba[0], rgba[1], rgba[2])
+                };
             }
             buffer.unmap(&self.ctx);
             self.mirror_valid = true;
@@ -7922,112 +7899,76 @@ impl GpuBackend {
         }
     }
 
-    /// Native-mode explicit readback: barrier the presented
-    /// swapchain image to TRANSFER_SRC, copy, barrier back.
-    /// Contents are stable here (not yet reacquired).
+    /// Read the retained target. A presented swapchain image is no longer
+    /// acquired by the application and cannot be used for readback.
     fn readback_presented(&mut self) -> GpuResult<()> {
-        // SAFETY: slot fence waited before touching the pool;
-        // barriers bracket the copy inside one submission.
+        if !self.native_frame_available || self.swapchain_dirty || !self.persistent_valid {
+            return Err(GpuError::Unsupported(
+                "no current native frame to read back".into(),
+            ));
+        }
+        let target = self.persistent.as_ref().ok_or_else(|| {
+            GpuError::Unsupported("native readback requires a persistent target".into())
+        })?;
+        if self.physical.0 > target.extent.0 as usize || self.physical.1 > target.extent.1 as usize
+        {
+            return Err(GpuError::Unsupported(
+                "readback outside persistent target".into(),
+            ));
+        }
+        let image = target.color.image;
+        let bgra = matches!(
+            target.format,
+            VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB
+        );
+        let started = Instant::now();
+        // The persistent target may still be in use by either frame slot.
+        self.idle();
+        self.ensure_readback_buffer()?;
+        self.commands.begin(&self.ctx)?;
+        let cmd = self.commands.buffer;
+        self.barrier_image(
+            cmd,
+            image,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT,
+        )?;
+        let copy = self.copy_region();
+        let buffer = self
+            .readback_buffer
+            .as_ref()
+            .expect("readback buffer prepared")
+            .buffer;
         unsafe {
-            let readback_started = Instant::now();
-            let slot_idx = self.last_present_slot;
-            self.frame_slots[slot_idx]
-                .resources
-                .wait_previous(&self.ctx)?;
-            let slot_pool = self.frame_slots[slot_idx].query_pool;
-            let written = self.frame_slots[slot_idx].queries_written;
-            let read_submission = self.frame_slots[slot_idx].submission;
-            self.read_timestamps(slot_pool, written, read_submission);
-            if self.swapchain_dirty {
-                self.idle();
-                self.recreate_swapchain()?;
-            }
-            self.ensure_readback_buffer()?;
-            let sc = self.swapchain.as_ref().expect("present path");
-            let image = sc.images[self.last_image_index];
-            let mut copy = self.copy_region();
-            let (x, y) = self.present_offset;
-            if !content_fits(
-                self.present_offset,
-                (copy.image_extent.width, copy.image_extent.height),
-                (sc.extent.width, sc.extent.height),
-            ) {
-                return Err(GpuError::Unsupported(
-                    "readback outside presentation surface".into(),
-                ));
-            }
-            copy.image_offset = VkOffset3D { x, y, z: 0 };
-            self.commands.begin(&self.ctx)?;
-            let cmd = self.commands.buffer;
-            let lib = &self.ctx.lib;
-            let barrier_to_transfer = VkImageMemoryBarrier {
-                s_type: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                p_next: std::ptr::null(),
-                src_access_mask: 0,
-                dst_access_mask: VK_ACCESS_TRANSFER_READ_BIT,
-                old_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                new_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                src_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
-                dst_queue_family_index: VK_QUEUE_FAMILY_IGNORED,
-                image,
-                subresource_range: VkImageSubresourceRange {
-                    aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                },
-            };
-            let barrier_back = VkImageMemoryBarrier {
-                src_access_mask: VK_ACCESS_TRANSFER_READ_BIT,
-                dst_access_mask: 0,
-                old_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                new_layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                ..barrier_to_transfer
-            };
-            let barrier_fn = lib.dev(&lib.cmd_pipeline_barrier, "vkCmdPipelineBarrier")?;
-            barrier_fn(
-                cmd,
-                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0,
-                0,
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                1,
-                &barrier_to_transfer,
-            );
-            let readback = self
-                .readback_buffer
-                .as_ref()
-                .expect("readback buffer prepared")
-                .buffer;
-            lib.dev(&lib.cmd_copy_image_to_buffer, "vkCmdCopyImageToBuffer")?(
+            self.ctx.lib.dev(
+                &self.ctx.lib.cmd_copy_image_to_buffer,
+                "vkCmdCopyImageToBuffer",
+            )?(
                 cmd,
                 image,
                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                readback,
+                buffer,
                 1,
                 &copy,
             );
-            barrier_fn(
-                cmd,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                0,
-                0,
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                1,
-                &barrier_back,
-            );
-            self.commands.submit(&self.ctx)?;
-            self.commands.wait_previous(&self.ctx)?;
-            self.finish_mirror(readback_started)?;
-            Ok(())
         }
+        self.barrier_image(
+            cmd,
+            image,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        )?;
+        self.commands.submit(&self.ctx)?;
+        self.commands.wait_previous(&self.ctx)?;
+        self.finish_mirror(started, bgra)
     }
 
     /// Reads GPU timestamps from `pool` (its fence already
@@ -8118,6 +8059,61 @@ impl GpuBackend {
 mod tests {
     use super::*;
     use crate::core::{Brush, GradientStop, Path, Point};
+
+    #[test]
+    fn offscreen_colors_are_allocated_only_when_requested() {
+        let mut backend = match GpuBackend::new(320, 200, Color(0, 0, 0), 1.0) {
+            Ok(backend) => backend,
+            Err(error) => {
+                assert!(
+                    !std::env::var("KAIRUX_STRICT_GPU").is_ok_and(|v| v != "0"),
+                    "Vulkan required for target allocation test: {error:?}"
+                );
+                return;
+            }
+        };
+        assert!(backend.depth_image.is_some());
+        assert!(backend.color_image.is_none());
+        assert!(backend.scratch_off.is_none());
+        backend.create_target((320, 200), true).unwrap();
+        assert!(backend.color_image.is_some());
+        assert!(backend.scratch_off.is_some());
+        backend.release_offscreen_colors();
+        assert!(backend.color_image.is_none());
+        assert!(backend.scratch_off.is_none());
+        assert!(backend.depth_image.is_some());
+    }
+
+    #[test]
+    fn simple_scenes_do_not_create_effect_or_text_pipelines() {
+        let mut backend = match GpuBackend::new(320, 200, Color(0, 0, 0), 1.0) {
+            Ok(backend) => backend,
+            Err(error) => {
+                assert!(
+                    !std::env::var("KAIRUX_STRICT_GPU").is_ok_and(|v| v != "0"),
+                    "Vulkan required for pipeline allocation test: {error:?}"
+                );
+                return;
+            }
+        };
+        backend
+            .ensure_scene_pipelines(&[DrawCommand::Clear(Color(0, 0, 0))])
+            .unwrap();
+        assert!(backend.text_pipeline.is_none());
+        assert!(backend.image_pipeline.is_none());
+        assert!(backend.vector_pipeline.is_none());
+        assert!(backend.composite_pipeline.is_none());
+        assert!(backend.blur_pipeline.is_none());
+        backend
+            .ensure_scene_pipelines(&[DrawCommand::BeginLayer {
+                options: Default::default(),
+                bounds: None,
+            }])
+            .unwrap();
+        assert!(backend.composite_pipeline.is_some());
+        assert!(backend.blur_pipeline.is_some());
+        assert!(backend.text_pipeline.is_none());
+    }
 
     #[test]
     fn gpu_error_classes_distinguish_fallback_from_fatal() {
