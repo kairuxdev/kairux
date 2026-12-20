@@ -38,7 +38,7 @@ pub mod windows;
 pub(crate) mod windows_input;
 
 pub use app::launch as run_app;
-pub use app::{App, AppError};
+pub use app::{App, AppError, Home};
 pub use core::camera::{Camera, CameraDerived, CameraGenerations, CameraProjection, Viewport};
 pub use core::spatial::{
     Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Mat3, Mat4, Plane3D, Quat, Ray3D,
@@ -123,7 +123,7 @@ pub use widgets::{
 pub mod prelude {
     pub use crate::BackendPreference;
     pub use crate::Theme;
-    pub use crate::app::{App, AppError};
+    pub use crate::app::{App, AppError, Home};
     pub use crate::core::{BoxConstraints, EdgePadding, Insets, Length, OverflowPolicy};
     pub use crate::material::{MaterialApp, MaterialTheme, Scaffold};
     pub use crate::runtime::{

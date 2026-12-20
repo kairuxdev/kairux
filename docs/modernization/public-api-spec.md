@@ -9,7 +9,7 @@ design decision awaiting its phase.
 
 | Tier | Where | Contents |
 |---|---|---|
-| **Prelude** | `kairux::prelude::*` | ~50 curated names for conventional apps: launch (`App`, `AppError`, `run_app`, `Application`, `AppConfig`, `Runtime`), `View`, colors, layout vocabulary (`Column`…`Wrap`, constraints), core components (`Button`, `Text`, `Card`), state (`BuildContext`, `Signal`, `Computed`, `Widget`, `CtxWidget`, `WidgetKey`, ids), theme (`MaterialTheme`, `Theme`, `Scaffold`, `MaterialApp`), responsive (`Breakpoints`, `ViewportInfo`, `WindowInsets`, `SizeClass`), typography (`TextStyle`, `FontWeight`, `FontFamily`, `TextWrap`), habitual events (`KeyChord/KeyCode/KeyModifiers`, `PointerDevice`, `CursorKind`), `BackendPreference`, `OverflowPolicy` |
+| **Prelude** | `kairux::prelude::*` | ~50 curated names for conventional apps: launch (`App`, `AppError`, `Home`, `run_app`, `Application`, `AppConfig`, `Runtime`), `View`, colors, layout vocabulary (`Column`…`Wrap`, constraints), core components (`Button`, `Text`, `Card`), state (`BuildContext`, `Signal`, `Computed`, `Widget`, `CtxWidget`, `WidgetKey`, ids), theme (`MaterialTheme`, `Theme`, `Scaffold`, `MaterialApp`), responsive (`Breakpoints`, `ViewportInfo`, `WindowInsets`, `SizeClass`), typography (`TextStyle`, `FontWeight`, `FontFamily`, `TextWrap`), habitual events (`KeyChord/KeyCode/KeyModifiers`, `PointerDevice`, `CursorKind`), `BackendPreference`, `OverflowPolicy` |
 | **Main root** | `kairux::*` | The historical 188 bindings plus M01 additions (`App`, `AppError`, `Application`, `AppConfig`, `MaterialTheme`, `Theme`, `Text`, `Center`, `DiagnosticsInfo`, `FrameStats`, `CtxWidget`, `pick`, `ButtonId: Hash`). Kept for compatibility; new code should prefer `prelude` |
 | **Namespaces** | `kairux::{ui, layout, theme, reactive, text, animation, navigation, accessibility, debug}` | Thin re-export facades grouping vocabulary by concern. No logic lives there |
 | **Advanced** | existing module paths (`kairux::widgets::*`, `kairux::runtime::*`, `kairux::editing::*`, `kairux::typography::*`, `kairux::engine::*`) | Bindings/registries, templates/styles, `VirtualList`, `LayoutBuilder` internals, `CustomPaint`, editing controller, diagnostics detail. Reachable explicitly, not via prelude |
@@ -30,6 +30,14 @@ One trait, one runtime, three entries onto the same path:
 - Entries:
   - `kairux::run_app(app)` (= `app::launch`): config from the app,
     `--ppm <file>` headless export or native host. **Canonical.**
+  - `Home::new(home).title(..).theme(..).theme_mode(..).size(..).scale(..).backend(..)`
+    (Flutter-style declarative entry): `Home<H>` implements
+    `Application` over a `Fn(&mut BuildContext) -> View` home builder;
+    startup settings are the same `AppConfig` builders, the runtime
+    still installs the effective theme and state store on the context.
+    `lib/main.rs` collapses to `kairux::run_app(app::app())`. Hooks
+    (`on_pause`, reload state, live-layout values) remain the
+    `Application` trait's responsibility.
   - `App::new(app).title(..).theme(..).size(..).backend(..).run()`:
     thin adapter resolving effective config (app `config()` + overrides)
     into the same `launch_inner` path. `App::config()` exposes the

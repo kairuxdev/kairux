@@ -7,7 +7,12 @@ use std::{
     io::{self, BufWriter},
 };
 
-use crate::{BackendPreference, Frame, material::MaterialTheme, runtime::Runtime};
+use crate::{
+    BackendPreference, Frame, View,
+    material::MaterialTheme,
+    runtime::Runtime,
+    widgets::{BuildContext, StateStore},
+};
 
 pub use crate::runtime::{AppConfig, Application};
 
@@ -239,6 +244,134 @@ impl<A: Application> App<A> {
     }
 }
 
+/// Flutter-style declarative application entry: the app is
+/// declared by its startup settings (`title`, `theme`, `size`,
+/// ...) plus a `home` builder.
+///
+/// `Home` is an [`Application`] adapter, not a second runtime:
+/// the `build`/`build_with_context`/`config` contract is
+/// still the authority. The `home` closure runs with the
+/// active [`BuildContext`] (so `ctx.theme()` and
+/// `ctx.signal`/`ctx.state` are available) and is expected
+/// to return the screen's root view.
+///
+/// ```ignore
+/// // lib/app.rs
+/// use kairux::prelude::*;
+///
+/// pub fn app() -> impl Application {
+///     Home::new(|ctx| ui!(ctx;
+///         Scaffold {
+///             title: "My App"
+///             Text("Hello") { size: 24 }
+///         }
+///     ))
+///     .title("My App")
+///     .theme(Theme::dark())
+/// }
+///
+/// // lib/main.rs
+/// #[path = "src/app.rs"]
+/// mod app;
+///
+/// fn main() -> std::io::Result<()> {
+///     kairux::run_app(app::app())
+/// }
+/// ```
+///
+/// Applications that need lifecycle hooks (`on_pause`,
+/// `save_reload_state`, live-layout values, replaced
+/// click routing) keep implementing [`Application`]
+/// directly; `Home` covers the conventional case.
+pub struct Home<H> {
+    home: H,
+    config: AppConfig,
+}
+
+impl<H> Home<H>
+where
+    H: Fn(&mut BuildContext) -> View,
+{
+    pub fn new(home: H) -> Self {
+        Self {
+            home,
+            config: AppConfig::default(),
+        }
+    }
+
+    /// Replaces the whole startup configuration, matching the
+    /// declarative `app.rc` text form (`title: ...`,
+    /// `theme: dark`, ...). Builder overrides applied after
+    /// this call win.
+    pub fn config(mut self, config: AppConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Window title override.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.config = self.config.with_title(title);
+        self
+    }
+
+    /// Root theme override.
+    pub fn theme(mut self, theme: MaterialTheme) -> Self {
+        self.config = self.config.with_theme(theme);
+        self
+    }
+
+    /// Appearance mode override (`Light`/`Dark`/`System`).
+    pub fn theme_mode(mut self, mode: crate::material::ThemeMode) -> Self {
+        self.config = self.config.with_theme_mode(mode);
+        self
+    }
+
+    /// Optional initial logical window size preference
+    /// (KCP.01A: the native host still owns the real surface).
+    pub fn size(mut self, width: usize, height: usize) -> Self {
+        self.config = self.config.with_dimensions(width, height);
+        self
+    }
+
+    /// Explicit integer density override (KCP.01D).
+    pub fn scale(mut self, scale: usize) -> Self {
+        self.config = self.config.with_scale(scale);
+        self
+    }
+
+    /// Rendering backend preference override.
+    pub fn backend(mut self, preference: BackendPreference) -> Self {
+        self.config = self.config.with_backend_preference(preference);
+        self
+    }
+}
+
+impl<H> Application for Home<H>
+where
+    H: Fn(&mut BuildContext) -> View,
+{
+    fn config(&self) -> io::Result<AppConfig> {
+        Ok(self.config.clone())
+    }
+
+    fn build(&self, theme: &MaterialTheme) -> View {
+        // Context-free preview path: ephemeral state store,
+        // deterministic theme. Real runs go through
+        // `build_with_context` with the runtime's store.
+        let mut store = StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        ctx.set_theme(theme.clone());
+        (self.home)(&mut ctx)
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        // The runtime installs the effective theme on `ctx`
+        // before building; `ctx.theme()` is the same source
+        // of truth used by `ui!(ctx; ...)`.
+        (self.home)(ctx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +522,85 @@ mod tests {
         ] {
             assert!(invalid.parse::<AppConfig>().is_err(), "{invalid}");
         }
+    }
+
+    /// Flutter-style `Home` entry: the declaration supplies the
+    /// startup config and a `home` builder that receives the
+    /// runtime context (active theme and state store), so a
+    /// conventional app needs no `impl Application` and no
+    /// inline config string.
+    #[test]
+    fn home_entry_resolves_config_and_builds_with_context_theme_and_state() {
+        use crate::prelude::*;
+
+        let home = Home::new(|ctx| {
+            let dark = ctx.theme().colors.surface == MaterialTheme::dark().colors.surface;
+            let count = ctx.signal(&ctx.local_key("count"), || 0u32);
+            let clicks = ctx.observe(&count);
+            crate::ui!(ctx;
+                Scaffold {
+                    title: "Home"
+                    Column {
+                        spacing: 8
+                        Text(format!("{clicks}:{dark}")) { size: 20 }
+                        Button("Inc") {
+                            on_click: move || {
+                                count.update(|value| *value += 1);
+                            }
+                        }
+                    }
+                }
+            )
+        })
+        .title("Mi App")
+        .theme(MaterialTheme::dark())
+        .size(320, 240);
+
+        let config = Application::config(&home).unwrap();
+        assert_eq!(config.title().to_str().unwrap(), "Mi App");
+        assert_eq!(config.dimensions(), (320, 240));
+        assert_eq!(
+            config.theme().colors.surface,
+            MaterialTheme::dark().colors.surface
+        );
+
+        let mut runtime = Runtime::new(
+            "width: 320\nheight: 240\ntheme: dark\nbackend: cpu"
+                .parse()
+                .unwrap(),
+            home,
+        )
+        .unwrap();
+        runtime.render().unwrap();
+        let labels = |runtime: &Runtime<Home<_>>| -> Vec<String> {
+            runtime
+                .semantics_tree()
+                .iter()
+                .filter_map(|node| node.label.clone())
+                .collect()
+        };
+        assert!(
+            labels(&runtime).iter().any(|label| label == "0:true"),
+            "{:?}",
+            labels(&runtime)
+        );
+
+        let node = runtime
+            .semantics_tree()
+            .iter()
+            .find(|node| node.button_id.is_some())
+            .expect("button semantics node");
+        let (cx, cy) = (
+            (node.bounds.0 + node.bounds.2 / 2.0) as usize,
+            (node.bounds.1 + node.bounds.3 / 2.0) as usize,
+        );
+        runtime.pointer_down(cx, cy);
+        runtime.pointer_up(cx, cy);
+        runtime.render().unwrap();
+        assert!(
+            labels(&runtime).iter().any(|label| label == "1:true"),
+            "{:?}",
+            labels(&runtime)
+        );
     }
 }

@@ -88,6 +88,7 @@ use crate::{
 /// keep parsing unchanged. Keys are `title`, `width`,
 /// `height`, `scale`, `theme`, `font` and `backend`;
 /// `#` starts a comment line.
+#[derive(Clone)]
 pub struct AppConfig {
     title: CString,
     width: usize,
