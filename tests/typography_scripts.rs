@@ -100,3 +100,97 @@ fn multilingual_editing_preserves_graphemes() {
         assert_eq!(editor.cursor(), 1);
     }
 }
+
+#[test]
+fn rtl_geometry_and_keyboard_follow_visual_order() {
+    use kairux::editing::{MultilineTextGeometry, TextEditingController};
+    use kairux::typography::TextWrap;
+    let mut fonts = FontManager::new();
+    let font = fonts
+        .register(Font::new(FontFamily::custom("Arabic"), ARABIC))
+        .unwrap();
+    let text = "بيت";
+    let layout = fonts
+        .layout_with_font(
+            font,
+            text,
+            &TextStyle::new(24.0),
+            &LayoutConfig::new().wrap(TextWrap::None),
+        )
+        .unwrap()
+        .layout;
+    let geo = MultilineTextGeometry::from_layout_result(&layout, text);
+    assert!(geo.cursor_position(0).0 > geo.cursor_position(text.len()).0);
+    let ranges = geo.selection_rects(0, text.len());
+    assert_eq!(ranges.len(), 1);
+    assert!(ranges[0].2 > 0.0);
+    let mut edit = TextEditingController::with_text(text);
+    edit.set_cursor(0).unwrap();
+    assert!(edit.move_left());
+    assert_eq!(edit.cursor(), "ب".len());
+    assert!(edit.move_right());
+    assert_eq!(edit.cursor(), 0);
+}
+
+#[test]
+fn mixed_direction_selection_uses_visual_ranges() {
+    use kairux::editing::MultilineTextGeometry;
+    let mut fonts = FontManager::new();
+    let font = fonts
+        .register(Font::new(FontFamily::custom("Mixed"), ARABIC))
+        .unwrap();
+    let text = "abc אבג def";
+    let layout = fonts
+        .layout_with_font(font, text, &TextStyle::new(24.0), &LayoutConfig::default())
+        .unwrap()
+        .layout;
+    let geo = MultilineTextGeometry::from_layout_result(&layout, text);
+    let ranges = geo.selection_rects(0, "abc א".len());
+    assert_eq!(ranges.len(), 2, "{ranges:?}");
+    assert!(ranges.iter().all(|r| r.2 > 0.0));
+}
+
+#[test]
+fn collection_faces_share_bytes_and_select_distinct_directories() {
+    use kairux::typography::FontParser;
+    fn face_at(bytes: &[u8], offset: usize) -> Vec<u8> {
+        let mut face = bytes.to_vec();
+        let count = u16::from_be_bytes([face[4], face[5]]) as usize;
+        for i in 0..count {
+            let p = 12 + i * 16 + 8;
+            let old = u32::from_be_bytes(face[p..p + 4].try_into().unwrap());
+            face[p..p + 4].copy_from_slice(&(old + offset as u32).to_be_bytes());
+        }
+        face
+    }
+    let first = 20;
+    let second = (first + ARABIC.len() + 3) & !3;
+    let mut collection = Vec::new();
+    collection.extend_from_slice(b"ttcf");
+    collection.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    collection.extend_from_slice(&2u32.to_be_bytes());
+    collection.extend_from_slice(&(first as u32).to_be_bytes());
+    collection.extend_from_slice(&(second as u32).to_be_bytes());
+    collection.extend_from_slice(&face_at(ARABIC, first));
+    collection.resize(second, 0);
+    collection.extend_from_slice(&face_at(DEVANAGARI, second));
+    let bytes: std::sync::Arc<[u8]> = collection.into();
+    let base = Font::new(FontFamily::custom("Collection"), bytes);
+    let face0 = base.clone().with_face_index(0);
+    let face1 = base.clone().with_face_index(1);
+    assert!(
+        FontParser::parse(&face0)
+            .unwrap()
+            .glyph_id('א')
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        FontParser::parse(&face1)
+            .unwrap()
+            .glyph_id('क')
+            .unwrap()
+            .is_some()
+    );
+    assert!(FontParser::parse(&base.with_face_index(2)).is_err());
+}

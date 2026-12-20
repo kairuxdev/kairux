@@ -106,6 +106,7 @@ pub(super) struct Layout<'a> {
     /// storage (KPA-03B): cache hits hand out the skeleton's
     /// slice instead of deep-cloning it per restore.
     pub(super) text_positions: std::sync::Arc<[(usize, f32, f32)]>,
+    pub(super) text_cells: std::sync::Arc<[(crate::editing::VisualCell, f32)]>,
     /// Natural text height in logical px before any
     /// min/max-line clamping (text fields only; 0 elsewhere).
     pub(super) text_height: usize,
@@ -330,6 +331,7 @@ impl<'a> Layout<'a> {
         let mut axis = None;
         let mut children = Vec::new();
         let mut text_positions: Vec<(usize, f32, f32)> = Vec::new();
+        let mut text_cells: Vec<(crate::editing::VisualCell, f32)> = Vec::new();
         let mut text_height = 0usize;
         let mut text_line_height = 0usize;
         let mut safe_pad = (0usize, 0usize, 0usize, 0usize);
@@ -410,36 +412,55 @@ impl<'a> Layout<'a> {
                     let lines_px = managed.layout.lines.len().saturating_mul(text_line_height);
                     text_height = text_height.max(lines_px.max(1));
                 }
-                if *multiline {
-                    for (index, line) in managed.layout.lines.iter().enumerate() {
-                        let y = index as f32 * line_height_logical;
-                        for glyph in &line.glyphs {
-                            text_positions.push((glyph.byte_index, glyph.x / density, y));
-                        }
-                        let end_byte = line
-                            .glyphs
-                            .last()
-                            .map(|glyph| glyph.byte_index + glyph.character.len_utf8())
-                            .unwrap_or(0);
-                        text_positions.push((end_byte, line.width / density, y));
+                let grapheme_bounds = crate::typography::grapheme_boundaries(text);
+                for (index, line) in managed.layout.lines.iter().enumerate() {
+                    if !*multiline && index > 0 {
+                        break;
                     }
-                    if text_positions.is_empty() {
-                        text_positions.push((0, 0.0, 0.0));
+                    let y = if *multiline {
+                        index as f32 * line_height_logical
+                    } else {
+                        0.0
+                    };
+                    let cells = crate::editing::visual_cells_with_bounds(line, &grapheme_bounds);
+                    if cells.is_empty() {
+                        let byte = if index == 0 {
+                            0
+                        } else {
+                            managed.layout.lines[..index]
+                                .iter()
+                                .flat_map(|l| &l.glyphs)
+                                .map(|g| g.byte_end)
+                                .max()
+                                .map(|end| {
+                                    if text.get(end..).is_some_and(|s| s.starts_with("\r\n")) {
+                                        end + 2
+                                    } else {
+                                        end + text
+                                            .get(end..)
+                                            .and_then(|s| s.chars().next())
+                                            .map_or(0, char::len_utf8)
+                                    }
+                                })
+                                .unwrap_or(0)
+                        };
+                        text_positions.push((byte, line.offset_x / density, y));
                     }
-                } else if let Some(line) = managed.layout.lines.first() {
-                    text_positions = line
-                        .glyphs
-                        .iter()
-                        .map(|glyph| (glyph.byte_index, glyph.x / density, 0.0))
-                        .collect();
-                    let end_byte = line
-                        .glyphs
-                        .last()
-                        .map(|glyph| glyph.byte_index + glyph.character.len_utf8())
-                        .unwrap_or(0);
-                    text_positions.push((end_byte, line.width / density, 0.0));
-                } else {
-                    text_positions.push((0, 0.0, 0.0));
+                    for mut cell in cells {
+                        cell.left /= density;
+                        cell.right /= density;
+                        text_positions.push((
+                            cell.start,
+                            if cell.rtl { cell.right } else { cell.left },
+                            y,
+                        ));
+                        text_positions.push((
+                            cell.end,
+                            if cell.rtl { cell.left } else { cell.right },
+                            y,
+                        ));
+                        text_cells.push((cell, y));
+                    }
                 }
                 // Single-line fields scroll internally
                 // (scroll_x), so their measured width
@@ -994,6 +1015,7 @@ impl<'a> Layout<'a> {
             width: final_width,
             height: final_height,
             children,
+            text_cells: std::sync::Arc::from(text_cells),
             text_positions: if text_positions.is_empty() {
                 empty_text_positions()
             } else {

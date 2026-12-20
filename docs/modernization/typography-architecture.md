@@ -10,14 +10,14 @@ implies specification conformance.
 
 | Capability | Class | Evidence |
 |---|---|---|
-| SFNT parsing (TrueType `glyf` only; version `0x00010000` required) | Implemented + validated | `parser.rs` requires head/maxp/hhea/cmap/loca/glyf/hmtx; `OTTO`/TTC rejected at the version check |
+| SFNT parsing (TrueType `glyf`) | Implemented + validated | `parser.rs` supports standalone faces and TrueType collections; CFF outlines remain unsupported |
 | cmap (formats used by embedded/system faces) | Implemented + validated | `parser.rs` cmap subtables |
 | Glyph outlines (quadratic `glyf`) | Implemented + validated | rasterizer + golden/visual suites |
 | Font discovery (system dirs) | Implemented + validated | `manager.rs`, 256-face cap, per-face byte budget |
 | Embedded faces | Implemented | Roboto family under `lib/assets/fonts/` |
 | Cross-font fallback + `.notdef` | Implemented + validated | ordered chain in `layout.rs` (`FontLookup`) |
 | Grapheme segmentation (UAX #29) | Implemented + validated | Unicode 15.0.0 tables (`unicode_tables.rs`), grapheme tests |
-| Line breaking | Partial | whitespace/word-oriented breaking in `layout.rs`; UAX #14 subset only (TYP-05) |
+| Line breaking | Implemented + validated | Unicode 15 UAX #14 with numeric tailoring, verified against LineBreakTest; layout also uses grapheme-safe emergency wrapping |
 | Kerning | Partial | GPOS `kern` PairPos (types 2 + extension 9) formats 1–2 with value-format filtering; legacy `kern` format 0 fallback (`kerning.rs`) |
 | GSUB shaping | Partial | `liga` feature, lookup type 4 format 1 only (`shaping.rs`) |
 | GPOS positioning beyond kern | Partial | mark and cursive positioning in gpos.rs |
@@ -28,7 +28,7 @@ implies specification conformance.
 | Combining-mark positioning | Missing | marks render as spacing glyphs via fallback |
 | Color glyphs (COLR/CBDT/SVG) | Missing | monochrome coverage only |
 | CFF/CFF2 outlines | Missing (rejected at parse) | version gate above |
-| Font collections (TTC) | Missing (rejected at parse) | same |
+| Font collections (TTC) | Partial | TrueType faces can be selected with `Font::with_face_index`; discovery registers collection faces within its existing size and count budgets |
 | Variable fonts | Missing | variable Roboto file ships but is parsed as static defaults |
 | Glyph cache | Implemented + validated | slab LRU, `(font, glyph, size, quality, subpixel, hinting)` key |
 | CPU/GPU glyph rendering | Implemented + validated | GPU atlas + CPU rasterizer; strict GPU suite green |
@@ -1081,6 +1081,25 @@ GSUB and GPOS select dev2 consistently when available. Grapheme
 segmentation includes Unicode 16.0 GB9c for Indic conjuncts, so
 ordinary deletion preserves clusters such as क्ष. Full Indic syllable
 shaping, including reph and staged feature scheduling, still needs
-conformance testing and implementation. UAX #14 line breaking,
-bidirectional caret behavior, TTC/CFF, variable fonts and color
-glyphs remain open.
+conformance testing and implementation. CFF/CFF2, variable fonts and
+color glyphs remain open.
+
+## Line breaking, editing and collections
+
+The line-break engine implements Unicode 15 UAX #14 opportunities with
+the numeric tailoring used by the official LineBreakTest corpus. Layout
+intersects opportunities with grapheme boundaries and permits emergency
+breaks for oversized segments. Dictionary segmentation and discretionary
+hyphen display are not implemented.
+
+The editing geometry derives visual grapheme extents from shaped source
+spans and resolved bidi levels. Selection can cover multiple visual
+ranges. Arrow movement uses paragraph-level visual order with a
+deterministic downstream caret policy. Soft-wrap-aware keyboard movement
+and persistent dual caret affinity remain open. Ligature caret positions
+are interpolated across graphemes.
+
+TrueType collections support explicit face selection and bounded system
+discovery. Each discovered face is registered independently. Collection
+coverage probing falls back to full parsing. CFF/CFF2, variable axes and
+color glyph rendering remain unsupported.

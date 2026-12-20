@@ -12,6 +12,7 @@ pub(crate) mod indic_conjunct;
 mod itemize;
 mod kerning;
 mod layout;
+mod line_break;
 mod manager;
 pub(crate) mod normalize;
 pub(crate) mod opentype;

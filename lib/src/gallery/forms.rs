@@ -37,6 +37,7 @@ const FORM_SUBMIT_BUTTON: ButtonId = ButtonId(1528);
 const DISABLED_BUTTON: ButtonId = ButtonId(1529);
 const READONLY_BUTTON: ButtonId = ButtonId(1530);
 const SCOPED_BUTTON: ButtonId = ButtonId(1531);
+const BIDI_BUTTON: ButtonId = ButtonId(1532);
 
 fn key(name: &str) -> WidgetKey {
     WidgetKey::new("gallery-forms", name)
@@ -144,6 +145,16 @@ pub(super) fn build(
                         .supporting_text("Enter inserts a line break; max five visible lines.")
                         .min_lines(2)
                         .max_lines(5)
+                        .themed()
+                        .build(ctx),
+                )
+                .child(
+                    TextField::new(key("bidi"), BIDI_BUTTON)
+                        .initial("English 123 · العربية · עברית")
+                        .label_text("Bidirectional editing")
+                        .supporting_text("Use arrow keys and select text across writing directions.")
+                        .min_lines(2)
+                        .max_lines(4)
                         .themed()
                         .build(ctx),
                 )

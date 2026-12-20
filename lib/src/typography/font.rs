@@ -9,9 +9,8 @@ use super::{FontFamily, FontStyle, FontWeight, FontWidth};
 /// (lazy full load, cmap fallback to full parse, explicit
 /// registration) can materialize more than this for one
 /// face. Rationale: supported fonts are single-face glyf
-/// TTFs (TTC/OTF-CFF are rejected by the parser header
-/// check); legitimate single-face TTFs sit far below 32 MiB,
-/// and systematic discovery already skipped larger files.
+/// TrueType fonts and collections. Files above the budget
+/// are skipped during discovery; CFF outlines remain unsupported.
 /// Oversized input degrades through existing error contracts
 /// (empty data -> parse error; registration rejected).
 pub(crate) const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
@@ -26,7 +25,7 @@ enum Data {
     Lazy {
         path: PathBuf,
         len: usize,
-        loaded: OnceLock<Arc<[u8]>>,
+        loaded: Arc<OnceLock<Arc<[u8]>>>,
     },
 }
 
@@ -70,6 +69,7 @@ pub struct Font {
     style: FontStyle,
     width: FontWidth,
     data: Data,
+    face_index: u32,
 }
 
 impl Font {
@@ -81,6 +81,7 @@ impl Font {
             style: FontStyle::Normal,
             width: FontWidth::Normal,
             data: Data::Owned(data.into()),
+            face_index: 0,
         }
     }
 
@@ -92,12 +93,40 @@ impl Font {
             weight: FontWeight::Regular,
             style: FontStyle::Normal,
             width: FontWidth::Normal,
+            face_index: 0,
             data: Data::Lazy {
                 path,
                 len,
-                loaded: OnceLock::new(),
+                loaded: Arc::new(OnceLock::new()),
             },
         }
+    }
+
+    /// Number of faces declared by the collection, or one for a standalone
+    /// font. The selected face is validated when the font is parsed.
+    pub fn face_count(&self) -> u32 {
+        match self.read_range(0, 12) {
+            Some(header) if &header[..4] == b"ttcf" => {
+                u32::from_be_bytes(header[8..12].try_into().expect("four bytes"))
+            }
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
+    pub(crate) fn with_family(mut self, family: FontFamily) -> Self {
+        self.family = family;
+        self
+    }
+
+    /// Select a face in a TrueType collection. Standalone fonts use index zero.
+    pub fn with_face_index(mut self, index: u32) -> Self {
+        self.face_index = index;
+        self
+    }
+
+    pub fn face_index(&self) -> u32 {
+        self.face_index
     }
 
     // Configuration

@@ -246,9 +246,10 @@ fn collect_font_files(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
             if path.is_dir() {
                 stack.push(path);
             } else if files.len() < MAX_FILES
-                && path
-                    .extension()
-                    .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("ttf"))
+                && path.extension().is_some_and(|ext| {
+                    let ext = ext.to_string_lossy();
+                    ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("ttc")
+                })
             {
                 files.push(path);
             }
@@ -504,8 +505,7 @@ impl FontManager {
             (!regular, path.clone())
         });
         // Filesystem sizes bound registration memory: skip
-        // oversized faces (full CJK TTCs are .ttc and already
-        // excluded by the .ttf filter above).
+        // oversized files, including collections above the byte budget.
         const MAX_DISCOVERED_BYTES: u64 = crate::typography::font::MAX_FONT_BYTES as u64;
         // KPA-09A/KPA-04B: registration is path-only (no
         // reads, no parsing). The cap counts registered
@@ -530,10 +530,34 @@ impl FontManager {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let font = Font::from_path(FontFamily::custom(stem), path, metadata.len() as usize);
-            if let Ok(id) = self.register_unvalidated(font) {
-                let _ = self.register_fallback(id);
-                registered += 1;
+            let collection = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ttc"));
+            let base = Font::from_path(
+                FontFamily::custom(stem.clone()),
+                path.clone(),
+                metadata.len() as usize,
+            );
+            let count = if collection {
+                base.face_count().min(MAX_DISCOVERED_FONTS as u32)
+            } else {
+                1
+            };
+            for index in 0..count {
+                if registered >= MAX_DISCOVERED_FONTS {
+                    break;
+                }
+                let font = if index == 0 {
+                    base.clone()
+                } else {
+                    base.clone()
+                        .with_family(FontFamily::custom(format!("{stem}#{index}")))
+                        .with_face_index(index)
+                };
+                if let Ok(id) = self.register_unvalidated(font) {
+                    let _ = self.register_fallback(id);
+                    registered += 1;
+                }
             }
         }
         Ok(registered)

@@ -20,6 +20,7 @@
 
 mod controller;
 mod geometry;
+pub(crate) use geometry::{VisualCell, visual_cells_with_bounds};
 mod selection;
 mod unicode;
 

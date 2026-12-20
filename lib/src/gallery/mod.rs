@@ -230,7 +230,13 @@ pub(crate) fn lab_requests_spatial_studio(value: Option<&str>) -> bool {
 
 impl GalleryApp {
     pub fn new() -> Self {
-        if lab_requests_spatial_studio(std::env::var("KAIRUX_GALLERY_LAB").ok().as_deref()) {
+        let lab = std::env::var("KAIRUX_GALLERY_LAB").ok();
+        match lab.as_deref() {
+            Some("typography") => return Self::with_screen(GalleryScreen::Typography),
+            Some("forms") => return Self::with_screen(GalleryScreen::Forms),
+            _ => {}
+        }
+        if lab_requests_spatial_studio(lab.as_deref()) {
             return Self::with_screen(GalleryScreen::EngineLabs);
         }
         Self::with_screen(GalleryScreen::Overview)

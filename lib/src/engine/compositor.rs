@@ -649,19 +649,24 @@ impl<'list> Compositor<'list> {
                 } else {
                     text
                 };
-                // `(x, y)` of the last recorded boundary at
-                // or before `offset` (multiline: a wrap
-                // boundary resolves to the next line start).
+                // Prefer the downstream edge at directional boundaries.
                 let pos_of = |offset: usize| -> (f32, f32) {
-                    let mut best = (0.0f32, 0.0f32);
-                    for &(byte, x, y) in layout.text_positions.iter() {
-                        if byte <= offset {
-                            best = (x, y);
-                        } else {
-                            break;
-                        }
+                    if let Some(&(cell, y)) =
+                        layout.text_cells.iter().find(|(c, _)| c.start == offset)
+                    {
+                        return (if cell.rtl { cell.right } else { cell.left }, y);
                     }
-                    best
+                    if let Some(&(cell, y)) =
+                        layout.text_cells.iter().find(|(c, _)| c.end == offset)
+                    {
+                        return (if cell.rtl { cell.left } else { cell.right }, y);
+                    }
+                    layout
+                        .text_positions
+                        .iter()
+                        .find(|&&(byte, _, _)| byte == offset)
+                        .map(|&(_, x, y)| (x, y))
+                        .unwrap_or((0.0, 0.0))
                 };
                 // Horizontal scroll is single-line only:
                 // multiline text wraps instead.
@@ -670,9 +675,9 @@ impl<'list> Compositor<'list> {
                 } else {
                     let text_w = layout
                         .text_positions
-                        .last()
+                        .iter()
                         .map(|&(_, x, _)| x)
-                        .unwrap_or(0.0);
+                        .fold(0.0f32, f32::max);
                     let max_scroll = (text_w - inner_w).max(0.0);
                     let mut eff = (*scroll_x as f32).clamp(0.0, max_scroll);
                     if let Some(cursor_offset) = cursor {
@@ -711,78 +716,48 @@ impl<'list> Compositor<'list> {
                 // clip the former walk passed to selection,
                 // typography and cursor alike.
                 self.push_clip(bounds, clip_rect, to_device);
-                // Selection background (before the text), one
-                // rect per visual line when multiline.
+                // A logical selection can occupy several visual runs.
                 if selection.1 > selection.0 {
-                    if *multiline {
-                        let line_px = layout.text_line_height.max(1) as i128;
-                        let mut line_tops: Vec<f32> = Vec::new();
-                        for &(_, _, y) in layout.text_positions.iter() {
-                            if !line_tops.contains(&y) {
-                                line_tops.push(y);
-                            }
+                    let mut ranges: Vec<(f32, f32, f32)> = Vec::new();
+                    for &(cell, y) in layout.text_cells.iter() {
+                        if cell.start >= selection.1 || cell.end <= selection.0 {
+                            continue;
                         }
-                        for ly in line_tops {
-                            let mut line_bytes: Option<(usize, usize)> = None;
-                            for &(byte, _, y) in layout.text_positions.iter() {
-                                if y == ly {
-                                    line_bytes = Some(match line_bytes {
-                                        None => (byte, byte),
-                                        Some((first, _)) => (first, byte),
-                                    });
-                                }
-                            }
-                            let Some((line_start, line_end)) = line_bytes else {
-                                continue;
-                            };
-                            let lo = selection.0.clamp(line_start, line_end);
-                            let hi = selection.1.clamp(line_start, line_end);
-                            if hi <= lo {
-                                continue;
-                            }
-                            let pos_in_line = |offset: usize| -> f32 {
-                                let mut best = 0.0f32;
-                                for &(byte, x, y) in layout.text_positions.iter() {
-                                    if y == ly && byte <= offset {
-                                        best = x;
-                                    }
-                                }
-                                best
-                            };
-                            let x0 = content_x + pos_in_line(lo) as i128 - eff_x_i;
-                            let x1 = content_x + pos_in_line(hi) as i128 - eff_x_i;
-                            if x1 > x0 {
-                                self.push_fill(
-                                    RoundedRect {
-                                        x: x0,
-                                        y: content_y + ly as i128 - eff_y_i,
-                                        width: (x1 - x0) as usize,
-                                        height: line_px as usize,
-                                        radius: 0,
-                                    },
-                                    *selection_color,
-                                    *selection_color,
-                                    to_device,
-                                );
-                            }
+                        if let Some(last) = ranges.last_mut()
+                            && last.2 == y
+                            && cell.left <= last.1 + 0.01
+                        {
+                            last.1 = last.1.max(cell.right);
+                        } else {
+                            ranges.push((cell.left, cell.right, y));
                         }
-                    } else {
-                        let x0 = content_x + pos_of(selection.0).0 as i128 - eff_x_i;
-                        let x1 = content_x + pos_of(selection.1).0 as i128 - eff_x_i;
-                        if x1 > x0 {
-                            self.push_fill(
-                                RoundedRect {
-                                    x: x0,
-                                    y: content_y,
-                                    width: (x1 - x0) as usize,
-                                    height: inner_h,
-                                    radius: 0,
+                    }
+                    for (left, right, y) in ranges {
+                        let x0 = content_x + left as i128 - eff_x_i;
+                        let x1 = content_x + right as i128 - eff_x_i;
+                        if x1 <= x0 {
+                            continue;
+                        }
+                        self.push_fill(
+                            RoundedRect {
+                                x: x0,
+                                y: if *multiline {
+                                    content_y + y as i128 - eff_y_i
+                                } else {
+                                    content_y
                                 },
-                                *selection_color,
-                                *selection_color,
-                                to_device,
-                            );
-                        }
+                                width: (x1 - x0) as usize,
+                                height: if *multiline {
+                                    layout.text_line_height.max(1)
+                                } else {
+                                    inner_h
+                                },
+                                radius: 0,
+                            },
+                            *selection_color,
+                            *selection_color,
+                            to_device,
+                        );
                     }
                 }
                 // Typographic hit-testing (absolute positions).

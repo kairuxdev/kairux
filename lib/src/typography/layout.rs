@@ -178,9 +178,15 @@ pub struct PositionedGlyph {
 
     /// Original horizontal advance.
     pub advance_x: f32,
+    /// Pen position before glyph placement offsets are applied.
+    pub pen_x: f32,
 
     /// UTF-8 index within the original text.
     pub byte_index: usize,
+    /// Exclusive end of the source span, including ligature components.
+    pub byte_end: usize,
+    /// Resolved bidi embedding level of the source glyph.
+    pub bidi_level: u8,
 
     /// Quantized physical position.
     pub position: SubpixelPosition,
@@ -579,11 +585,16 @@ impl TextLayout {
         let mut current = LineBuilder::default();
 
         let mut paragraph = Vec::new();
-        // UAX #14 subset breaks only at grapheme boundaries.
-        // Sorted boundary list (binary-searched in compose);
+        // Word wrapping uses UAX #14 opportunities, restricted to
+        // grapheme boundaries. The sorted boundaries are reused below.
         // GSUB ligature sets are cached per font in the parser
         // (KPA-04A), not re-parsed per layout call.
         let grapheme_bounds = super::unicode::grapheme_boundaries(text);
+        let line_breaks = if config.wrap == TextWrap::Word && max_width.is_some() {
+            super::line_break::opportunities(text)
+        } else {
+            Vec::new()
+        };
         // KTE.2: logical-order script itemization (grapheme
         // aligned) + per-font scale cache for this call.
         let script_runs = itemize_scripts_with_bounds(text, &grapheme_bounds);
@@ -639,7 +650,16 @@ impl TextLayout {
             let end = grapheme_bounds[cluster_index + 1];
             cluster_index += 1;
             let cluster = &text[start..end];
-            if cluster == "\n" || cluster == "\r" || cluster == "\r\n" {
+            if matches!(
+                cluster,
+                "\n" | "\r"
+                    | "\r\n"
+                    | "\u{000B}"
+                    | "\u{000C}"
+                    | "\u{0085}"
+                    | "\u{2028}"
+                    | "\u{2029}"
+            ) {
                 let bidi_compose = BidiCompose {
                     ctx: bidi_ctx.as_ref(),
                     para_level: if bidi_ctx.is_some() {
@@ -672,6 +692,7 @@ impl TextLayout {
                 Self::compose_paragraph(
                     lookup,
                     &grapheme_bounds,
+                    &line_breaks,
                     &paragraph,
                     &mut current,
                     &mut result,
@@ -887,6 +908,7 @@ impl TextLayout {
         Self::compose_paragraph(
             lookup,
             &grapheme_bounds,
+            &line_breaks,
             &paragraph,
             &mut current,
             &mut result,
@@ -1306,6 +1328,7 @@ impl TextLayout {
     fn compose_paragraph(
         lookup: &mut FontLookup<'_>,
         grapheme_bounds: &[usize],
+        line_breaks: &[usize],
         items: &[GlyphItem],
         current: &mut LineBuilder,
         result: &mut LayoutResult,
@@ -1338,75 +1361,36 @@ impl TextLayout {
             return Ok(());
         }
 
-        let mut index = 0;
-
-        while index < items.len() {
-            let start = index;
-
-            let whitespace = Self::breakable_space(items[index].character);
-
-            index += 1;
-
-            while index < items.len() && Self::breakable_space(items[index].character) == whitespace
+        // Segment at legal opportunities in the original text. Shaping
+        // may merge scalars, so never split a glyph or a grapheme.
+        let mut start = 0;
+        for index in 1..items.len() {
+            let byte = items[index].byte_index;
+            if grapheme_bounds.binary_search(&byte).is_ok()
+                && line_breaks.binary_search(&byte).is_ok()
             {
-                index += 1;
+                Self::compose_segment(
+                    lookup,
+                    grapheme_bounds,
+                    &items[start..index],
+                    current,
+                    result,
+                    config,
+                    max_width,
+                    letter_spacing,
+                    first_baseline,
+                    script_runs,
+                    scale_cache,
+                    bidi,
+                )?;
+                start = index;
             }
-
-            let group = &items[start..index];
-
-            if whitespace {
-                for &item in group {
-                    Self::append_item(
-                        lookup,
-                        grapheme_bounds,
-                        item,
-                        current,
-                        result,
-                        config,
-                        max_width,
-                        letter_spacing,
-                        first_baseline,
-                        script_runs,
-                        scale_cache,
-                        bidi,
-                    )?;
-                }
-
-                continue;
-            }
-
-            // Split the non-whitespace run at UAX #14 subset
-            // break opportunities (after hyphens/solidus at
-            // grapheme boundaries); each segment wraps like a
-            // word, so "well-known" can break after the hyphen
-            // instead of only at spaces or mid-word by chars.
-            // KPA-04A: segments are composed on the fly instead
-            // of collecting them into a Vec first (identical
-            // order and breaks).
-            let mut seg_start = 0;
-            for i in 1..group.len() {
-                if Self::break_opportunity_after(group[i - 1], group[i], grapheme_bounds) {
-                    Self::compose_segment(
-                        lookup,
-                        grapheme_bounds,
-                        &group[seg_start..i],
-                        current,
-                        result,
-                        config,
-                        max_width,
-                        letter_spacing,
-                        first_baseline,
-                        script_runs,
-                        scale_cache,
-                        bidi,
-                    )?;
-                    seg_start = i;
-                }
-            }
+        }
+        if start < items.len() {
             Self::compose_segment(
                 lookup,
                 grapheme_bounds,
-                &group[seg_start..],
+                &items[start..],
                 current,
                 result,
                 config,
@@ -1510,19 +1494,6 @@ impl TextLayout {
                 | '\u{2019}'
                 | '\u{00B7}'
         )
-    }
-
-    /// Allowed break after `prev` before `next` at a grapheme
-    /// boundary (UAX #14 subset): after hyphens, soft hyphens
-    /// and solidus. All other intra-word breaks stay denied.
-    fn break_opportunity_after(
-        prev: GlyphItem,
-        next: GlyphItem,
-        grapheme_bounds: &[usize],
-    ) -> bool {
-        grapheme_bounds.binary_search(&next.byte_index).is_ok()
-            && matches!(prev.character, '-' | '/' | '\u{00AD}')
-            && !Self::is_closing_punctuation(next.character)
     }
 
     fn breakable_space(character: char) -> bool {
@@ -1787,7 +1758,15 @@ impl TextLayout {
                 x,
                 y,
                 advance_x: item.advance,
+                pen_x: x - item.x_offset,
                 byte_index: item.byte_index,
+                byte_end: item.byte_end,
+                bidi_level: bidi
+                    .ctx
+                    .map_or(0, |ctx| match ctx.level_at(item.byte_index) {
+                        super::bidi::ResolvedLevel::Level(level) => level,
+                        super::bidi::ResolvedLevel::Removed => bidi.para_level,
+                    }),
                 position,
             });
         }

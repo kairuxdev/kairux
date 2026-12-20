@@ -322,38 +322,61 @@ impl TextEditingController {
         true
     }
 
-    /// Left: with a selection, collapses to its start; otherwise,
-    /// one scalar back (no effect at the start).
+    fn visual_neighbor(&self, right: bool, offset: usize) -> Option<usize> {
+        let order = super::geometry::visual_caret_order(&self.text);
+        let index = order.iter().position(|&byte| byte == offset)?;
+        if right {
+            order.get(index + 1).copied()
+        } else {
+            index.checked_sub(1).and_then(|i| order.get(i)).copied()
+        }
+    }
+
+    /// Move to the visually preceding caret boundary.
     pub fn move_left(&mut self) -> bool {
         if !self.selection.is_collapsed() {
-            self.selection = TextSelection::collapsed(self.selection.start());
+            let order = super::geometry::visual_caret_order(&self.text);
+            let anchor = self.selection.anchor();
+            let focus = self.selection.focus();
+            let target = order
+                .iter()
+                .copied()
+                .find(|&b| b == anchor || b == focus)
+                .unwrap_or(self.selection.start());
+            self.selection = TextSelection::collapsed(target);
             return true;
         }
-        let cursor = self.selection.focus();
-        match prev_boundary(&self.text, cursor) {
-            Some(prev) => {
-                self.selection = TextSelection::collapsed(prev);
-                true
-            }
-            None => false,
+        if let Some(target) = self.visual_neighbor(false, self.cursor()) {
+            self.selection = TextSelection::collapsed(target);
+            true
+        } else {
+            false
         }
     }
 
-    /// Right: with a selection, collapses to its end; otherwise, one scalar forward.
+    /// Move to the visually following caret boundary.
     pub fn move_right(&mut self) -> bool {
         if !self.selection.is_collapsed() {
-            self.selection = TextSelection::collapsed(self.selection.end());
+            let order = super::geometry::visual_caret_order(&self.text);
+            let anchor = self.selection.anchor();
+            let focus = self.selection.focus();
+            let target = order
+                .iter()
+                .copied()
+                .rev()
+                .find(|&b| b == anchor || b == focus)
+                .unwrap_or(self.selection.end());
+            self.selection = TextSelection::collapsed(target);
             return true;
         }
-        let cursor = self.selection.focus();
-        if cursor >= self.text.len() {
-            return false;
+        if let Some(target) = self.visual_neighbor(true, self.cursor()) {
+            self.selection = TextSelection::collapsed(target);
+            true
+        } else {
+            false
         }
-        self.selection = TextSelection::collapsed(next_boundary(&self.text, cursor));
-        true
     }
 
-    /// Byte offset of the start of the line containing
     /// `offset` (clamped to a char boundary first).
     pub fn line_start_of(&self, offset: usize) -> usize {
         let offset = clamp_to_boundary(&self.text, offset);
@@ -427,27 +450,22 @@ impl TextEditingController {
         changed
     }
 
-    /// Extends the selection one scalar to the left
-    /// (moves the `focus` end, preserves the `anchor`).
+    /// Extend the selection toward the visually preceding boundary.
     pub fn extend_selection_left(&mut self) -> bool {
-        let focus = self.selection.focus();
-        match prev_boundary(&self.text, focus) {
-            Some(prev) => self
-                .set_selection(self.selection.anchor(), prev)
-                .unwrap_or(false),
-            None => false,
-        }
+        self.visual_neighbor(false, self.cursor())
+            .is_some_and(|target| {
+                self.set_selection(self.selection.anchor(), target)
+                    .unwrap_or(false)
+            })
     }
 
-    /// Extends the selection one scalar to the right.
+    /// Extend the selection toward the visually following boundary.
     pub fn extend_selection_right(&mut self) -> bool {
-        let focus = self.selection.focus();
-        if focus >= self.text.len() {
-            return false;
-        }
-        let next = next_boundary(&self.text, focus);
-        self.set_selection(self.selection.anchor(), next)
-            .unwrap_or(false)
+        self.visual_neighbor(true, self.cursor())
+            .is_some_and(|target| {
+                self.set_selection(self.selection.anchor(), target)
+                    .unwrap_or(false)
+            })
     }
 
     /// Extends the selection to the start of the buffer

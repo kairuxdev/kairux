@@ -203,6 +203,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
                     Text::new("Fallback probe: OK ✓ done")
                         .color(on_surface),
                 )
+                .child(wrapped_text(theme, "Line breaking: 中文没有空格。日本語の文章。 한국어 문장."))
                 .child(wrapped_text(
                     theme,
                     "A well-known multiline paragraph that wraps at spaces and after hyphens while keeping closing punctuation attached to its word, even across several lines of narrow text.",

@@ -134,19 +134,38 @@ impl<'a> FontParser<'a> {
             return Err(FontParseError::InvalidHeader);
         }
 
-        let version = reader.u32(0)?;
-
-        // TrueType with glyf outlines.
-        if version != 0x0001_0000 {
+        // Collection table offsets are absolute within the shared file.
+        let directory = if reader.bytes(0, 4)? == b"ttcf" {
+            let version = reader.u32(4)?;
+            if !matches!(version, 0x0001_0000 | 0x0002_0000) {
+                return Err(FontParseError::UnsupportedFormat);
+            }
+            let count = reader.u32(8)?;
+            if font.face_index() >= count {
+                return Err(FontParseError::InvalidHeader);
+            }
+            let entry = (font.face_index() as usize)
+                .checked_mul(4)
+                .and_then(|n| n.checked_add(12))
+                .ok_or(FontParseError::InvalidHeader)?;
+            reader.u32(entry)? as usize
+        } else {
+            if font.face_index() != 0 {
+                return Err(FontParseError::InvalidHeader);
+            }
+            0
+        };
+        reader.bytes(directory, 12)?;
+        if reader.u32(directory)? != 0x0001_0000 {
             return Err(FontParseError::UnsupportedFormat);
         }
-
-        let table_count = usize::from(reader.u16(4)?);
+        let table_count = usize::from(reader.u16(directory + 4)?);
+        reader.bytes(directory, 12 + table_count * 16)?;
 
         let mut tables = HashMap::new();
 
         for index in 0..table_count {
-            let position = 12 + index * 16;
+            let position = directory + 12 + index * 16;
 
             let tag = reader.bytes(position, 4)?;
 

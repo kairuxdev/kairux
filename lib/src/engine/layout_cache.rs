@@ -31,6 +31,7 @@ pub(crate) struct CachedLayout {
     /// O(n^2) duplicated subtrees.
     children: Vec<Arc<CachedLayout>>,
     text_positions: std::sync::Arc<[(usize, f32, f32)]>,
+    text_cells: Arc<[(crate::editing::VisualCell, f32)]>,
     text_height: usize,
     text_line_height: usize,
     measured_width: usize,
@@ -71,6 +72,7 @@ impl CachedLayout {
         let mut bytes = size_of::<CachedLayout>()
             + 2 * size_of::<usize>()
             + layout.text_positions.len() * size_of::<(usize, f32, f32)>()
+            + layout.text_cells.len() * size_of::<(crate::editing::VisualCell, f32)>()
             + layout.children.len() * size_of::<Arc<CachedLayout>>();
         let mut children = Vec::with_capacity(layout.children.len());
         for (_, _, child) in &layout.children {
@@ -115,6 +117,7 @@ impl CachedLayout {
                 axis: layout.axis,
                 children,
                 text_positions: layout.text_positions.clone(),
+                text_cells: layout.text_cells.clone(),
                 text_height: layout.text_height,
                 text_line_height: layout.text_line_height,
                 measured_width: layout.measured_width,
@@ -154,6 +157,7 @@ impl CachedLayout {
             height: self.height,
             children,
             text_positions: self.text_positions.clone(),
+            text_cells: self.text_cells.clone(),
             text_height: self.text_height,
             text_line_height: self.text_line_height,
             measured_width: self.measured_width,
@@ -366,6 +370,7 @@ mod detached_accounting_tests {
             axis: None,
             children,
             text_positions: Arc::from(&[][..]),
+            text_cells: Arc::from(&[][..]),
             text_height: 0,
             text_line_height: 0,
             measured_width: 1,
@@ -445,6 +450,7 @@ mod budget_tests {
             axis: None,
             children: Vec::new(),
             text_positions: std::sync::Arc::from(&[][..]),
+            text_cells: Arc::from(&[][..]),
             text_height: 0,
             text_line_height: 0,
             measured_width: 1,
