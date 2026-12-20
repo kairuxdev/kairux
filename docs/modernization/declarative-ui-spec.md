@@ -278,3 +278,59 @@ crate.
   section exercises Length, SafeArea, `if`/`for`,
   `VerticalScroll`, const-id routing and a stateful `Slider`
   through `ui!(ctx; …)` (`lib/src/gallery/layout.rs`).
+
+## 12. Application declaration (`app!`)
+
+`app!` (re-exported as `kairux::app` and through the prelude)
+lifts the canonical `ui!(ctx; …)` form into a Flutter-style
+entry declaration: startup settings, local build state and the
+`home` root live in one block, and `Home<H>` implements
+`Application` over the resulting closure — no second runtime,
+state store or lifecycle.
+
+```rust
+use kairux::prelude::*;
+
+pub fn app() -> impl Application {
+    app! {
+        title: "My App",
+        theme: dark,
+        let count = ctx.signal(&ctx.local_key("count"), || 0u32);
+        let clicks = ctx.observe(&count);
+        home: Scaffold {
+            title: "My App"
+            Column {
+                spacing: 16
+                padding: 24
+                Text(format!("Clicks: {clicks}")) { size: 24 }
+                Button("Incrementar") {
+                    on_click: move || {
+                        count.update(|value| *value += 1);
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+- Header grammar: `title: <expr>` (`Home::title`),
+  `theme: light | dark | system` (`Home::theme_mode`, resolved
+  by the runtime) or `theme: <expr>` (`Home::theme`),
+  `let <binding>;` declarations evaluated on every build with
+  the active `ctx`, and `home: <component>` compiled by the
+  same `ui!(ctx; …)` parser/expander. `home:` consumes the
+  rest of the block; a trailing comma is allowed.
+- Expansion is `::kairux::Home::new(move |ctx: &mut
+  BuildContext| -> View { <let statements> ui!(ctx; <home>) })`
+  plus `.title(..)` / `.theme_mode(..)` / `.theme(..)`. The
+  closure parameter uses the call-site span so user bindings
+  reference `ctx`.
+- `Home` chains the remaining `AppConfig` builders (`size`,
+  `scale`, `backend`), or wrap it with `App::new(app! { … })`;
+  `run_app(app::app())` stays the canonical entry. Lifecycle
+  hooks that `Home` does not model keep implementing
+  `Application` directly.
+- Diagnostics mirror `ui!`: missing `home:`, duplicate
+  `title:`/`theme:`, unterminated `let`, unknown header tokens
+  and all component diagnostics from `ui!`.

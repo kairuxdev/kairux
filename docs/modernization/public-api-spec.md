@@ -35,8 +35,10 @@ One trait, one runtime, three entries onto the same path:
     `Application` over a `Fn(&mut BuildContext) -> View` home builder;
     startup settings are the same `AppConfig` builders, the runtime
     still installs the effective theme and state store on the context.
-    `lib/main.rs` collapses to `kairux::run_app(app::app())`. Hooks
-    (`on_pause`, reload state, live-layout values) remain the
+    `lib/main.rs` collapses to `kairux::run_app(app::app())`.
+    `app! { title: .., theme: .., let ..; home: .. }` is the
+    declarative sugar over `Home` (see `declarative-ui-spec.md` §12).
+    Hooks (`on_pause`, reload state, live-layout values) remain the
     `Application` trait's responsibility.
   - `App::new(app).title(..).theme(..).size(..).backend(..).run()`:
     thin adapter resolving effective config (app `config()` + overrides)

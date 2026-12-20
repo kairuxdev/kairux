@@ -65,10 +65,11 @@ pub use engine::{
     BackendPreference, Frame, FrameStats, GpuInfo, LayoutDebugConfig, NativeSurface, OverflowAxis,
     OverflowReport, PresentMode, VectorRasterMode,
 };
-/// The `ui!` declarative syntax compiler (Phase M02,
+/// The `ui!` declarative view compiler and the `app!`
+/// Flutter-style application declaration (Phase M02,
 /// std-only proc-macro in `kairux-macros`). Also available
 /// through the prelude.
-pub use kairux_macros::ui;
+pub use kairux_macros::{app, ui};
 pub use material::MaterialTheme;
 /// The design-system theme type. Today this is
 /// `MaterialTheme` (the only implemented system); the
@@ -131,7 +132,7 @@ pub mod prelude {
         PointerId, Runtime, SurfaceMetrics,
     };
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
-    pub use crate::ui;
+    pub use crate::{app, ui};
     pub use crate::widgets::{
         AdaptiveGrid, Align, AspectClass, AspectRatio, Breakpoints, BuildContext, Button, Card,
         Center, Column, Computed, ConstrainedBox, Container, CtxWidget, Expanded, Flexible,

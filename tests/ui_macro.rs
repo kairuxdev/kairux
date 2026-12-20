@@ -271,6 +271,108 @@ fn scaffold_appbar_and_integer_numbers_expand_like_builders() {
     assert_eq!(a.pixels(), b.pixels(), "ctx Scaffold must use the ctx theme");
 }
 
+/// Flutter-style app declaration: one `app!` block carries the
+/// startup settings (`title`, `theme`), build state and the
+/// `home` screen, and `main` only calls `run_app(app::app())`.
+fn flutter_style_app() -> impl Application {
+    app! {
+        title: "Mi App",
+        theme: dark,
+        let count = ctx.signal(&ctx.local_key("count"), || 0u32);
+        let clicks = ctx.observe(&count);
+        home: Scaffold {
+            title: "Mi App"
+            Column {
+                spacing: 16
+                padding: 24
+                Text(format!("Clicks: {clicks}")) { size: 24 }
+                Button("Incrementar") {
+                    on_click: move || {
+                        count.update(|value| *value += 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn app_macro_declares_settings_and_home_like_flutter() {
+    let declared = flutter_style_app();
+    let resolved = Application::config(&declared).unwrap();
+    assert_eq!(resolved.title().to_str().unwrap(), "Mi App");
+    assert_eq!(resolved.theme_mode(), kairux::material::ThemeMode::Dark);
+
+    let config = resolved
+        .with_dimensions(320, 240)
+        .with_backend_preference(BackendPreference::Cpu);
+    let mut runtime = Runtime::new(config, flutter_style_app()).unwrap();
+    runtime.render().unwrap();
+
+    // The declared `theme: dark` reaches the Scaffold through the
+    // runtime's context theme (bottom-left background pixel).
+    let pixels = runtime.frame().pixels();
+    assert_eq!(pixels[239 * 320], MaterialTheme::dark().colors.surface);
+
+    let labels = |runtime: &Runtime<_>| -> Vec<String> {
+        runtime
+            .semantics_tree()
+            .iter()
+            .filter_map(|node| node.label.clone())
+            .collect()
+    };
+    let current = labels(&runtime);
+    assert!(current.iter().any(|label| label == "Mi App"), "{current:?}");
+    assert!(
+        current.iter().any(|label| label == "Clicks: 0"),
+        "{current:?}"
+    );
+
+    let node = runtime
+        .semantics_tree()
+        .iter()
+        .find(|node| node.button_id.is_some())
+        .expect("button semantics node");
+    let (cx, cy) = (
+        (node.bounds.0 + node.bounds.2 / 2.0) as usize,
+        (node.bounds.1 + node.bounds.3 / 2.0) as usize,
+    );
+    runtime.pointer_down(cx, cy);
+    runtime.pointer_up(cx, cy);
+    runtime.render().unwrap();
+    let current = labels(&runtime);
+    assert!(
+        current.iter().any(|label| label == "Clicks: 1"),
+        "{current:?}"
+    );
+}
+
+#[test]
+fn app_macro_accepts_title_and_theme_expressions_and_defaults() {
+    let minimal = app! {
+        home: Scaffold {
+            title: "Minimal"
+            Text("body") { size: 16 }
+        }
+    };
+    let config = Application::config(&minimal).unwrap();
+    assert_eq!(config.title().to_str().unwrap(), "K A I R U X");
+
+    let explicit = app! {
+        title: format!("Custom {}", 1),
+        theme: Theme::dark(),
+        home: Column {
+            Text("x") {}
+        }
+    };
+    let config = Application::config(&explicit).unwrap();
+    assert_eq!(config.title().to_str().unwrap(), "Custom 1");
+    assert_eq!(
+        config.theme().colors.surface,
+        MaterialTheme::dark().colors.surface
+    );
+}
+
 /// Custom component by builder convention (PascalCase →
 /// `Name::new(args)` + `Widget`).
 struct Badge2 {
@@ -456,6 +558,26 @@ fn invalid_declarations_fail_with_targeted_diagnostics() {
             "prop inside if block",
             "fn f() -> kairux::View { ui! { Column { if true { spacing: 1.0 } } } }",
             "is not allowed inside a `if` block",
+        ),
+        (
+            "app without home",
+            "pub fn app() -> impl Application { app! { title: \"App\" } }",
+            "requires a `home:` component",
+        ),
+        (
+            "app unexpected header token",
+            "pub fn app() -> impl Application { app! { bogus: 1, home: Scaffold { Text(\"x\") {} } } }",
+            "unexpected token in app!",
+        ),
+        (
+            "app duplicate title",
+            "pub fn app() -> impl Application { app! { title: \"a\", title: \"b\", home: Scaffold { Text(\"x\") {} } } }",
+            "duplicate `title:` in app!",
+        ),
+        (
+            "app invalid home root",
+            "pub fn app() -> impl Application { app! { home: 42 } }",
+            "requires a single root component",
         ),
     ];
 

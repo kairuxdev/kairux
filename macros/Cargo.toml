@@ -4,7 +4,7 @@ version = "0.0.4"
 rust-version = "1.88"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "ui! declarative syntax compiler for Kairux (std-only proc-macro)"
+description = "ui! and app! declarative syntax compilers for Kairux (std-only proc-macro)"
 
 [lib]
 proc-macro = true
