@@ -442,12 +442,7 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
             CtorKind::Zero,
             false,
             ChildrenKind::None,
-            vec![
-                p("leading"),
-                p("title"),
-                p("trailing"),
-                px("height"),
-            ],
+            vec![p("leading"), p("title"), p("trailing"), px("height")],
         ),
         _ => return None,
     };

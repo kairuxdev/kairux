@@ -1014,9 +1014,7 @@ fn transform_as_f32(value: &TokenStream, span: Span) -> TokenStream {
             // them is a clippy `unnecessary_cast`.
             return value.clone();
         }
-        if is_integer_literal(&text)
-            && !text.ends_with(|c: char| c.is_ascii_alphabetic())
-        {
+        if is_integer_literal(&text) && !text.ends_with(|c: char| c.is_ascii_alphabetic()) {
             // Unsuffixed integer literal: emit it already
             // suffixed (`24` -> `24_f32`) — the form
             // clippy itself suggests, with no cast.

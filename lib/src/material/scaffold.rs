@@ -45,11 +45,7 @@ impl Scaffold {
     /// title replaces this shorthand; call `app_bar` for a
     /// fully custom bar.
     pub fn title(mut self, title: impl Widget) -> Self {
-        self.app_bar = Some(
-            crate::widgets::AppBar::new()
-                .title(title)
-                .build(),
-        );
+        self.app_bar = Some(crate::widgets::AppBar::new().title(title).build());
         self
     }
 
@@ -87,11 +83,7 @@ impl Scaffold {
 
     /// Context-built child slot used by the `ui!(ctx; ...)`
     /// expansion.
-    pub fn child_ctx(
-        mut self,
-        ctx: &mut crate::BuildContext,
-        body: impl crate::CtxWidget,
-    ) -> Self {
+    pub fn child_ctx(mut self, ctx: &mut crate::BuildContext, body: impl crate::CtxWidget) -> Self {
         self.body = body.build_with_context(ctx);
         self
     }

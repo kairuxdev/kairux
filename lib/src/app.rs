@@ -311,10 +311,7 @@ where
     /// like [`Application::services`]. Pages resolve what it
     /// put with `BuildContext::service`. The `app!` sugar
     /// spells this as `initial_binding:`.
-    pub fn initial_binding(
-        mut self,
-        binding: impl crate::runtime::Bindings + 'static,
-    ) -> Self {
+    pub fn initial_binding(mut self, binding: impl crate::runtime::Bindings + 'static) -> Self {
         self.initial_binding = Some(std::sync::Arc::new(binding));
         self
     }

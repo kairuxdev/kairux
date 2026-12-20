@@ -268,7 +268,11 @@ fn scaffold_appbar_and_integer_numbers_expand_like_builders() {
     let mut b = Frame::new(200, 120, Color(0, 0, 0)).unwrap();
     a.render(&themed).unwrap();
     b.render(&expected).unwrap();
-    assert_eq!(a.pixels(), b.pixels(), "ctx Scaffold must use the ctx theme");
+    assert_eq!(
+        a.pixels(),
+        b.pixels(),
+        "ctx Scaffold must use the ctx theme"
+    );
 }
 
 /// Flutter-style app declaration: one `app!` block carries the
@@ -522,7 +526,10 @@ fn app_macro_getx_pages_bindings_and_named_routes() {
         initial.iter().any(|label| label == "binding slogan"),
         "{initial:?}"
     );
-    assert!(initial.iter().any(|label| label == "home page"), "{initial:?}");
+    assert!(
+        initial.iter().any(|label| label == "home page"),
+        "{initial:?}"
+    );
 
     tap(&mut runtime, "Go about");
     let about = labels(&runtime);

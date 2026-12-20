@@ -117,11 +117,7 @@ fn is_header_start(trees: &[TokenTree], at: usize) -> bool {
 
 /// Collects one property value until a top-level comma, a
 /// statement semicolon, or the next header entry.
-fn collect_value(
-    trees: &[TokenTree],
-    at: &mut usize,
-    prop: &str,
-) -> Result<TokenStream, Diag> {
+fn collect_value(trees: &[TokenTree], at: &mut usize, prop: &str) -> Result<TokenStream, Diag> {
     let start = *at;
     let mut out: Vec<TokenTree> = Vec::new();
     while *at < trees.len() {
@@ -167,10 +163,7 @@ struct ParsedApp {
 fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
     let trees: Vec<TokenTree> = input.into_iter().collect();
     if trees.is_empty() {
-        return Err(err(
-            "app! requires a `home:` component",
-            Span::call_site(),
-        ));
+        return Err(err("app! requires a `home:` component", Span::call_site()));
     }
     let mut at = 0usize;
     let mut title: Option<TokenStream> = None;
@@ -399,7 +392,10 @@ pub fn expand_app(input: TokenStream) -> Result<TokenStream, Vec<Diag>> {
         host.extend(std::iter::once(group(Delimiter::Parenthesis, host_args)));
         if let Some(unknown) = &parsed.unknown_route {
             host.extend(parse_static(".unknown_route"));
-            host.extend(std::iter::once(group(Delimiter::Parenthesis, unknown.clone())));
+            host.extend(std::iter::once(group(
+                Delimiter::Parenthesis,
+                unknown.clone(),
+            )));
         }
         let mut call = parse_static("::kairux::CtxWidget::build_with_context");
         let mut call_args = host;

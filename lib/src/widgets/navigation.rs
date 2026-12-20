@@ -482,17 +482,14 @@ impl RouterHost {
 impl CtxWidget for RouterHost {
     fn build_with_context(self, ctx: &mut BuildContext) -> crate::View {
         let initial = self.initial.clone();
-        let signal = ctx
-            .signal(&self.key, || Navigator::new(initial));
+        let signal = ctx.signal(&self.key, || Navigator::new(initial));
         let current = ctx.observe(&signal);
         let get = Get { router: signal };
         let route = current.current().clone();
         let Some(page) = self.pages.iter().find(|page| page.name == route) else {
             return match &self.unknown {
                 Some(builder) => builder(ctx, &get),
-                None => {
-                    crate::widgets::Text::new(format!("Route not found: {route}")).build()
-                }
+                None => crate::widgets::Text::new(format!("Route not found: {route}")).build(),
             };
         };
         let entry = current.current_entry_id();
