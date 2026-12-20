@@ -129,17 +129,17 @@ pub mod prelude {
     pub use crate::material::{MaterialApp, MaterialTheme, Scaffold};
     pub use crate::runtime::{
         AppConfig, Application, CursorKind, KeyChord, KeyCode, KeyModifiers, PointerDevice,
-        PointerId, Runtime, SurfaceMetrics,
+        PointerId, Runtime, ServiceRegistry, SurfaceMetrics,
     };
     pub use crate::typography::{FontFamily, FontWeight, TextAlign, TextStyle, TextWrap};
     pub use crate::{app, ui};
     pub use crate::widgets::{
         AdaptiveGrid, Align, AppBar, AspectClass, AspectRatio, Breakpoints, BuildContext, Button,
         Card, Center, Column, Computed, ConstrainedBox, Container, CtxWidget, Expanded, Flexible,
-        GestureDetector, GestureEvent, HeightBreakpoints, HeightClass, LayoutBuilder, Orientation,
-        Padding, Positioned, Responsive, Row, SafeArea, ScrollBar, ScrollController, ScrollMetrics,
-        ScrollView, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription, Text, Transform,
-        VerticalScroll, ViewportInfo, Widget, WindowInsets, Wrap,
+        GestureDetector, GestureEvent, HeightBreakpoints, HeightClass, LayoutBuilder, Navigator,
+        Orientation, Padding, Positioned, Responsive, Router, Row, SafeArea, ScrollBar, ScrollController,
+        ScrollMetrics, ScrollView, Signal, SizedBox, Spacer, Stack, StatefulWidget, Subscription,
+        Text, Transform, VerticalScroll, ViewportInfo, Widget, WindowInsets, Wrap,
     };
     pub use crate::{
         ButtonId, Color, ColorA, ScrollDirection, ScrollId, ScrollPhysics, SizeClass,
@@ -213,7 +213,7 @@ pub mod animation {
 pub mod navigation {
     pub use crate::widgets::{
         NavKind, NavTransition, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack,
-        OverlayView, overlay_host, overlay_host_animated,
+        OverlayView, Router, overlay_host, overlay_host_animated,
     };
 }
 

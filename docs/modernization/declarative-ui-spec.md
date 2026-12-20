@@ -317,10 +317,28 @@ pub fn app() -> impl Application {
 - Header grammar: `title: <expr>` (`Home::title`),
   `theme: light | dark | system` (`Home::theme_mode`, resolved
   by the runtime) or `theme: <expr>` (`Home::theme`),
+  `services: <expr>` (`Home::services`: a closure
+  `|registry| ...` or a registration function such as
+  `bindings::register`; it runs once with the runtime
+  `ServiceRegistry` before the first build, and pages
+  resolve services with `ctx.service::<T>()`),
   `let <binding>;` declarations evaluated on every build with
   the active `ctx`, and `home: <component>` compiled by the
   same `ui!(ctx; …)` parser/expander. `home:` consumes the
   rest of the block; a trailing comma is allowed.
+- Routing (the `initialRoute`/`getPages` roles) is an
+  app-owned route table over the framework's typed
+  `Router<S>`: a `routes.rs` declares the route enum, its
+  initial value and one `page(ctx, route) -> View`
+  dispatch; the `app!` block holds the router in a signal
+  (`ctx.signal(.., || Router::new(AppRoute::initial()))`),
+  observes it, and renders `router.view(ctx, page)` (or
+  `view_animated` for switcher transitions). Pages
+  navigate with `push`/`pop` on the signal; arguments are
+  enum payloads. There are deliberately no string routes,
+  no global navigation state and no page-binding lifecycle
+  beyond `ServiceRegistry` (global) plus `with_service`
+  (page/subtree scope).
 - Expansion is `::kairux::Home::new(move |ctx: &mut
   BuildContext| -> View { <let statements> ui!(ctx; <home>) })`
   plus `.title(..)` / `.theme_mode(..)` / `.theme(..)`. The
@@ -332,5 +350,5 @@ pub fn app() -> impl Application {
   hooks that `Home` does not model keep implementing
   `Application` directly.
 - Diagnostics mirror `ui!`: missing `home:`, duplicate
-  `title:`/`theme:`, unterminated `let`, unknown header tokens
+  `title:`/`theme:`/`services:`, unterminated `let`, unknown header tokens
   and all component diagnostics from `ui!`.

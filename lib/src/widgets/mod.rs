@@ -234,7 +234,7 @@ pub use key::WidgetKey;
 pub use layout_builder::LayoutBuilder;
 pub use list_tile::ListTile;
 pub use navigation::{
-    NavKind, NavTransition, Navigator, RoutePreservation, SWIPE_COMMIT_MIN_PROGRESS,
+    NavKind, NavTransition, Navigator, RoutePreservation, Router, SWIPE_COMMIT_MIN_PROGRESS,
     SWIPE_COMMIT_PROGRESS, SWIPE_COMMIT_VELOCITY, SwipeBackHandle, bind_navigator_back, route_key,
     swipe_back_detector,
 };

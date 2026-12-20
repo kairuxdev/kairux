@@ -10,7 +10,7 @@ use std::{
 use crate::{
     BackendPreference, Frame, View,
     material::MaterialTheme,
-    runtime::Runtime,
+    runtime::{Runtime, ServiceRegistry},
     widgets::{BuildContext, StateStore},
 };
 
@@ -283,9 +283,13 @@ impl<A: Application> App<A> {
 /// `save_reload_state`, live-layout values, replaced
 /// click routing) keep implementing [`Application`]
 /// directly; `Home` covers the conventional case.
+/// Erased service-registration hook stored by `Home`.
+type ServiceRegistrar = dyn Fn(&mut ServiceRegistry) + Send + Sync;
+
 pub struct Home<H> {
     home: H,
     config: AppConfig,
+    services: Option<Box<ServiceRegistrar>>,
 }
 
 impl<H> Home<H>
@@ -296,7 +300,22 @@ where
         Self {
             home,
             config: AppConfig::default(),
+            services: None,
         }
+    }
+
+    /// Registers app-scoped shared services (the `initialBinding`
+    /// role): `register` runs once with the runtime
+    /// [`ServiceRegistry`] before the first build, exactly like
+    /// [`Application::services`]. Pages resolve services with
+    /// `BuildContext::service`; `with_service` shadows one for a
+    /// subtree. The `app!` sugar spells this as `services:`.
+    pub fn services(
+        mut self,
+        register: impl Fn(&mut ServiceRegistry) + Send + Sync + 'static,
+    ) -> Self {
+        self.services = Some(Box::new(register));
+        self
     }
 
     /// Replaces the whole startup configuration, matching the
@@ -352,6 +371,12 @@ where
 {
     fn config(&self) -> io::Result<AppConfig> {
         Ok(self.config.clone())
+    }
+
+    fn services(&self, registry: &mut ServiceRegistry) {
+        if let Some(register) = &self.services {
+            register(registry);
+        }
     }
 
     fn build(&self, theme: &MaterialTheme) -> View {

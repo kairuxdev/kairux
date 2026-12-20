@@ -35,6 +35,10 @@
 //! - `theme: light | dark | system` — appearance mode
 //!   (`Home::theme_mode`, resolved by the runtime). Any other
 //!   expression calls `Home::theme(<expr>)`.
+//! - `services: <expr>` — app-scoped service registration
+//!   (`Home::services`): a closure `|registry| ...` or a
+//!   function such as `bindings::register`. Runs once before
+//!   the first build; pages resolve with `ctx.service::<T>()`.
 //! - `let <binding>;` — local declarations evaluated on every
 //!   build with the active `ctx` (`ctx.signal`, `ctx.theme`,
 //!   `ctx.observe`, ...).
@@ -91,6 +95,7 @@ fn is_punct_at(trees: &[TokenTree], at: usize, ch: char) -> bool {
 fn is_header_start(trees: &[TokenTree], at: usize) -> bool {
     prop_at(trees, at, "title")
         || prop_at(trees, at, "theme")
+        || prop_at(trees, at, "services")
         || prop_at(trees, at, "home")
         || ident_str_at(trees, at).as_deref() == Some("let")
 }
@@ -135,6 +140,7 @@ enum ThemeValue {
 struct ParsedApp {
     title: Option<TokenStream>,
     theme: Option<ThemeValue>,
+    services: Option<TokenStream>,
     prelude: TokenStream,
     home: TokenStream,
 }
@@ -152,6 +158,8 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
     let mut title_seen: Option<Span> = None;
     let mut theme: Option<ThemeValue> = None;
     let mut theme_seen: Option<Span> = None;
+    let mut services: Option<TokenStream> = None;
+    let mut services_seen: Option<Span> = None;
     let mut prelude: Vec<TokenTree> = Vec::new();
     let mut home: Option<TokenStream> = None;
 
@@ -202,6 +210,16 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
             });
             continue;
         }
+        if prop_at(&trees, at, "services") {
+            let name_span = span_at(&trees, at);
+            if let Some(first) = services_seen {
+                return Err(err("duplicate `services:` in app!", first));
+            }
+            services_seen = Some(name_span);
+            at += 2;
+            services = Some(collect_value(&trees, &mut at, "services")?);
+            continue;
+        }
         if ident_str_at(&trees, at).as_deref() == Some("let") {
             let start = at;
             let mut found = false;
@@ -223,7 +241,7 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
             continue;
         }
         return Err(err(
-            "unexpected token in app!; expected `title:`, `theme:`, `let` state or `home:`",
+            "unexpected token in app!; expected `title:`, `theme:`, `services:`, `let` state or `home:`",
             span_at(&trees, at),
         ));
     }
@@ -237,6 +255,7 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
     Ok(ParsedApp {
         title,
         theme,
+        services,
         prelude: prelude.into_iter().collect(),
         home,
     })
@@ -289,6 +308,10 @@ pub fn expand_app(input: TokenStream) -> Result<TokenStream, Vec<Diag>> {
                 out.extend(std::iter::once(group(Delimiter::Parenthesis, expr)));
             }
         }
+    }
+    if let Some(services) = parsed.services {
+        out.extend(parse_static(".services"));
+        out.extend(std::iter::once(group(Delimiter::Parenthesis, services)));
     }
     Ok(out)
 }

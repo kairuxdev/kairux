@@ -373,6 +373,121 @@ fn app_macro_accepts_title_and_theme_expressions_and_defaults() {
     );
 }
 
+/// App-scoped service registered through `app!` `services:` (the
+/// `initialBinding` role) and resolved from a page build.
+struct Greeter(&'static str);
+
+#[derive(Clone, PartialEq)]
+enum RoutedPage {
+    Home,
+    About,
+}
+
+fn routed_page(
+    ctx: &mut BuildContext,
+    current: &Router<RoutedPage>,
+    router: &Signal<Router<RoutedPage>>,
+) -> View {
+    let nav = router.clone();
+    current.view(ctx, move |ctx, route| match route {
+        RoutedPage::Home => {
+            let nav = nav.clone();
+            ui!(ctx;
+                Column {
+                    spacing: 8
+                    Text("home page") { size: 20 }
+                    Button("Go about") {
+                        on_click: move || nav.update(|router| router.push(RoutedPage::About))
+                    }
+                }
+            )
+        }
+        RoutedPage::About => {
+            let nav = nav.clone();
+            ui!(ctx;
+                Column {
+                    spacing: 8
+                    Text("about page") { size: 20 }
+                    Button("Back") {
+                        on_click: move || {
+                            nav.update(|router| {
+                                router.pop();
+                            })
+                        }
+                    }
+                }
+            )
+        }
+    })
+}
+
+#[test]
+fn app_macro_services_and_router_pages() {
+    let app = app! {
+        title: "Routed App",
+        theme: light,
+        services: |registry: &mut ServiceRegistry| {
+            registry.provide(Arc::new(Greeter("hello from service")));
+        },
+        let router = ctx.signal(&ctx.local_key("router"), || Router::new(RoutedPage::Home));
+        let current = ctx.observe(&router);
+        let greeting = ctx
+            .service::<Greeter>()
+            .map(|greeter| greeter.0)
+            .unwrap_or("missing");
+        home: Scaffold {
+            title: "Routed App"
+            Column {
+                spacing: 16
+                padding: 24
+                Text(greeting) { size: 14 }
+                routed_page(ctx, &current, &router) {}
+            }
+        }
+    };
+
+    let mut runtime = Runtime::new(config(), app).unwrap();
+    let labels = |runtime: &Runtime<_>| -> Vec<String> {
+        runtime
+            .semantics_tree()
+            .iter()
+            .filter_map(|node| node.label.clone())
+            .collect()
+    };
+    let tap = |runtime: &mut Runtime<_>, label: &str| {
+        runtime.render().unwrap();
+        let node = runtime
+            .semantics_tree()
+            .iter()
+            .find(|node| node.button_id.is_some() && node.label.as_deref() == Some(label))
+            .cloned()
+            .unwrap_or_else(|| panic!("button {label} missing"));
+        let (cx, cy) = (
+            (node.bounds.0 + node.bounds.2 / 2.0) as usize,
+            (node.bounds.1 + node.bounds.3 / 2.0) as usize,
+        );
+        runtime.pointer_down(cx, cy);
+        runtime.pointer_up(cx, cy);
+        runtime.render().unwrap();
+    };
+
+    runtime.render().unwrap();
+    let initial = labels(&runtime);
+    assert!(
+        initial.iter().any(|label| label == "hello from service"),
+        "{initial:?}"
+    );
+    assert!(initial.iter().any(|label| label == "home page"), "{initial:?}");
+
+    tap(&mut runtime, "Go about");
+    let about = labels(&runtime);
+    assert!(about.iter().any(|label| label == "about page"), "{about:?}");
+
+    tap(&mut runtime, "Back");
+    let home = labels(&runtime);
+    assert!(home.iter().any(|label| label == "home page"), "{home:?}");
+}
+
 /// Custom component by builder convention (PascalCase →
 /// `Name::new(args)` + `Widget`).
 struct Badge2 {
@@ -573,6 +688,11 @@ fn invalid_declarations_fail_with_targeted_diagnostics() {
             "app duplicate title",
             "pub fn app() -> impl Application { app! { title: \"a\", title: \"b\", home: Scaffold { Text(\"x\") {} } } }",
             "duplicate `title:` in app!",
+        ),
+        (
+            "app duplicate services",
+            "pub fn app() -> impl Application { app! { services: |r: &mut ServiceRegistry| {}, services: |r: &mut ServiceRegistry| {}, home: Scaffold { Text(\"x\") {} } } }",
+            "duplicate `services:` in app!",
         ),
         (
             "app invalid home root",
