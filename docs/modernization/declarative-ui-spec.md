@@ -314,20 +314,34 @@ pub fn app() -> impl Application {
 }
 ```
 
-- Header grammar: `title: <expr>` (`Home::title`),
-  `theme: light | dark | system` (`Home::theme_mode`, resolved
-  by the runtime) or `theme: <expr>` (`Home::theme`),
+- Two levels, kept visually apart: **app configuration**
+  (evaluated once, at declaration/startup) — `title: <expr>`
+  (the initial window title; hosts apply it at creation, it
+  is not hot-reactive), `theme: light | dark | system`
+  (`Home::theme_mode`) or `theme: <expr>` (`Home::theme`),
   `initial_binding: <expr>` (`Home::initial_binding`: a
-  `Bindings` value such as `AppBindings`; its
+  `Bindings` value such as `AppBindings`; optional — its
   `dependencies` run once with the runtime
   `ServiceRegistry` before the first build, and pages
-  resolve services with `ctx.service::<T>()`),
-  `let <binding>;` declarations evaluated on every build with
-  the active `ctx`, and exactly one root: `home:
-  <component>` compiled by the same `ui!(ctx; …)`
-  parser/expander, or the route-table pair
-  `initial_route: <expr>` + `pages: <expr>`. A trailing
-  comma is allowed after either root.
+  resolve services with `ctx.service::<T>()`; page-scoped
+  `GetPage` bindings are the usual case, the app-scoped one
+  is for eager globals such as auth or storage), and the
+  routing root below — and **build locals** (evaluated on
+  every build with the active `ctx`) — `let <binding>;`
+  declarations only.
+- Exactly one root (enforced by the macro parser, with
+  compile-fail diagnostics): `home: <component>` compiled
+  by the same `ui!(ctx; …)` parser/expander, or the
+  route-table pair `initial_route: <expr>` + `pages:
+  <expr>` (`initial_route:` without `pages:`, `pages:`
+  without `initial_route:`, and `unknown_route:` without
+  `pages:` are all parse errors). A trailing comma is
+  allowed after either root.
+- Theme precedence is explicit and deterministic:
+  `light`/`dark` (or an explicit theme expression) always
+  win; `system` follows the host-reported appearance and
+  falls back to light when the host cannot report one
+  (`ThemeMode::resolve`).
 - Routing (the `initialRoute`/`getPages` roles) mirrors the
   GetX shape with the smallest surface: an app-owned
   `routes.rs` declares stable route-name constants, an
@@ -341,7 +355,12 @@ pub fn app() -> impl Application {
   Per-page bindings run once per stack entry and their
   services never leak into sibling pages. Route names are
   plain strings owned by the app; there is no global
-  navigation state.
+  navigation state. The table is **dynamic**: `pages:` is
+  an expression evaluated inside the `Home` closure on
+  each build and resolved by name at runtime (not a
+  compile-time enum/table); `unknown_route: <builder>`
+  names the fallback page for unknown names (without it, a
+  diagnostic text is rendered).
 - Expansion is `::kairux::Home::new(move |ctx: &mut
   BuildContext| -> View { <let statements> ui!(ctx; <home>) })`
   plus `.title(..)` / `.theme_mode(..)` / `.theme(..)` /
@@ -353,6 +372,8 @@ pub fn app() -> impl Application {
   `run_app(app::app())` stays the canonical entry. Lifecycle
   hooks that `Home` does not model keep implementing
   `Application` directly.
-- Diagnostics mirror `ui!`: missing `home:`, duplicate
-  `title:`/`theme:`/`initial_binding:`/`pages:`, unterminated `let`, unknown header tokens
+- Diagnostics mirror `ui!`: missing root, duplicate
+  `title:`/`theme:`/`initial_binding:`/`initial_route:`/`pages:`/`unknown_route:`,
+  mutually exclusive `home:`/`pages:` roots, unpaired
+  routing headers, unterminated `let`, unknown header tokens
   and all component diagnostics from `ui!`.

@@ -446,6 +446,7 @@ struct BindingCache {
 pub struct RouterHost {
     pages: Vec<GetPage>,
     initial: String,
+    unknown: Option<std::sync::Arc<PageBuilder>>,
     key: WidgetKey,
 }
 
@@ -454,8 +455,21 @@ impl RouterHost {
         Self {
             pages,
             initial: initial.into(),
+            unknown: None,
             key: WidgetKey::root("router-host"),
         }
+    }
+
+    /// Fallback page builder for unknown route names (the
+    /// `unknown_route` role): receives the same `Get` handle,
+    /// so it can show `current_route()` and navigate back.
+    /// Without it, unknown names render a diagnostic text.
+    pub fn unknown_route(
+        mut self,
+        page: impl Fn(&mut BuildContext, &Get) -> crate::View + Send + Sync + 'static,
+    ) -> Self {
+        self.unknown = Some(std::sync::Arc::new(page));
+        self
     }
 
     /// Identity scope for the router signal and binding cache.
@@ -474,7 +488,12 @@ impl CtxWidget for RouterHost {
         let get = Get { router: signal };
         let route = current.current().clone();
         let Some(page) = self.pages.iter().find(|page| page.name == route) else {
-            return crate::widgets::Text::new(format!("Route not found: {route}")).build();
+            return match &self.unknown {
+                Some(builder) => builder(ctx, &get),
+                None => {
+                    crate::widgets::Text::new(format!("Route not found: {route}")).build()
+                }
+            };
         };
         let entry = current.current_entry_id();
         let cache_key = WidgetKey::new(

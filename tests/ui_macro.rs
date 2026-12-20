@@ -420,6 +420,7 @@ impl AppRoutes {
                     .map(|greeter| greeter.0)
                     .unwrap_or("missing");
                 let go = get.clone();
+                let missing = get.clone();
                 ui!(ctx;
                     Column {
                         spacing: 8
@@ -428,6 +429,9 @@ impl AppRoutes {
                         Text("home page") { size: 20 }
                         Button("Go about") {
                             on_click: move || go.to_named(AppRoutes::ABOUT)
+                        }
+                        Button("Go missing") {
+                            on_click: move || missing.to_named("/missing")
                         }
                     }
                 )
@@ -449,6 +453,21 @@ impl AppRoutes {
     }
 }
 
+/// Fallback page for unknown route names (`unknown_route`).
+fn not_found_page(ctx: &mut BuildContext, get: &Get) -> View {
+    let route = get.current_route();
+    let back = get.clone();
+    ui!(ctx;
+        Column {
+            spacing: 8
+            Text(format!("missing: {route}")) { size: 20 }
+            Button("Back") {
+                on_click: move || back.back()
+            }
+        }
+    )
+}
+
 #[test]
 fn app_macro_getx_pages_bindings_and_named_routes() {
     let app = app! {
@@ -457,6 +476,7 @@ fn app_macro_getx_pages_bindings_and_named_routes() {
         initial_binding: AppBindings,
         initial_route: AppRoutes::initial(),
         pages: AppRoutes::pages(),
+        unknown_route: not_found_page,
     };
 
     let mut runtime = Runtime::new(config(), app).unwrap();
@@ -502,6 +522,17 @@ fn app_macro_getx_pages_bindings_and_named_routes() {
     assert!(
         !about.iter().any(|label| label == "binding slogan"),
         "page binding must not leak into other pages: {about:?}"
+    );
+
+    tap(&mut runtime, "Back");
+    let home = labels(&runtime);
+    assert!(home.iter().any(|label| label == "home page"), "{home:?}");
+
+    tap(&mut runtime, "Go missing");
+    let missing = labels(&runtime);
+    assert!(
+        missing.iter().any(|label| label == "missing: /missing"),
+        "{missing:?}"
     );
 
     tap(&mut runtime, "Back");
@@ -724,6 +755,11 @@ fn invalid_declarations_fail_with_targeted_diagnostics() {
             "app home and pages roots",
             "pub fn app() -> impl Application { app! { initial_route: \"/\", pages: vec![], home: Scaffold { Text(\"x\") {} } } }",
             "mutually exclusive roots in app!",
+        ),
+        (
+            "app unknown_route without pages",
+            "pub fn app() -> impl Application { app! { unknown_route: not_found, home: Scaffold { Text(\"x\") {} } } }",
+            "`unknown_route:` requires `pages:` in app!",
         ),
         (
             "app invalid home root",

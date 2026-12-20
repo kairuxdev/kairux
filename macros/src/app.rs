@@ -45,6 +45,8 @@
 //!   `AppRoutes::pages()`) and `initial_route` its starting
 //!   name. The active page is built by `RouterHost` and
 //!   navigates through the `Get` handle pages receive.
+//!   `unknown_route: <page-builder>` optionally names the
+//!   fallback page for unknown route names.
 //! - `let <binding>;` — local declarations evaluated on every
 //!   build with the active `ctx` (`ctx.signal`, `ctx.theme`,
 //!   `ctx.observe`, ...).
@@ -104,6 +106,7 @@ fn is_header_start(trees: &[TokenTree], at: usize) -> bool {
         || prop_at(trees, at, "initial_binding")
         || prop_at(trees, at, "initial_route")
         || prop_at(trees, at, "pages")
+        || prop_at(trees, at, "unknown_route")
         || prop_at(trees, at, "home")
         || ident_str_at(trees, at).as_deref() == Some("let")
 }
@@ -151,6 +154,7 @@ struct ParsedApp {
     initial_binding: Option<TokenStream>,
     initial_route: Option<TokenStream>,
     pages: Option<TokenStream>,
+    unknown_route: Option<TokenStream>,
     prelude: TokenStream,
     home: Option<TokenStream>,
 }
@@ -174,6 +178,8 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
     let mut initial_route_seen: Option<Span> = None;
     let mut pages: Option<TokenStream> = None;
     let mut pages_seen: Option<Span> = None;
+    let mut unknown_route: Option<TokenStream> = None;
+    let mut unknown_route_seen: Option<Span> = None;
     let mut prelude: Vec<TokenTree> = Vec::new();
     let mut home: Option<TokenStream> = None;
 
@@ -254,6 +260,16 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
             pages = Some(collect_value(&trees, &mut at, "pages")?);
             continue;
         }
+        if prop_at(&trees, at, "unknown_route") {
+            let name_span = span_at(&trees, at);
+            if let Some(first) = unknown_route_seen {
+                return Err(err("duplicate `unknown_route:` in app!", first));
+            }
+            unknown_route_seen = Some(name_span);
+            at += 2;
+            unknown_route = Some(collect_value(&trees, &mut at, "unknown_route")?);
+            continue;
+        }
         if ident_str_at(&trees, at).as_deref() == Some("let") {
             let start = at;
             let mut found = false;
@@ -275,7 +291,7 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
             continue;
         }
         return Err(err(
-            "unexpected token in app!; expected `title:`, `theme:`, `initial_binding:`, `initial_route:`, `pages:`, `let` state or `home:`",
+            "unexpected token in app!; expected `title:`, `theme:`, `initial_binding:`, `initial_route:`, `pages:`, `unknown_route:`, `let` state or `home:`",
             span_at(&trees, at),
         ));
     }
@@ -301,6 +317,12 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
         }
         _ => {}
     }
+    if unknown_route.is_some() && pages.is_none() {
+        return Err(err(
+            "`unknown_route:` requires `pages:` in app!",
+            unknown_route_seen.unwrap_or_else(Span::call_site),
+        ));
+    }
     if home.is_none() && pages.is_none() {
         return Err(err(
             "app! requires a `home:` component (or `initial_route:` + `pages:`)",
@@ -313,6 +335,7 @@ fn parse_app(input: TokenStream) -> Result<ParsedApp, Diag> {
         initial_binding,
         initial_route,
         pages,
+        unknown_route,
         prelude: prelude.into_iter().collect(),
         home,
     })
@@ -356,6 +379,10 @@ pub fn expand_app(input: TokenStream) -> Result<TokenStream, Vec<Diag>> {
         host_args.extend(parse_static(", "));
         host_args.extend(initial);
         host.extend(std::iter::once(group(Delimiter::Parenthesis, host_args)));
+        if let Some(unknown) = &parsed.unknown_route {
+            host.extend(parse_static(".unknown_route"));
+            host.extend(std::iter::once(group(Delimiter::Parenthesis, unknown.clone())));
+        }
         let mut call = parse_static("::kairux::CtxWidget::build_with_context");
         let mut call_args = host;
         call_args.extend(parse_static(", ctx"));
