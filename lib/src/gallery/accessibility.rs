@@ -40,6 +40,12 @@ impl A11yDemoState {
     }
 }
 
+/// One-time cache for the semantics-inspector lines (see
+/// the inspector block in `build`).
+struct InspectorCache {
+    lines: Vec<String>,
+}
+
 fn demo_key() -> WidgetKey {
     WidgetKey::new(DEMO_KEY, "demo")
 }
@@ -144,33 +150,47 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
 
     // Semantics inspector: render a small sample subtree
     // into a scratch frame and list the collected nodes.
-    let inspector_lines = {
-        let sample = Column::new()
-            .spacing(6)
-            .child(Text::new("Semantics inspector").heading())
-            .child(Button::new("Sample button").id(ButtonId(1490)))
-            .child_ctx(
-                ctx,
-                Checkbox::new(WidgetKey::new(DEMO_KEY, "sample-check"), ButtonId(1491))
-                    .label("Sample checkbox")
-                    .initial(true),
-            )
-            .child(Text::new("Sample plain text"))
-            .build();
-        let mut frame = Frame::new(360, 300, theme.colors.surface).unwrap();
-        frame.render(&sample).unwrap();
-        frame
-            .semantics_nodes()
-            .iter()
-            .map(|node| {
-                format!(
-                    "{:?} · {} · actions:{}",
-                    node.role,
-                    node.label.as_deref().unwrap_or("—"),
-                    node.actions.0
+    // The sample is static, so the scratch render runs once
+    // (first build) and the lines are cached in demo state;
+    // later builds clone the cached lines instead of
+    // re-rendering 360x300 per build.
+    let inspector_key = WidgetKey::new(DEMO_KEY, "inspector-cache");
+    let cached_inspector = ctx
+        .peek_state::<InspectorCache>(&inspector_key)
+        .map(|cache| cache.lines.clone());
+    let inspector_lines = match cached_inspector {
+        Some(lines) => lines,
+        None => {
+            let sample = Column::new()
+                .spacing(6)
+                .child(Text::new("Semantics inspector").heading())
+                .child(Button::new("Sample button").id(ButtonId(1490)))
+                .child_ctx(
+                    ctx,
+                    Checkbox::new(WidgetKey::new(DEMO_KEY, "sample-check"), ButtonId(1491))
+                        .label("Sample checkbox")
+                        .initial(true),
                 )
-            })
-            .collect::<Vec<_>>()
+                .child(Text::new("Sample plain text"))
+                .build();
+            let mut frame = Frame::new(360, 300, theme.colors.surface).unwrap();
+            frame.render(&sample).unwrap();
+            let lines = frame
+                .semantics_nodes()
+                .iter()
+                .map(|node| {
+                    format!(
+                        "{:?} · {} · actions:{}",
+                        node.role,
+                        node.label.as_deref().unwrap_or("—"),
+                        node.actions.0
+                    )
+                })
+                .collect::<Vec<_>>();
+            ctx.state::<InspectorCache>(&inspector_key, || InspectorCache { lines: Vec::new() })
+                .lines = lines.clone();
+            lines
+        }
     };
 
     Column::new()
