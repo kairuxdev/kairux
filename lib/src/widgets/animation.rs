@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::material::MaterialTheme;
-use crate::{Color, Point, Size, Transform2D, Vector};
+use crate::{Affine3D, Color, Point, Quat, Size, Transform2D, Vec3, Vector};
 
 use super::state::BuildContext;
 use super::{Container, Padding, SizedBox, Widget, WidgetKey};
@@ -711,6 +711,27 @@ impl Interpolate for Vector {
 /// arc and orthonormality is preserved mid-flight, unlike
 /// component-wise lerp of the affine coefficients.
 impl Interpolate for Transform2D {
+    fn lerp(start: Self, end: Self, t: f32) -> Self {
+        start.lerp(end, t)
+    }
+}
+
+impl Interpolate for Quat {
+    fn lerp(start: Self, end: Self, t: f32) -> Self {
+        start.slerp(end, t)
+    }
+}
+
+impl Interpolate for Vec3 {
+    fn lerp(start: Self, end: Self, t: f32) -> Self {
+        start.lerp(end, t)
+    }
+}
+
+/// Affine 3D interpolation goes through TRS decomposition
+/// (`Affine3D::lerp`, quaternion slerp), preserving
+/// orthonormality mid-flight.
+impl Interpolate for Affine3D {
     fn lerp(start: Self, end: Self, t: f32) -> Self {
         start.lerp(end, t)
     }

@@ -895,7 +895,89 @@ fn bench_gpu_rects() {
     }
 }
 
+/// IMP-1 math micro-benchmarks: rigid (decompose) transform
+/// lerp vs the historical component-wise lerp — quality
+/// (worst determinant deviation over rotation sweeps) and
+/// cost per operation in release. Deterministic inputs.
+fn math_bench() {
+    use std::hint::black_box;
+
+    use kairux::{Affine3D, Path, Point, Quat, Transform2D, Vec3};
+
+    let component_lerp = |a: Transform2D, b: Transform2D, t: f32| Transform2D {
+        a: a.a + (b.a - a.a) * t,
+        b: a.b + (b.b - a.b) * t,
+        c: a.c + (b.c - a.c) * t,
+        d: a.d + (b.d - a.d) * t,
+        e: a.e + (b.e - a.e) * t,
+        f: a.f + (b.f - a.f) * t,
+    };
+
+    // Quality gate: pure-rotation sweeps must keep det == 1.
+    let (mut worst_component, mut worst_rigid) = (0.0f32, 0.0f32);
+    for degrees in [30.0f32, 90.0, 135.0, 179.0] {
+        let a = Transform2D::IDENTITY;
+        let b = Transform2D::from_rotation(degrees.to_radians());
+        for step in 0..=20 {
+            let t = step as f32 / 20.0;
+            worst_component =
+                worst_component.max((component_lerp(a, b, t).determinant() - 1.0).abs());
+            worst_rigid = worst_rigid.max((a.lerp(b, t).determinant() - 1.0).abs());
+        }
+    }
+    println!(
+        "math: rotation-sweep worst |det-1| componente={worst_component:.4} rigido={worst_rigid:.4}"
+    );
+
+    fn measure<F: FnMut() -> R, R>(label: &str, mut f: F) {
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            for _ in 0..2000 {
+                black_box(f());
+            }
+            best = best.min(start.elapsed() / 2000);
+        }
+        println!("math: {label} {:.1} ns/op", best.as_secs_f64() * 1e9);
+    }
+
+    let a2 = Transform2D::from_translation(10.0, 20.0);
+    let b2 = Transform2D::from_translation(110.0, -40.0)
+        .concat(Transform2D::from_rotation(1.2))
+        .concat(Transform2D::from_scale(1.5, 0.75));
+    // Varying `t` per iteration keeps the compiler from
+    // hoisting the whole loop (constant inputs).
+    let mut step = 0u32;
+    measure("Transform2D component lerp (baseline)", || {
+        let t = (step % 101) as f32 / 100.0;
+        step += 1;
+        component_lerp(a2, b2, t)
+    });
+    let mut step = 0u32;
+    measure("Transform2D rigid lerp (decompose)", || {
+        let t = (step % 101) as f32 / 100.0;
+        step += 1;
+        a2.lerp(b2, t)
+    });
+
+    let a3 = Affine3D::IDENTITY;
+    let b3 = Affine3D::from_translation(Vec3::new(5.0, -3.0, 2.0))
+        .compose(Affine3D::from_rotation_quat(
+            Quat::from_axis_angle(Vec3::UNIT_Y, 1.1).unwrap(),
+        ))
+        .compose(Affine3D::from_scale(Vec3::new(1.5, 0.75, 2.0)));
+    measure("Affine3D rigid lerp (TRS+slerp)", || a3.lerp(b3, 0.37));
+
+    measure("Path::arc_to_point half-ellipse", || {
+        let mut path = Path::new();
+        path.move_to(Point::new(50.0, 0.0));
+        path.arc_to_point(Point::new(-50.0, 0.0), 50.0, 30.0, 0.0, false, true);
+        path.bounds().width
+    });
+}
+
 fn main() {
+    math_bench();
     let view = scene();
     for (width, height) in [(640, 420), (1280, 720), (1920, 1080), (2560, 1440)] {
         let mut frame = Frame::new(width, height, Color(24, 32, 44)).expect("frame");
