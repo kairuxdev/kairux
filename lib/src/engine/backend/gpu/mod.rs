@@ -2447,7 +2447,7 @@ impl GpuBackend {
                 if self.texture_cache.peek(&key) {
                     self.texture_cache.get_mut(&key, self.frame_no);
                 } else if seen.insert(key) {
-                    pending.push((key, *image));
+                    pending.push((key, image.clone()));
                 }
             }
         }
@@ -2475,7 +2475,7 @@ impl GpuBackend {
         }
         self.staging_scratch.clear();
         let mut jobs: Vec<Job> = Vec::with_capacity(pending.len());
-        for &(key, image) in &pending {
+        for &(key, ref image) in &pending {
             let (width, height) = (image.width as u32, image.height as u32);
             let bytes = image.width * image.height * 4;
             let offset = self.staging_scratch.len() as u64;
@@ -6269,7 +6269,7 @@ impl GpuBackend {
                                         }
                                         self.draw_image_quad(
                                             cmd,
-                                            *image,
+                                            image.clone(),
                                             *rect,
                                             *opacity,
                                             *transform,

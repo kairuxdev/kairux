@@ -688,7 +688,7 @@ fn bench_gpu_rects() {
     for _ in 0..10 {
         let mut cells = Vec::new();
         for _ in 0..10 {
-            cells.push(image.cover(96, 64));
+            cells.push(image.clone().cover(96, 64));
         }
         rows.push(Row::new().children(cells).build());
     }
