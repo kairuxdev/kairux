@@ -1286,6 +1286,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "performance probe: run in release with --ignored"]
+    fn blur_alpha_perf_probe() {
+        let (w, h) = (512usize, 512usize);
+        let mut state = 0xBEE5u32;
+        let base: Vec<f32> = (0..w * h)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as f32 / 255.0
+            })
+            .collect();
+        for sigma in [2.0f32, 8.0, 20.0] {
+            let mut values = base.clone();
+            let mut tmp = Vec::new();
+            // Warmup + best-of-5 timing.
+            blur_alpha_scratch(&mut values, w, h, sigma, &mut tmp);
+            let mut best = std::time::Duration::MAX;
+            for _ in 0..5 {
+                let mut values = base.clone();
+                let start = std::time::Instant::now();
+                blur_alpha_scratch(&mut values, w, h, sigma, &mut tmp);
+                best = best.min(start.elapsed());
+                std::hint::black_box(&values);
+            }
+            println!(
+                "blur_alpha {w}x{h} sigma={sigma}: {:.3} ms",
+                best.as_secs_f64() * 1e3
+            );
+        }
+    }
+
+    #[test]
     fn scratch_trim_releases_excess_capacity() {
         // KPA-09A: after a large request, a small one leaves
         // mostly-unused capacity; trim (lifecycle points only)
