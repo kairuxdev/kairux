@@ -726,6 +726,7 @@ impl RenderBackend for CpuBackend {
         self.stats.peak_intermediate_bytes = 0;
         self.stats.composite_duration = Duration::ZERO;
         self.stats.backdrop_snapshot_bytes = 0;
+        self.stats.image_upscale_warnings = 0;
         self.stats.filter_duration = Duration::ZERO;
         self.stats.pixels_processed = 0;
         self.sync_pool_counters();
@@ -972,6 +973,25 @@ impl RenderBackend for CpuBackend {
                     opacity,
                     transform,
                 } => {
+                    // Upscale diagnostic: destination physical
+                    // size beyond 1.25x the source pixels means
+                    // a fixed-size raster is being stretched
+                    // (the classic cached-bitmap pixelation).
+                    {
+                        let density = self.surface.density();
+                        let dest = transform.map_rect(crate::core::Rect::new(
+                            rect.x as f32,
+                            rect.y as f32,
+                            rect.width as f32,
+                            rect.height as f32,
+                        ));
+                        let scale = ((dest.width * density) / image.width as f32)
+                            .max((dest.height * density) / image.height as f32);
+                        if scale > 1.25 {
+                            self.stats.image_upscale_warnings =
+                                self.stats.image_upscale_warnings.saturating_add(1);
+                        }
+                    }
                     if self.layers.is_empty() {
                         let effective = self.effective_clip();
                         let clip = effective.axis;

@@ -168,6 +168,7 @@ impl<A: Application> Runtime<A> {
                 nested_residual_transfers: 0,
                 virtualized_items_constructed: 0,
                 draw_commands: frame_stats.draw_commands,
+                image_upscale_warnings: frame_stats.image_upscale_warnings,
                 display_list_bytes: frame_stats.display_list_bytes,
                 layout_ms: frame_stats.layout_duration.as_secs_f64() * 1e3,
                 composition_ms: frame_stats.composition_duration.as_secs_f64() * 1e3,

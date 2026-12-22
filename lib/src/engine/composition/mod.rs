@@ -40,4 +40,8 @@ pub(super) struct LayerStats {
     /// Premultiplied bytes copied into backdrop snapshots
     /// during the last frame (CPU backend; region-sized).
     pub(super) backdrop_snapshot_bytes: usize,
+    /// Images drawn upscaled beyond 1.25x their source
+    /// pixels in the last frame (CPU backend): the raster
+    /// quality warning for fixed-size cached rasters.
+    pub(super) image_upscale_warnings: usize,
 }

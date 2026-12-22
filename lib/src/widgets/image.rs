@@ -81,6 +81,9 @@ mod tests {
         assert_eq!(frame.pixels()[0], Color(0, 0, 0));
         assert_eq!(frame.pixels()[16 * 33 + 9], Color(240, 48, 32));
         assert_eq!(frame.pixels()[16 * 33 + 24], Color(40, 180, 210));
+        // A 2px source stretched to 33 physical px must be
+        // counted by the upscale diagnostic.
+        assert_eq!(frame.frame_stats().image_upscale_warnings, 1);
         frame
             .render(&image.cover(12, 12).opacity(128).build())
             .unwrap();

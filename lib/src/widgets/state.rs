@@ -588,6 +588,9 @@ pub struct DiagnosticsInfo {
     pub interaction_warnings: usize,
     /// Commands in the last rendered frame's DisplayList.
     pub draw_commands: usize,
+    /// Images drawn upscaled beyond 1.25x their source
+    /// pixels in the last frame (CPU backend diagnostic).
+    pub image_upscale_warnings: usize,
     /// Bytes retained by the last frame's command Vec.
     pub display_list_bytes: usize,
     /// Layout milliseconds of the last frame.

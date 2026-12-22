@@ -163,6 +163,10 @@ pub struct FrameStats {
     /// Premultiplied bytes copied into CPU backdrop snapshots
     /// during the last frame (region-sized; 0 on GPU).
     pub backdrop_snapshot_bytes: usize,
+    /// Images drawn upscaled beyond 1.25x their source
+    /// pixels in the last frame (CPU backend): the
+    /// fixed-size-raster pixelation warning.
+    pub image_upscale_warnings: usize,
     /// GPU draw calls submitted in the last frame (0 on CPU).
     pub gpu_draw_calls: usize,
     /// GPU memory held by the backend (0 on CPU).
@@ -1654,6 +1658,7 @@ impl Frame {
             filter_duration: layers.filter_duration,
             pixels_processed: layers.pixels_processed,
             backdrop_snapshot_bytes: layers.backdrop_snapshot_bytes,
+            image_upscale_warnings: layers.image_upscale_warnings,
             gpu_draw_calls: gpu.draw_calls,
             gpu_memory_bytes: gpu.memory_bytes,
             gpu_unsupported_count: gpu.unsupported_count,

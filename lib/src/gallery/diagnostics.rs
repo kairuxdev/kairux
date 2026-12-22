@@ -74,6 +74,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .spacing(4)
                 .child(row("Backend", d.backend.clone()))
                 .child(row("Draw commands", d.draw_commands.to_string()))
+                .child(row("Upscaled images (>1.25x source)", d.image_upscale_warnings.to_string()))
                 .child(row("Retained DisplayList", format!("{} B", d.display_list_bytes)))
                 .child(row("Layout", format!("{:.3} ms", d.layout_ms)))
                 .child(row("Composition", format!("{:.3} ms", d.composition_ms)))

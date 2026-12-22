@@ -273,6 +273,19 @@ crate.
 - Compile cost of the macro crate itself (this machine,
   `cargo build -p kairux-macros`, isolated target dir): ~0.8 s
   cold, ~0.2 s incremental rebuild — one dependency-free crate.
+- Resource rules learned from the showcase apps (NIVORA):
+  never cache a raster at a fixed logical size and stretch
+  it — the CPU backend counts draws upscaled beyond 1.25x
+  their source pixels (`FrameStats::image_upscale_warnings`,
+  surfaced in Diagnostics); cache keyed by exact physical
+  size (logical × density) or paint live vectors.
+  Observe ticking telemetry inside `ctx.retained` regions,
+  not at the root, and prefer `Signal::set` (it already
+  suppresses notification when the value is unchanged);
+  `update` always notifies. Tappable UI uses `Button`
+  (semantics, focus, cursor and interaction diagnostics
+  included); reserve `GestureDetector` for custom-canvas
+  hit areas.
 - Gallery validation: the Layout screen's Wrap and Flexible
   demos are migrated to `ui!`, and a dedicated M02 declarative
   section exercises Length, SafeArea, `if`/`for`,

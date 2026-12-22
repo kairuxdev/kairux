@@ -250,6 +250,7 @@ impl<A: Application> Runtime<A> {
             layer_alloc_failures: frame_stats.layer_alloc_failures,
             coverage_ssbo_bytes: frame_stats.coverage_ssbo_bytes,
             backdrop_snapshot_bytes: frame_stats.backdrop_snapshot_bytes,
+            image_upscale_warnings: frame_stats.image_upscale_warnings,
             layer_cache_hits: frame_stats.layer_cache_hits,
             layer_cache_misses: frame_stats.layer_cache_misses,
             retained_layers: gpu.retained_layers,
