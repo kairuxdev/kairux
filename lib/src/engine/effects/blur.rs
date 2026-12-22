@@ -15,7 +15,10 @@
 //! nearest-neighbor weight underflows f64 to exactly zero
 //! (`kernel_is_identity`); kernel weights are generated in
 //! f64 and narrowed once, so no sigma can produce NaN
-//! weights (MAT-11).
+//! weights (MAT-11). The single-channel alpha path switches
+//! above radius 32 to three sliding box passes whose
+//! combined variance matches sigma (closely tracking the
+//! Gaussian; exact paths serve ordinary shadow sigmas).
 //!
 //! KPA-06A: interior pixels take a clamp-free fast path with
 //! the exact accumulation order of the clamped reference
@@ -209,6 +212,14 @@ pub(crate) fn blur_alpha_scratch(
     sigma: f32,
     tmp: &mut Vec<f32>,
 ) {
+    // Large sigmas: three sliding box passes (O(1) per
+    // pixel regardless of sigma) approximate the Gaussian
+    // closely; the exact kernel would need >32 taps/pixel.
+    let sigma = clamp_sigma(sigma);
+    if (sigma * 3.0).ceil() as usize > MAX_RADIUS_THRESHOLD {
+        blur_alpha_box(values, width, height, sigma, tmp);
+        return;
+    }
     #[cfg(target_arch = "x86_64")]
     if avx2_available() {
         // SAFETY: AVX2 presence just detected; the kernel
@@ -229,6 +240,112 @@ pub(crate) fn blur_alpha_scratch(
         return;
     }
     blur_alpha_scalar(values, width, height, sigma, tmp);
+}
+
+/// Radius above which the alpha path switches to the
+/// three-box approximation (exact Gaussian taps dominate
+/// the frame budget beyond this point).
+const MAX_RADIUS_THRESHOLD: usize = 32;
+
+/// Box widths (odd, three passes) whose combined variance
+/// matches `sigma` (Karras-style distribution: `m` boxes
+/// of width `wl`, the rest `wl + 2`).
+fn box_widths(sigma: f32) -> [usize; 3] {
+    let sigma2 = sigma * sigma;
+    let w_ideal = (12.0 * sigma2 / 3.0 + 1.0).sqrt();
+    // Search nearby odd base widths and splits for the
+    // exact total variance sum((w^2 - 1) / 12) == sigma^2.
+    let mut best = [1usize; 3];
+    let mut best_err = f32::INFINITY;
+    let base_start = (w_ideal.floor() as i64 - 6).max(1);
+    for step in 0..8 {
+        let mut wl = base_start + 2 * step;
+        if wl % 2 == 0 {
+            wl += 1;
+        }
+        if wl < 1 {
+            continue;
+        }
+        for m in 0..=3usize {
+            let var: f32 = (0..3)
+                .map(|i| {
+                    let w = if i < m { wl } else { wl + 2 } as f32;
+                    (w * w - 1.0) / 12.0
+                })
+                .sum();
+            let err = (var - sigma2).abs();
+            if err < best_err {
+                best_err = err;
+                best = [
+                    if 0 < m {
+                        wl as usize
+                    } else {
+                        (wl + 2) as usize
+                    },
+                    if 1 < m {
+                        wl as usize
+                    } else {
+                        (wl + 2) as usize
+                    },
+                    if 2 < m {
+                        wl as usize
+                    } else {
+                        (wl + 2) as usize
+                    },
+                ];
+            }
+        }
+    }
+    best
+}
+
+/// Three sliding box passes (horizontal+vertical per pass)
+/// with clamped edges. O(1) per pixel per pass regardless
+/// of sigma; approximates the Gaussian closely enough for
+/// soft shadow silhouettes.
+fn blur_alpha_box(values: &mut [f32], width: usize, height: usize, sigma: f32, tmp: &mut Vec<f32>) {
+    if width == 0 || height == 0 || values.len() < width * height {
+        return;
+    }
+    ensure_len_f32(tmp, width * height);
+    for box_width in box_widths(sigma) {
+        let r = (box_width / 2) as i64;
+        let norm = 1.0 / box_width as f32;
+        // Horizontal: values -> tmp (sliding clamped window).
+        for y in 0..height {
+            let row = y * width;
+            let mut sum = 0.0f32;
+            for k in -r..=r {
+                sum += values[row + clamp_index(k, width)];
+            }
+            for x in 0..width {
+                tmp[row + x] = sum * norm;
+                sum -= values[row + clamp_index(x as i64 - r, width)];
+                sum += values[row + clamp_index(x as i64 + r + 1, width)];
+            }
+        }
+        // Vertical: tmp -> values via a sliding row
+        // accumulator (sequential access, unlike the
+        // strided per-column slide).
+        let mut acc = vec![0.0f32; width];
+        for k in -r..=r {
+            let src_row = clamp_index(k, height) * width;
+            for x in 0..width {
+                acc[x] += tmp[src_row + x];
+            }
+        }
+        for y in 0..height {
+            let row = y * width;
+            for x in 0..width {
+                values[row + x] = acc[x] * norm;
+            }
+            let add_row = clamp_index(y as i64 + r + 1, height) * width;
+            let sub_row = clamp_index(y as i64 - r, height) * width;
+            for x in 0..width {
+                acc[x] += tmp[add_row + x] - tmp[sub_row + x];
+            }
+        }
+    }
 }
 
 fn blur_alpha_scalar(
@@ -1314,6 +1431,61 @@ mod tests {
                 best.as_secs_f64() * 1e3
             );
         }
+    }
+
+    #[test]
+    fn large_sigma_box_approximation_tracks_gaussian() {
+        // Above the radius threshold the alpha path uses
+        // three sliding box passes; the result must track
+        // the exact Gaussian closely (soft-edge use).
+        for (w, h, seed) in [(64usize, 48usize, 0xBEE5u32), (33, 19, 0xC0FFEE)] {
+            let mut state = seed;
+            let base: Vec<f32> = (0..w * h)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as f32 / 255.0
+                })
+                .collect();
+            let mut via_dispatch = base.clone();
+            let mut via_scalar = base;
+            blur_alpha_scratch(&mut via_dispatch, w, h, 20.0, &mut Vec::new());
+            blur_alpha_scalar(&mut via_scalar, w, h, 20.0, &mut Vec::new());
+            let max_diff = via_dispatch
+                .iter()
+                .zip(via_scalar.iter())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            // Worst case is white noise (maximal high
+            // frequency); smooth silhouettes track far
+            // closer (asserted below).
+            assert!(
+                max_diff <= 0.075,
+                "box approximation at {w}x{h} sigma=20: max_diff={max_diff}"
+            );
+        }
+        // Smooth field (a soft step edge): the case shadows
+        // actually present. Must track the Gaussian tightly.
+        let (w, h) = (128usize, 64usize);
+        let smooth: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let x = (i % w) as f32 / w as f32;
+                let t = x.clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            })
+            .collect();
+        let mut via_dispatch = smooth.clone();
+        let mut via_scalar = smooth;
+        blur_alpha_scratch(&mut via_dispatch, w, h, 20.0, &mut Vec::new());
+        blur_alpha_scalar(&mut via_scalar, w, h, 20.0, &mut Vec::new());
+        let max_diff = via_dispatch
+            .iter()
+            .zip(via_scalar.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_diff <= 0.015,
+            "box approximation on smooth field: max_diff={max_diff}"
+        );
     }
 
     #[test]
