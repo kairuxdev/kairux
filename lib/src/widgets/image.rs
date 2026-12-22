@@ -76,7 +76,7 @@ mod tests {
         let mut frame = Frame::new(12, 12, Color(0, 0, 0)).unwrap();
         frame.resize_with_density_f32(12, 12, 2.75).unwrap();
         frame
-            .render(&image.cover(12, 12).build().rounded(4))
+            .render(&image.clone().cover(12, 12).build().rounded(4))
             .unwrap();
         assert_eq!(frame.pixels()[0], Color(0, 0, 0));
         assert_eq!(frame.pixels()[16 * 33 + 9], Color(240, 48, 32));

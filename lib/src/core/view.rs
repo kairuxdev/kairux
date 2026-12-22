@@ -90,9 +90,9 @@ impl WidgetKey {
 /// (moved from `widgets::image` in Phase M01, ARQ-03, so
 /// `Content::Image` needs no widgets dependency; the
 /// `cover()` widget constructor stays in `widgets`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug)]
 pub struct RgbImage {
-    pub(crate) pixels: &'static [u8],
+    pub(crate) pixels: std::sync::Arc<[u8]>,
     pub(crate) width: usize,
     pub(crate) height: usize,
 }
@@ -100,8 +100,18 @@ pub struct RgbImage {
 impl RgbImage {
     /// Validates the buffer is exactly `width * height * 3`
     /// bytes (saturating checked arithmetic; `None` on
-    /// any mismatch).
+    /// any mismatch). The slice is copied into shared
+    /// ownership once; prefer [`RgbImage::new_shared`]
+    /// when the same buffer is handed out repeatedly.
     pub fn new(pixels: &'static [u8], width: usize, height: usize) -> Option<Self> {
+        Self::new_shared(std::sync::Arc::from(pixels), width, height)
+    }
+
+    /// Shared-buffer constructor for cached rasters: clones
+    /// are cheap `Arc` bumps, so a size-keyed cache can
+    /// hand out the same decoded image every build without
+    /// copying pixels. Same validation as [`RgbImage::new`].
+    pub fn new_shared(pixels: std::sync::Arc<[u8]>, width: usize, height: usize) -> Option<Self> {
         if width == 0 || height == 0 || width.checked_mul(height)?.checked_mul(3)? != pixels.len() {
             return None;
         }
@@ -414,7 +424,7 @@ impl Clone for Content {
     fn clone(&self) -> Self {
         match self {
             Content::Image(image, width, height, opacity) => {
-                Content::Image(*image, *width, *height, *opacity)
+                Content::Image(image.clone(), *width, *height, *opacity)
             }
             Content::Stack(flow, views) => Content::Stack(*flow, views.clone()),
             Content::Scroll {

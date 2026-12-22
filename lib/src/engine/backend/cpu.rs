@@ -977,7 +977,7 @@ impl RenderBackend for CpuBackend {
                         let clip = effective.axis;
                         Painter::draw_image(
                             &mut self.surface,
-                            *image,
+                            image.clone(),
                             clip,
                             *rect,
                             *opacity,

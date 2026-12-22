@@ -482,7 +482,7 @@ impl<'list> Compositor<'list> {
                 // The image also painted with clip = bounds.
                 self.push_clip(bounds, clip_rect, to_device);
                 self.list.push(DrawCommand::DrawImage {
-                    image: *image,
+                    image: image.clone(),
                     rect: RoundedRect {
                         x: content_x,
                         y: content_y,

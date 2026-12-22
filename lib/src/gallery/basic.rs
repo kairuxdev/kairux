@@ -22,8 +22,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "RGB image",
             "Rounded crop at full opacity and at 50%.",
             Row::new().spacing(8)
-                .child(sample.cover(118, 48).build().rounded(10))
-                .child(sample.cover(118, 48).opacity(128).build().rounded(10)),
+                .child(sample.clone().cover(118, 48).build().rounded(10))
+                .child(sample.clone().cover(118, 48).opacity(128).build().rounded(10)),
         ))
         .child(section(
             theme,

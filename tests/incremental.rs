@@ -199,7 +199,7 @@ fn image_opacity_change_invalidates_reuse() {
     let img = RgbImage::new(&RGB, 1, 1).unwrap();
     let mut frame = Frame::new(20, 20, Color(0, 0, 0)).unwrap();
     frame
-        .render(&img.cover(10, 10).opacity(255).build())
+        .render(&img.clone().cover(10, 10).opacity(255).build())
         .unwrap();
     let opaque = frame.pixels().to_vec();
     frame
