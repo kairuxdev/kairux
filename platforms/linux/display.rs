@@ -18,8 +18,9 @@
 //! `SurfaceMetrics`; monitor dimensions never become
 //! layout constraints.
 
-use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
+use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_ushort, c_void};
 use std::ptr;
+use std::time::Duration;
 
 use super::x11::*;
 use crate::runtime::DensitySource;
@@ -64,6 +65,140 @@ type GetMonitorsFn =
     unsafe extern "C" fn(*mut Display, Window, Bool, *mut c_int) -> *mut MonitorInfoRaw;
 type FreeMonitorsFn = unsafe extern "C" fn(*mut MonitorInfoRaw);
 
+// RandR 1.2 structures used to resolve each active output's mode.
+#[repr(C)]
+struct ModeInfoRaw {
+    id: c_ulong,
+    width: c_uint,
+    height: c_uint,
+    dot_clock: c_ulong,
+    h_sync_start: c_uint,
+    h_sync_end: c_uint,
+    h_total: c_uint,
+    h_skew: c_uint,
+    v_sync_start: c_uint,
+    v_sync_end: c_uint,
+    v_total: c_uint,
+    name: *mut c_char,
+    name_length: c_uint,
+    flags: c_ulong,
+}
+
+#[repr(C)]
+struct ScreenResourcesRaw {
+    timestamp: c_ulong,
+    config_timestamp: c_ulong,
+    ncrtc: c_int,
+    crtcs: *mut c_ulong,
+    noutput: c_int,
+    outputs: *mut RROutput,
+    nmode: c_int,
+    modes: *mut ModeInfoRaw,
+}
+
+#[repr(C)]
+struct CrtcInfoRaw {
+    timestamp: c_ulong,
+    x: c_int,
+    y: c_int,
+    width: c_uint,
+    height: c_uint,
+    mode: c_ulong,
+    rotation: c_ushort,
+    noutput: c_int,
+    outputs: *mut RROutput,
+    rotations: c_ushort,
+    npossible: c_int,
+    possible: *mut RROutput,
+}
+
+type ResourcesFn = unsafe extern "C" fn(*mut Display, Window) -> *mut ScreenResourcesRaw;
+type FreeResourcesFn = unsafe extern "C" fn(*mut ScreenResourcesRaw);
+type CrtcFn =
+    unsafe extern "C" fn(*mut Display, *mut ScreenResourcesRaw, c_ulong) -> *mut CrtcInfoRaw;
+type FreeCrtcFn = unsafe extern "C" fn(*mut CrtcInfoRaw);
+
+struct RateQueries {
+    resources: ResourcesFn,
+    free_resources: FreeResourcesFn,
+    crtc: CrtcFn,
+    free_crtc: FreeCrtcFn,
+}
+
+fn mode_interval(clock: c_ulong, h_total: u32, v_total: u32, flags: c_ulong) -> Option<Duration> {
+    if clock == 0 || h_total == 0 || v_total == 0 {
+        return None;
+    }
+    let mut hz = clock as f64 / f64::from(h_total) / f64::from(v_total);
+    if flags & 0x10 != 0 {
+        hz *= 2.0; // Interlaced mode.
+    }
+    if flags & 0x20 != 0 {
+        hz *= 0.5; // Double scan.
+    }
+    (1.0..=1000.0)
+        .contains(&hz)
+        .then(|| Duration::from_secs_f64(1.0 / hz))
+}
+
+impl RateQueries {
+    fn load(resolve: &impl Fn(&'static CStr) -> Option<usize>) -> Option<Self> {
+        // SAFETY: symbols have the signatures declared by Xrandr.h.
+        Some(Self {
+            resources: unsafe {
+                std::mem::transmute::<usize, ResourcesFn>(resolve(c"XRRGetScreenResourcesCurrent")?)
+            },
+            free_resources: unsafe {
+                std::mem::transmute::<usize, FreeResourcesFn>(resolve(c"XRRFreeScreenResources")?)
+            },
+            crtc: unsafe { std::mem::transmute::<usize, CrtcFn>(resolve(c"XRRGetCrtcInfo")?) },
+            free_crtc: unsafe {
+                std::mem::transmute::<usize, FreeCrtcFn>(resolve(c"XRRFreeCrtcInfo")?)
+            },
+        })
+    }
+
+    fn intervals(
+        &self,
+        display: *mut Display,
+        root: Window,
+    ) -> std::collections::HashMap<RROutput, Duration> {
+        let mut result = std::collections::HashMap::new();
+        // SAFETY: display and root are live. The resource arrays and CRTC
+        // arrays are read only while their owning XRandR allocation is live.
+        unsafe {
+            let resources = (self.resources)(display, root);
+            if resources.is_null() {
+                return result;
+            }
+            let r = &*resources;
+            if r.ncrtc > 0 && !r.crtcs.is_null() && r.nmode > 0 && !r.modes.is_null() {
+                let modes = std::slice::from_raw_parts(r.modes, r.nmode as usize);
+                for &id in std::slice::from_raw_parts(r.crtcs, r.ncrtc as usize) {
+                    let crtc = (self.crtc)(display, resources, id);
+                    if crtc.is_null() {
+                        continue;
+                    }
+                    let c = &*crtc;
+                    if c.noutput > 0
+                        && !c.outputs.is_null()
+                        && let Some(mode) = modes.iter().find(|m| m.id == c.mode)
+                        && let Some(interval) =
+                            mode_interval(mode.dot_clock, mode.h_total, mode.v_total, mode.flags)
+                    {
+                        for &output in std::slice::from_raw_parts(c.outputs, c.noutput as usize) {
+                            result.insert(output, interval);
+                        }
+                    }
+                    (self.free_crtc)(crtc);
+                }
+            }
+            (self.free_resources)(resources);
+        }
+        result
+    }
+}
+
 /// Owned copy of one active monitor's geometry. Physical
 /// millimeters are deliberately not retained: physical DPI
 /// is never used as the effective UI density (KCP.01D §8),
@@ -76,6 +211,7 @@ pub(super) struct MonitorInfo {
     pub(super) width: i32,
     pub(super) height: i32,
     pub(super) primary: bool,
+    pub(super) refresh_interval: Option<Duration>,
 }
 
 /// Loaded libXrandr entry points plus the extension event
@@ -87,6 +223,7 @@ struct RandR {
     get_monitors: GetMonitorsFn,
     free_monitors: FreeMonitorsFn,
     event_base: c_int,
+    rates: Option<RateQueries>,
 }
 
 impl RandR {
@@ -146,6 +283,7 @@ impl RandR {
             get_monitors,
             free_monitors,
             event_base,
+            rates: RateQueries::load(&resolve),
         })
     }
 
@@ -160,6 +298,11 @@ impl RandR {
     /// every field (including the atom name string, copied
     /// then `XFree`d) has been copied into owned data.
     fn refresh_monitors(&self, display: *mut Display, root: Window) -> Option<Vec<MonitorInfo>> {
+        let intervals = self
+            .rates
+            .as_ref()
+            .map(|rates| rates.intervals(display, root))
+            .unwrap_or_default();
         let mut count: c_int = 0;
         // SAFETY: get_active=1 restricts to active outputs;
         // `count` receives the array length per the header.
@@ -199,6 +342,16 @@ impl RandR {
                 width: entry.width,
                 height: entry.height,
                 primary: entry.primary != 0,
+                // Mirrored outputs may have different modes. Use the
+                // slowest known interval for their shared monitor.
+                refresh_interval: if entry.noutput > 0 && !entry.outputs.is_null() {
+                    unsafe { std::slice::from_raw_parts(entry.outputs, entry.noutput as usize) }
+                        .iter()
+                        .filter_map(|output| intervals.get(output).copied())
+                        .max()
+                } else {
+                    None
+                },
             });
         }
         // SAFETY: matches the allocation returned above;
@@ -587,8 +740,29 @@ fn xft_dpi_from_settings(settings: &[(String, XSettingValue)]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DensitySource, MonitorInfo, parse_xft_dpi, parse_xsettings, resolve_density, select_monitor,
+        DensitySource, MonitorInfo, mode_interval, parse_xft_dpi, parse_xsettings, resolve_density,
+        select_monitor,
     };
+
+    #[test]
+    fn refresh_intervals_use_the_active_mode() {
+        for hz in [60, 100, 120, 144, 165, 240] {
+            let interval = mode_interval(hz * 1000, 100, 10, 0).unwrap();
+            assert!((1.0 / interval.as_secs_f64() - hz as f64).abs() < 0.001);
+        }
+        assert_eq!(
+            mode_interval(60_000, 100, 10, 0x10),
+            mode_interval(120_000, 100, 10, 0)
+        );
+        assert_eq!(
+            mode_interval(120_000, 100, 10, 0x20),
+            mode_interval(60_000, 100, 10, 0)
+        );
+        assert!(mode_interval(0, 100, 10, 0).is_none());
+        assert!(mode_interval(100, 0, 10, 0).is_none());
+        assert!(mode_interval(100, 100, 0, 0).is_none());
+        assert!(mode_interval(1, 100, 10, 0).is_none());
+    }
 
     fn monitor(name: &str, x: i32, y: i32, w: i32, h: i32, primary: bool) -> MonitorInfo {
         MonitorInfo {
@@ -598,6 +772,7 @@ mod tests {
             width: w,
             height: h,
             primary,
+            refresh_interval: None,
         }
     }
 

@@ -1,8 +1,10 @@
 //! Bounded GPU texture cache for `DrawImage`.
 //!
-//! Identity is the static `RgbImage` storage (pointer,
+//! Identity is the `RgbImage` storage (pointer,
 //! length, dimensions): unchanged content is uploaded once
-//! and reused. Capacity is explicit — at most
+//! and reused. Each entry keeps its source alive so a shared
+//! allocation cannot be reused for a different image at the same address.
+//! Capacity is explicit — at most
 //! `MAX_TEXTURES` entries and `MAX_CACHE_BYTES` — with LRU
 //! eviction into a retirement list whose destruction is
 //! deferred by two frames (the frames-in-flight window), so
@@ -23,6 +25,8 @@ pub(crate) type TextureKey = (usize, usize, u32, u32);
 
 pub(crate) struct GpuTexture {
     pub(crate) image: GpuImage,
+    /// Keeps pointer-based texture identity valid until eviction.
+    pub(crate) _source: crate::widgets::RgbImage,
     pub(crate) set: VkDescriptorSet,
     /// Same texture bound through the stencil-test image
     /// pipeline's layout (transformed-clip draws).
@@ -238,6 +242,7 @@ mod tests {
         // image is built without Vulkan calls.
         GpuTexture {
             image: GpuImage::null_for_test(),
+            _source: crate::widgets::RgbImage::new(&[0, 0, 0], 1, 1).unwrap(),
             set: VK_NULL_HANDLE,
             set_stencil: VK_NULL_HANDLE,
             bytes,

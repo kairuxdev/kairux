@@ -115,6 +115,14 @@ impl FrameHistory {
         self.samples.iter()
     }
 
+    /// Count render durations exceeding a target interval when requested.
+    pub(crate) fn over_budget(&self, interval: Duration) -> usize {
+        self.samples
+            .iter()
+            .filter(|sample| u128::from(sample.total_ns) > interval.as_nanos())
+            .count()
+    }
+
     /// Total frame times (oldest -> newest), for sparkline
     /// rendering in diagnostics screens. Cached per
     /// generation (M09.3).
@@ -260,6 +268,17 @@ mod tests {
         assert_eq!(history.len(), 3);
         let ids: Vec<u64> = history.iter().map(|s| s.frame_id).collect();
         assert_eq!(ids, vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn budget_counts_use_the_current_target() {
+        let mut history = FrameHistory::new(3);
+        for ms in [5, 8, 12] {
+            history.push(sample(ms));
+        }
+        assert_eq!(history.over_budget(Duration::from_millis(10)), 1);
+        assert_eq!(history.over_budget(Duration::from_millis(8)), 1);
+        assert_eq!(history.over_budget(Duration::from_millis(6)), 2);
     }
 
     #[test]

@@ -67,6 +67,7 @@ impl FrameOutcome {
 #[derive(Debug, Clone)]
 pub struct FrameScheduler {
     interval: Duration,
+    explicit_interval: bool,
     /// Next due time on the absolute grid anchored to the
     /// first frame. Recording a frame advances from the
     /// scheduled due time (not from the actual render
@@ -87,7 +88,8 @@ impl Default for FrameScheduler {
 impl FrameScheduler {
     pub fn new(interval: Duration) -> Self {
         Self {
-            interval,
+            interval: Self::valid_interval(interval),
+            explicit_interval: false,
             next_frame_at: None,
             last_tick_at: None,
             animation_active: false,
@@ -100,7 +102,31 @@ impl FrameScheduler {
     }
 
     pub fn set_interval(&mut self, interval: Duration) {
-        self.interval = interval;
+        self.explicit_interval = true;
+        self.update_interval(interval);
+    }
+
+    fn valid_interval(interval: Duration) -> Duration {
+        if interval.is_zero() {
+            Duration::from_secs(1) / 60
+        } else {
+            interval
+        }
+    }
+
+    fn update_interval(&mut self, interval: Duration) {
+        let interval = Self::valid_interval(interval);
+        if self.interval != interval {
+            self.interval = interval;
+            // A new cadence starts a fresh grid at the next frame.
+            self.next_frame_at = None;
+        }
+    }
+
+    fn set_display_interval(&mut self, interval: Option<Duration>) {
+        if !self.explicit_interval {
+            self.update_interval(interval.unwrap_or(Duration::from_secs(1) / 60));
+        }
     }
 
     pub fn animation_active(&self) -> bool {
@@ -141,15 +167,18 @@ impl FrameScheduler {
         self.last_tick_at = Some(now);
         self.next_frame_at = Some(match self.next_frame_at {
             None => now.checked_add(self.interval).unwrap_or(now),
-            Some(mut due) => {
-                while due <= now {
-                    match due.checked_add(self.interval) {
-                        Some(next) => due = next,
-                        None => break,
-                    }
-                }
-                due
+            Some(due) if due <= now => {
+                // Preserve the original grid in constant time, even after
+                // hours of inactivity or a suspended host.
+                let remainder = now.duration_since(due).as_nanos() % self.interval.as_nanos();
+                let remaining = self.interval.as_nanos() - remainder;
+                let step = Duration::new(
+                    (remaining / 1_000_000_000) as u64,
+                    (remaining % 1_000_000_000) as u32,
+                );
+                now.checked_add(step).unwrap_or(now)
             }
+            Some(due) => due,
         });
     }
 
@@ -259,13 +288,18 @@ impl<A: Application> Runtime<A> {
         Ok(())
     }
 
-    /// Sets the target frame interval (06F pacing): hosts
-    /// that can query the display refresh rate (e.g. 90/120
-    /// Hz panels) should call this once at startup. The
-    /// scheduler grid advances by this interval; it does
-    /// not replace the host's own vsync/choreographer path.
+    /// Sets an explicit target frame interval. Subsequent display
+    /// cadence updates do not override this application target.
+    /// This timer does not replace native presentation synchronization.
     pub fn set_frame_interval(&mut self, interval: Duration) {
         self.scheduler.set_interval(interval);
+    }
+
+    /// Updates the host's estimated display cadence unless the application
+    /// explicitly selected a target. `None` restores the 60 Hz fallback.
+    /// This timer is not a substitute for native presentation synchronization.
+    pub fn set_display_frame_interval(&mut self, interval: Option<Duration>) {
+        self.scheduler.set_display_interval(interval);
     }
 
     /// Current target frame interval.
@@ -501,6 +535,36 @@ impl<A: Application> Runtime<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_idle_keeps_the_original_grid_without_catch_up() {
+        let base = Instant::now();
+        let interval = Duration::from_secs(1) / 144;
+        let mut scheduler = FrameScheduler::new(interval);
+        scheduler.note_frame(base);
+        let now = base + Duration::from_secs(86_400);
+        scheduler.note_frame(now);
+        let wait = scheduler.time_until_due(now);
+        assert!(wait > Duration::ZERO && wait <= interval);
+        assert_eq!((now - base + wait).as_nanos() % interval.as_nanos(), 0);
+    }
+
+    #[test]
+    fn invalid_intervals_and_display_changes_are_safe() {
+        let base = Instant::now();
+        let mut scheduler = FrameScheduler::new(Duration::ZERO);
+        assert_eq!(scheduler.interval(), Duration::from_secs(1) / 60);
+        scheduler.note_frame(base);
+        let fast = Duration::from_secs(1) / 144;
+        scheduler.set_display_interval(Some(fast));
+        assert_eq!(scheduler.interval(), fast);
+        assert!(scheduler.is_due(base));
+        scheduler.set_interval(Duration::from_secs(1) / 120);
+        scheduler.set_display_interval(Some(fast));
+        assert_eq!(scheduler.interval(), Duration::from_secs(1) / 120);
+        scheduler.set_interval(Duration::ZERO);
+        assert_eq!(scheduler.interval(), Duration::from_secs(1) / 60);
+    }
 
     fn at(base: Instant, millis: u64) -> Instant {
         base + Duration::from_millis(millis)

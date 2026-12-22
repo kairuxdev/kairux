@@ -76,6 +76,35 @@ fn gpu_readback_is_allocated_only_when_requested() {
 
 #[cfg(feature = "vulkan")]
 #[test]
+fn gpu_texture_cache_keeps_shared_image_identity_alive() {
+    use kairux::widgets::{Container, RgbImage};
+    use std::sync::Arc;
+
+    let Some(mut gpu) = common::gpu_frame(200, 120, Color(0, 0, 0), "shared image identity") else {
+        return;
+    };
+    let pixels: Arc<[u8]> = vec![240, 32, 16].into();
+    let weak = Arc::downgrade(&pixels);
+    let view = RgbImage::new_shared(pixels, 1, 1)
+        .unwrap()
+        .cover(200, 120)
+        .build();
+    gpu.render(&view).unwrap();
+    assert_eq!(gpu.pixels()[60 * 200 + 100], Color(240, 32, 16));
+    drop(view);
+    let empty = Container::new().build();
+    gpu.render(&empty).unwrap();
+    gpu.render(&empty).unwrap();
+    assert!(weak.upgrade().is_some(), "cached pointer must remain valid");
+    gpu.release_gpu_caches();
+    assert!(
+        weak.upgrade().is_none(),
+        "cache release must drop the source"
+    );
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
 #[ignore = "run explicitly to measure Vulkan resource lifecycle on the local device"]
 fn gpu_resource_lifecycle_report() {
     use kairux::widgets::{Column, Text};

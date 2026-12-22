@@ -2468,6 +2468,7 @@ impl GpuBackend {
         struct Job {
             key: TextureKey,
             image: GpuImage,
+            source: crate::widgets::RgbImage,
             offset: u64,
             width: u32,
             height: u32,
@@ -2487,6 +2488,7 @@ impl GpuBackend {
             jobs.push(Job {
                 key,
                 image: gpu_image,
+                source: image.clone(),
                 offset,
                 width,
                 height,
@@ -2608,6 +2610,7 @@ impl GpuBackend {
                 job.key,
                 GpuTexture {
                     image: job.image,
+                    _source: job.source,
                     set,
                     set_stencil,
                     bytes: job.bytes,

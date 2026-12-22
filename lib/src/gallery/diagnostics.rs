@@ -100,6 +100,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child(row("History median / p95 / p99", format!("{:.3} / {:.3} / {:.3} ms", d.history_median_ms, d.history_p95_ms, d.history_p99_ms)))
                 .child(row("History min / max / jitter", format!("{:.3} / {:.3} / {:.3} ms", d.history_min_ms, d.history_max_ms, d.history_jitter_ms)))
                 .child(row("Slow frames (>33 ms, history)", d.history_slow_frames.to_string()))
+                .child(row("Target budget / over-budget renders", format!("{:.3} ms / {}", d.frame_budget_ms, d.history_over_budget_frames)))
                 .child(row("Frames requested/executed/presented", format!("{}/{}/{}", d.frames_requested, d.frames_executed, d.frames_presented))),
         ))
         .child(section(

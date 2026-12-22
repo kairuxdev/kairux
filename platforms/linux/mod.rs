@@ -17,6 +17,16 @@ use display::select_monitor;
 use keyboard::{KeyAction, KeyboardInput};
 use x11::*;
 
+fn update_display_timing<A: Application>(
+    runtime: &mut Runtime<A>,
+    displays: &display::DisplayState,
+    rect: (i32, i32, i32, i32),
+) {
+    let monitor = select_monitor(&displays.monitors, rect).map(|i| &displays.monitors[i]);
+    runtime.set_display_monitor(monitor.map(|m| m.name.clone()));
+    runtime.set_display_frame_interval(monitor.and_then(|m| m.refresh_interval));
+}
+
 const WHEEL_STEP: isize = 18;
 
 struct Connection(*mut Display);
@@ -511,6 +521,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         initial_monitor,
         crate::widgets::WindowInsets::ZERO,
     )?;
+    update_display_timing(&mut runtime, &display_state, last_rect);
     crate::app::discover_fallback_fonts(&mut runtime);
     // The initial frame predates system font discovery. Refresh it before X11 presents it.
     runtime.render()?;
@@ -681,9 +692,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 let width = config.width as c_uint;
                 let height = config.height as c_uint;
                 last_rect = (config.x, config.y, config.width, config.height);
-                if let Some(index) = select_monitor(&display_state.monitors, last_rect) {
-                    runtime.set_display_monitor(Some(display_state.monitors[index].name.clone()));
-                }
+                update_display_timing(&mut runtime, &display_state, last_rect);
                 // Single metrics conversion for both backends
                 // (KCP.01A): the CPU branch previously emitted
                 // density 1.0 while the GPU branch emitted the
@@ -958,9 +967,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 // for the next build; application state and
                 // services are untouched either way.
                 display_state.refresh(display, root);
-                if let Some(index) = select_monitor(&display_state.monitors, last_rect) {
-                    runtime.set_display_monitor(Some(display_state.monitors[index].name.clone()));
-                }
+                update_display_timing(&mut runtime, &display_state, last_rect);
                 let (new_density, new_source) = display_state.resolved_density(explicit_density);
                 if new_density != effective_density {
                     let metrics = linux_surface_metrics(image.width, image.height, new_density)?;

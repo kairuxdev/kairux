@@ -764,6 +764,11 @@ pub struct DiagnosticsInfo {
     pub history_max_ms: f64,
     pub history_jitter_ms: f64,
     pub history_slow_frames: u64,
+    /// Retained render durations exceeding the current target interval.
+    /// This is a workload estimate, not a count of display-dropped frames.
+    pub history_over_budget_frames: usize,
+    /// Current scheduler target interval in milliseconds.
+    pub frame_budget_ms: f64,
     /// Mean retained frame total (ms).
     pub history_mean_ms: f64,
     /// Retained samples without GPU timestamps.

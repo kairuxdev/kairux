@@ -201,6 +201,8 @@ impl<A: Application> Runtime<A> {
             history_max_ms: history_summary.max_ns as f64 / 1e6,
             history_jitter_ms: history_summary.jitter_ns as f64 / 1e6,
             history_slow_frames: history_summary.slow_frames,
+            history_over_budget_frames: self.frame_history.over_budget(self.frame_interval()),
+            frame_budget_ms: self.frame_interval().as_secs_f64() * 1e3,
             history_mean_ms: history_summary.mean_ns as f64 / 1e6,
             history_gpu_missing: history_summary.gpu_missing,
             history_totals_ms: self.frame_history.totals_ms(),

@@ -272,6 +272,8 @@ impl<A: Application> Runtime<A> {
                 history_max_ms: 0.0,
                 history_jitter_ms: 0.0,
                 history_slow_frames: 0,
+                history_over_budget_frames: 0,
+                frame_budget_ms: 1000.0 / 60.0,
                 history_mean_ms: 0.0,
                 history_gpu_missing: 0,
                 history_totals_ms: Vec::new(),
