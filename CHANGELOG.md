@@ -5,6 +5,38 @@ The format follows Keep a Changelog; versions are
 pre-1.0 (`0.0.x`) and the distributed revision is pinned
 in `release.toml`.
 
+## [0.0.5] — 2026-12-21
+
+Pre-alpha functional cut: the declarative motor becomes
+the primary app-authoring surface. Highlights since 0.0.4:
+
+- Flutter-style application declaration (`app!`): one
+  block declares `title`, `theme`, `locale`,
+  `initial_binding`, routing (`initial_route` + `pages`
+  + `unknown_route`, mutually exclusive with `home:`)
+  and build locals (`let`), expanding to the `Home`
+  adapter over `Application` — no second runtime.
+- GetX-shaped routing layer: `GetPage` route table,
+  `RouterHost`, `Get` handle (`to_named`/`back`),
+  page-scoped bindings executed once per stack entry.
+- Declarative widgets: `Scaffold`/`AppBar` reusable in
+  `ui!` (`title:` shorthand or custom `app_bar:`),
+  `Button::cursor` setter, `AppBar` in the prelude.
+- Mathematical foundations (IMP-1): `Transform2D`
+  decomposition (`T·R·SkewX·S`) with rigid,
+  shortest-arc interpolation (replacing component-wise
+  lerp in the animation engine), TRS decomposition and
+  slerp lerp for `Affine3D`/`Mat4`, `Path::arc_to` /
+  `arc_to_point`, and missing vector/matrix lerp.
+- Live-layout reload understands the declarative
+  `Scaffold { … }` form in addition to the builder form.
+- Unicode typography advances since 0.0.4 (Arabic
+  shaping, Indic graphemes, UAX #14 line breaking, bidi
+  editing, TrueType collections) and deferred Vulkan
+  GPU resources with lifecycle reporting.
+- Gallery resource probe and blur performance probe as
+  ignored release tests for regression measurement.
+
 ## [0.0.4] — 2026-12-17
 
 Coordinated distribution superseding 0.0.3 (identical

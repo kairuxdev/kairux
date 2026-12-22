@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "kairux"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "kairux-macros",
 ]
 
 [[package]]
 name = "kairux-macros"
-version = "0.0.4"
+version = "0.0.5"
