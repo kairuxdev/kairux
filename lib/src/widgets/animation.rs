@@ -706,21 +706,13 @@ impl Interpolate for Vector {
     }
 }
 
-/// Transform interpolation is component-wise over the
-/// affine matrix. For pure rotations, prefer lerping the
-/// angle and rebuilding with `Transform2D::from_rotation`
-/// (component lerp of rotation matrices does not preserve
-/// orthonormality mid-flight).
+/// Transform interpolation goes through decomposition
+/// (`Transform2D::lerp`): rotation follows the shortest
+/// arc and orthonormality is preserved mid-flight, unlike
+/// component-wise lerp of the affine coefficients.
 impl Interpolate for Transform2D {
     fn lerp(start: Self, end: Self, t: f32) -> Self {
-        Transform2D {
-            a: lerp_f32(start.a, end.a, t),
-            b: lerp_f32(start.b, end.b, t),
-            c: lerp_f32(start.c, end.c, t),
-            d: lerp_f32(start.d, end.d, t),
-            e: lerp_f32(start.e, end.e, t),
-            f: lerp_f32(start.f, end.f, t),
-        }
+        start.lerp(end, t)
     }
 }
 

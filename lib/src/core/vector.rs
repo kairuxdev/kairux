@@ -142,6 +142,15 @@ impl Vector {
         self.x * other.x + self.y * other.y
     }
 
+    /// Component-wise linear interpolation (`t` not
+    /// clamped; extrapolation follows the same formula).
+    pub fn lerp(self, other: Vector, t: f32) -> Vector {
+        Vector {
+            x: self.x + (other.x - self.x) * t,
+            y: self.y + (other.y - self.y) * t,
+        }
+    }
+
     /// Z component of the 3D cross product (signed area scale).
     pub fn cross(self, other: Vector) -> f32 {
         self.x * other.y - self.y * other.x
@@ -578,6 +587,108 @@ impl Transform2D {
         let mapped = corners.map(|p| self.map_point(p));
         Rect::from_corners(mapped[0], mapped[3]).union(Rect::from_corners(mapped[1], mapped[2]))
     }
+
+    /// Decomposes into translation, rotation, X-skew and
+    /// scale (`T·R·SkewX·S`), or `None` when singular or
+    /// non-finite. Policy: a negative determinant (mirror)
+    /// is carried entirely by `scale.x`; shear beyond an
+    /// X-skew cannot occur in 2D affine maps, so recompose
+    /// is exact up to float error for every nonsingular
+    /// finite input (round-trip tested).
+    pub fn decompose(self) -> Option<Decomposed2D> {
+        if !self.is_finite() {
+            return None;
+        }
+        let det = self.determinant();
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let mut scale_x = (self.a * self.a + self.b * self.b).sqrt();
+        if scale_x == 0.0 || !scale_x.is_finite() {
+            return None;
+        }
+        if det < 0.0 {
+            scale_x = -scale_x;
+        }
+        let (cos, sin) = (self.a / scale_x, self.b / scale_x);
+        let scale_y = det / scale_x;
+        if scale_y == 0.0 || !scale_y.is_finite() {
+            return None;
+        }
+        let skew_x = (self.c * cos + self.d * sin) / scale_y;
+        if !skew_x.is_finite() {
+            return None;
+        }
+        Some(Decomposed2D {
+            translation: Point::new(self.e, self.f),
+            rotation: sin.atan2(cos),
+            scale: Point::new(scale_x, scale_y),
+            skew_x,
+        })
+    }
+
+    /// Rigid interpolation through decomposition (angle
+    /// takes the shortest arc), preserving orthonormality
+    /// mid-flight where component-wise lerp does not. When
+    /// either endpoint is singular or non-finite, falls back
+    /// to component-wise lerp (the historical behavior).
+    /// `t` is not clamped (extrapolation follows the same
+    /// formula).
+    pub fn lerp(self, other: Transform2D, t: f32) -> Transform2D {
+        match (self.decompose(), other.decompose()) {
+            (Some(a), Some(b)) => a.lerp(b, t).recompose(),
+            _ => Transform2D {
+                a: self.a + (other.a - self.a) * t,
+                b: self.b + (other.b - self.b) * t,
+                c: self.c + (other.c - self.c) * t,
+                d: self.d + (other.d - self.d) * t,
+                e: self.e + (other.e - self.e) * t,
+                f: self.f + (other.f - self.f) * t,
+            },
+        }
+    }
+}
+
+/// Translation/rotation/skew/scale parts of a
+/// [`Transform2D`] (see [`Transform2D::decompose`]).
+/// `rotation` is in radians (y-down: positive rotates
+/// clockwise on screen); `skew_x` is the `from_skew(k, 0)`
+/// factor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decomposed2D {
+    pub translation: Point,
+    pub rotation: f32,
+    pub scale: Point,
+    pub skew_x: f32,
+}
+
+impl Decomposed2D {
+    /// Rebuilds `T·R·SkewX·S`.
+    pub fn recompose(self) -> Transform2D {
+        Transform2D::from_translation(self.translation.x, self.translation.y)
+            .concat(Transform2D::from_rotation(self.rotation))
+            .concat(Transform2D::from_skew(self.skew_x, 0.0))
+            .concat(Transform2D::from_scale(self.scale.x, self.scale.y))
+    }
+
+    /// Component interpolation; rotation takes the
+    /// shortest arc (delta wrapped to `(-pi, pi]`).
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        let mut delta = other.rotation - self.rotation;
+        let two_pi = 2.0 * core::f32::consts::PI;
+        while delta > core::f32::consts::PI {
+            delta -= two_pi;
+        }
+        while delta <= -core::f32::consts::PI {
+            delta += two_pi;
+        }
+        Self {
+            translation: self.translation.lerp(other.translation, t),
+            rotation: self.rotation + delta * t,
+            scale: self.scale.lerp(other.scale, t),
+            skew_x: self.skew_x + (other.skew_x - self.skew_x) * t,
+        }
+    }
 }
 
 /// One verb of a [`Path`].
@@ -825,6 +936,163 @@ impl Path {
     /// Adds a full circle contour (ellipse with rx == ry).
     pub fn add_circle(&mut self, center: Point, radius: f32) {
         self.add_ellipse(center, radius, radius);
+    }
+
+    /// Appends an elliptical arc in center parameterization:
+    /// from `start_angle` sweeping to `end_angle` in the
+    /// positive (clockwise on screen, y-down) direction when
+    /// `clockwise` is set, negative otherwise. The sweep is
+    /// normalized to `(0, 2π]` / `[-2π, 0)`; congruent start
+    /// and end angles therefore sweep a full turn. If there
+    /// is no current point it starts there; if the current
+    /// point differs from the arc start, a line connects to
+    /// it. The arc is emitted as cubic segments of at most
+    /// 90° each. Non-finite inputs or non-positive radii add
+    /// nothing.
+    pub fn arc_to(
+        &mut self,
+        center: Point,
+        rx: f32,
+        ry: f32,
+        start_angle: f32,
+        end_angle: f32,
+        clockwise: bool,
+    ) {
+        if !center.is_finite()
+            || !rx.is_finite()
+            || !ry.is_finite()
+            || !start_angle.is_finite()
+            || !end_angle.is_finite()
+            || rx <= 0.0
+            || ry <= 0.0
+        {
+            return;
+        }
+        let two_pi = 2.0 * core::f32::consts::PI;
+        let mut sweep = (end_angle - start_angle) % two_pi;
+        if clockwise {
+            if sweep <= 0.0 {
+                sweep += two_pi;
+            }
+        } else if sweep >= 0.0 {
+            sweep -= two_pi;
+        }
+        self.push_arc(center, rx, ry, 0.0, start_angle, sweep);
+    }
+
+    /// Appends an elliptical arc in SVG endpoint
+    /// parameterization: the arc from the current point to
+    /// `end` with radii `rx`/`ry`, X-axis rotation in radians
+    /// (y-down), `large_arc` selecting the wider sweep and
+    /// `sweep` the positive (clockwise) direction. Radii are
+    /// scaled up when too small to reach `end` (per spec).
+    /// A zero radius degenerates to a straight line; with no
+    /// current point (or `end` equal to it) nothing is added
+    /// beyond starting the contour at `end`.
+    pub fn arc_to_point(
+        &mut self,
+        end: Point,
+        rx: f32,
+        ry: f32,
+        x_axis_rotation: f32,
+        large_arc: bool,
+        sweep: bool,
+    ) {
+        if !end.is_finite() || !rx.is_finite() || !ry.is_finite() || !x_axis_rotation.is_finite() {
+            return;
+        }
+        let Some(start) = self.current else {
+            self.move_to(end);
+            return;
+        };
+        if start == end {
+            return;
+        }
+        if rx == 0.0 || ry == 0.0 {
+            self.line_to(end);
+            return;
+        }
+        let (rx, ry) = (rx.abs(), ry.abs());
+        let (sin_phi, cos_phi) = x_axis_rotation.sin_cos();
+        let dx = (start.x - end.x) / 2.0;
+        let dy = (start.y - end.y) / 2.0;
+        let x1p = cos_phi * dx + sin_phi * dy;
+        let y1p = -sin_phi * dx + cos_phi * dy;
+        let (mut rx, mut ry) = (rx, ry);
+        let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+        if lambda > 1.0 {
+            let scale = lambda.sqrt();
+            rx *= scale;
+            ry *= scale;
+        }
+        let numerator = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+        let denominator = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+        let coef =
+            if large_arc == sweep { -1.0 } else { 1.0 } * (numerator / denominator).max(0.0).sqrt();
+        let cxp = coef * rx * y1p / ry;
+        let cyp = coef * -ry * x1p / rx;
+        let center = Point::new(
+            cos_phi * cxp - sin_phi * cyp + (start.x + end.x) / 2.0,
+            sin_phi * cxp + cos_phi * cyp + (start.y + end.y) / 2.0,
+        );
+        let angle = |x: f32, y: f32| y.atan2(x);
+        let ux = (x1p - cxp) / rx;
+        let uy = (y1p - cyp) / ry;
+        let vx = (-x1p - cxp) / rx;
+        let vy = (-y1p - cyp) / ry;
+        let theta1 = angle(ux, uy);
+        let mut delta = angle(ux * vx + uy * vy, ux * vy - uy * vx);
+        if !sweep && delta > 0.0 {
+            delta -= 2.0 * core::f32::consts::PI;
+        }
+        if sweep && delta < 0.0 {
+            delta += 2.0 * core::f32::consts::PI;
+        }
+        self.push_arc(center, rx, ry, x_axis_rotation, theta1, delta);
+    }
+
+    /// Emits arc segments (each at most 90°) as cubics,
+    /// starting at the current point (or moving to the arc
+    /// start). `delta` is signed: positive sweeps toward
+    /// increasing angle (clockwise on screen, y-down).
+    fn push_arc(&mut self, center: Point, rx: f32, ry: f32, phi: f32, start: f32, delta: f32) {
+        let point = |angle: f32| -> Point {
+            let (sin_phi, cos_phi) = phi.sin_cos();
+            let (sin, cos) = angle.sin_cos();
+            let local = Point::new(rx * cos, ry * sin);
+            Point::new(
+                center.x + cos_phi * local.x - sin_phi * local.y,
+                center.y + sin_phi * local.x + cos_phi * local.y,
+            )
+        };
+        let derivative = |angle: f32| -> Vector {
+            let (sin_phi, cos_phi) = phi.sin_cos();
+            let (sin, cos) = angle.sin_cos();
+            let local = Vector::new(-rx * sin, ry * cos);
+            Vector::new(
+                cos_phi * local.x - sin_phi * local.y,
+                sin_phi * local.x + cos_phi * local.y,
+            )
+        };
+        let arc_start = point(start);
+        match self.current {
+            None => self.move_to(arc_start),
+            Some(current) if current != arc_start => self.line_to(arc_start),
+            _ => {}
+        }
+        if delta == 0.0 {
+            return;
+        }
+        let segments = ((delta.abs() / core::f32::consts::FRAC_PI_2).ceil() as usize).max(1);
+        let step = delta / segments as f32;
+        let kappa = 4.0 / 3.0 * (step / 4.0).tan();
+        for index in 0..segments {
+            let a0 = start + step * index as f32;
+            let a1 = a0 + step;
+            let p0 = point(a0);
+            let p3 = point(a1);
+            self.cubic_to(p0 + derivative(a0) * kappa, p3 - derivative(a1) * kappa, p3);
+        }
     }
 }
 
@@ -1090,6 +1358,117 @@ mod tests {
             Rect::from_corners(Point::new(5.0, 9.0), Point::new(1.0, 2.0)),
             Rect::new(1.0, 2.0, 4.0, 7.0)
         );
+    }
+
+    #[test]
+    fn decompose_roundtrips_trs_skew_and_mirror() {
+        let cases = [
+            Transform2D::IDENTITY,
+            Transform2D::from_translation(3.0, -2.0)
+                .concat(Transform2D::from_rotation(0.7))
+                .concat(Transform2D::from_scale(2.0, 0.5)),
+            Transform2D::from_translation(-4.0, 9.0)
+                .concat(Transform2D::from_rotation(-1.9))
+                .concat(Transform2D::from_skew(0.35, 0.0))
+                .concat(Transform2D::from_scale(1.5, 2.5)),
+            // Mirror: negative determinant rides on scale.x.
+            Transform2D::from_rotation(0.4).concat(Transform2D::from_scale(-2.0, 1.0)),
+            // Shear built as from_skew(kx, ky) recomposes via
+            // rotation+skewX+scale (exact for any affine).
+            Transform2D::from_skew(0.2, -0.3)
+                .concat(Transform2D::from_scale(3.0, 0.25))
+                .concat(Transform2D::from_translation(1.0, 1.0)),
+        ];
+        for m in cases {
+            let d = m.decompose().expect("nonsingular decomposes");
+            let back = d.recompose();
+            for (got, want) in [
+                (back.a, m.a),
+                (back.b, m.b),
+                (back.c, m.c),
+                (back.d, m.d),
+                (back.e, m.e),
+                (back.f, m.f),
+            ] {
+                assert!(approx(got, want), "{m:?} -> {back:?}");
+            }
+        }
+        assert!(Transform2D::from_scale(0.0, 1.0).decompose().is_none());
+        let mirrored = Transform2D::from_scale(-2.0, 1.0).decompose().unwrap();
+        assert!(mirrored.scale.x < 0.0 && approx(mirrored.scale.y, 1.0));
+    }
+
+    #[test]
+    fn rigid_lerp_preserves_orthonormality_midway() {
+        let a = Transform2D::from_rotation(0.0);
+        let b = Transform2D::from_rotation(core::f32::consts::FRAC_PI_2);
+        let mid = a.lerp(b, 0.5);
+        // Component-wise lerp would shrink det to ~0.5 here.
+        assert!(approx(mid.determinant(), 1.0), "{mid:?}");
+        assert!(approx(mid.a * mid.a + mid.b * mid.b, 1.0));
+        // Shortest arc: 350deg -> 10deg crosses 0, not 180.
+        let a = Transform2D::from_rotation(6.108_652_4); // 350deg
+        let b = Transform2D::from_rotation(0.174_532_93); // 10deg
+        let mid = a.lerp(b, 0.5);
+        let d = mid.decompose().unwrap();
+        assert!(d.rotation.abs() < 0.01, "rotation {}", d.rotation);
+        // Singular fallback stays component-wise.
+        let mid = Transform2D::IDENTITY.lerp(Transform2D::from_scale(0.0, 0.0), 0.5);
+        assert!(approx(mid.a, 0.5) && approx(mid.d, 0.5));
+    }
+
+    #[test]
+    fn arc_to_center_and_endpoint_match_analytic_expectations() {
+        // Quarter arc, center params: (10,0) -> (0,10) y-down.
+        let mut path = Path::new();
+        path.move_to(Point::new(10.0, 0.0));
+        path.arc_to(
+            Point::new(0.0, 0.0),
+            10.0,
+            10.0,
+            0.0,
+            core::f32::consts::FRAC_PI_2,
+            true,
+        );
+        let end = path.current.expect("arc end");
+        assert!(approx(end.x, 0.0) && approx(end.y, 10.0), "{end:?}");
+        let bounds = path.bounds();
+        assert!(approx(bounds.x, 0.0) && approx(bounds.y, 0.0));
+        assert!(approx(bounds.width, 10.0) && approx(bounds.height, 10.0));
+
+        // Endpoint params, half circle sweep=true bulges +y.
+        let mut half = Path::new();
+        half.move_to(Point::new(10.0, 0.0));
+        half.arc_to_point(Point::new(-10.0, 0.0), 10.0, 10.0, 0.0, false, true);
+        let end = half.current.expect("arc end");
+        assert!(approx(end.x, -10.0) && approx(end.y, 0.0), "{end:?}");
+        let bounds = half.bounds();
+        assert!(
+            approx(bounds.y, 0.0) && approx(bounds.height, 10.0),
+            "{bounds:?}"
+        );
+
+        // Endpoint params, sweep=false bulges -y.
+        let mut half_ccw = Path::new();
+        half_ccw.move_to(Point::new(10.0, 0.0));
+        half_ccw.arc_to_point(Point::new(-10.0, 0.0), 10.0, 10.0, 0.0, false, false);
+        let bounds = half_ccw.bounds();
+        assert!(
+            approx(bounds.y, -10.0) && approx(bounds.height, 10.0),
+            "{bounds:?}"
+        );
+
+        // Congruent angles sweep a full turn.
+        let mut full = Path::new();
+        full.move_to(Point::new(10.0, 0.0));
+        full.arc_to(Point::new(0.0, 0.0), 10.0, 5.0, 0.0, 0.0, true);
+        let bounds = full.bounds();
+        assert!(
+            approx(bounds.width, 20.0) && approx(bounds.height, 10.0),
+            "{bounds:?}"
+        );
+        let end = full.current.expect("arc end");
+        assert!(approx(end.x, 10.0) && approx(end.y, 0.0), "{end:?}");
     }
 
     #[test]

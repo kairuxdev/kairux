@@ -8,7 +8,7 @@
 //! slider repaints the scene through the full
 //! Layout → DisplayList → CpuBackend pipeline.
 
-use crate::core::{Brush, GradientStop, Paint, PaintSink, StrokeCap, StrokeJoin};
+use crate::core::{Brush, GradientStop, Paint, PaintSink, StrokeCap, StrokeJoin, Transform2D};
 use crate::core::{Path, Point, Rect, Vector};
 use crate::material::MaterialTheme;
 use crate::widgets::{
@@ -37,16 +37,34 @@ impl CustomPaint for VectorDemoPaint {
         let panel = Paint::solid(Color(16, 26, 38));
         canvas.draw_rounded_rect(Rect::new(0.0, 0.0, 340.0, 250.0), 14.0, &panel);
 
-        // Transform2D cell: rotated+scaled square behind the circle.
-        canvas.save();
-        canvas.translate(Vector::new(85.0, 72.0));
-        canvas.rotate(self.rotation);
-        canvas.scale(self.scale, self.scale);
-        canvas.draw_rect(
-            Rect::new(-30.0, -30.0, 60.0, 60.0),
+        // Transform2D cell: rigid decompose-lerp between
+        // identity and the rotated+scaled end state (the
+        // rotation slider is `t` in [0, 2pi] -> [0, 1]);
+        // component-wise lerp would shrink the square
+        // mid-flight, decompose-lerp keeps it rigid.
+        let start = Transform2D::from_translation(85.0, 72.0);
+        let end = start
+            .concat(Transform2D::from_rotation(self.rotation))
+            .concat(Transform2D::from_scale(self.scale, self.scale));
+        let t = (self.rotation / (2.0 * core::f32::consts::PI)).clamp(0.0, 1.0);
+        let mid = start.lerp(end, t);
+        let corners = [
+            Point::new(-30.0, -30.0),
+            Point::new(30.0, -30.0),
+            Point::new(30.0, 30.0),
+            Point::new(-30.0, 30.0),
+        ]
+        .map(|point| mid.map_point(point));
+        let mut square = Path::new();
+        square.move_to(corners[0]);
+        for corner in &corners[1..] {
+            square.line_to(*corner);
+        }
+        square.close();
+        canvas.draw_path(
+            &square,
             &Paint::solid(Color(42, 47, 94)).with_opacity(self.opacity),
         );
-        canvas.restore();
 
         // Circle: vertical linear gradient in local space.
         canvas.save();
@@ -66,6 +84,34 @@ impl CustomPaint for VectorDemoPaint {
                 opacity: self.opacity,
                 ..Paint::default()
             },
+        );
+        canvas.restore();
+
+        // Elliptical arcs (top-middle): endpoint-parameter
+        // half arc below, center-parameter quarter arc above.
+        canvas.save();
+        canvas.translate(Vector::new(170.0, 40.0));
+        let mut half = Path::new();
+        half.move_to(Point::new(-38.0, 14.0));
+        half.arc_to_point(Point::new(38.0, 14.0), 48.0, 30.0, 0.0, false, true);
+        canvas.draw_path(
+            &half,
+            &Paint::stroke(Color(15, 213, 192), self.stroke_width * 0.8).with_opacity(self.opacity),
+        );
+        let mut quarter = Path::new();
+        quarter.move_to(Point::new(38.0, 34.0));
+        quarter.arc_to(
+            Point::new(0.0, 34.0),
+            38.0,
+            14.0,
+            0.0,
+            -core::f32::consts::FRAC_PI_2,
+            false,
+        );
+        canvas.draw_path(
+            &quarter,
+            &Paint::stroke(Color(255, 120, 180), self.stroke_width * 0.8)
+                .with_opacity(self.opacity),
         );
         canvas.restore();
 

@@ -42,17 +42,17 @@ pub use app::{App, AppError, Home};
 pub use core::camera::{Camera, CameraDerived, CameraGenerations, CameraProjection, Viewport};
 pub use core::spatial::{
     Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Mat3, Mat4, Plane3D, Quat, Ray3D,
-    Vec3, Vec4,
+    Trs3, Vec3, Vec4,
 };
 pub(crate) use core::{Axis, Content, Flow};
 pub use core::{
     BlendMode, Bounds, BoxConstraints, Brush, ButtonId, Color, ColorA, CrossAxisAlignment,
-    CustomPaint, EdgePadding, FillRule, GradientStop, HorizontalAlignment, ImageFilter, Insets,
-    LayerOptions, Length, MainAxisAlignment, OpacityMask, OverflowPolicy, Paint, PaintSink,
-    PaintStyle, Path, Point, Premultiplied, Rect, ScrollDirection, ScrollId, ScrollPhysics, Size,
-    StrokeCap, StrokeJoin, StrokeSpace, Transform2D, TransformOrigin, Vector, VerticalAlignment,
-    View, button, column, horizontal_scroll, row, row_or_column, scroll_view, transform_view,
-    vertical_scroll,
+    CustomPaint, Decomposed2D, EdgePadding, FillRule, GradientStop, HorizontalAlignment,
+    ImageFilter, Insets, LayerOptions, Length, MainAxisAlignment, OpacityMask, OverflowPolicy,
+    Paint, PaintSink, PaintStyle, Path, Point, Premultiplied, Rect, ScrollDirection, ScrollId,
+    ScrollPhysics, Size, StrokeCap, StrokeJoin, StrokeSpace, Transform2D, TransformOrigin, Vector,
+    VerticalAlignment, View, button, column, horizontal_scroll, row, row_or_column, scroll_view,
+    transform_view, vertical_scroll,
 };
 pub use core::{
     InstanceId, MeshBounds, MeshData, MeshError, MeshId, PickBudgets, PickHit, PickReport,

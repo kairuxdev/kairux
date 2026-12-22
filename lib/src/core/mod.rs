@@ -43,7 +43,7 @@ pub use semantics::{
     SemanticsNode, SemanticsValue,
 };
 pub(crate) use vector::orient2d_sign;
-pub use vector::{Bounds, Path, Point, Rect, Size, Transform2D, Vector};
+pub use vector::{Bounds, Decomposed2D, Path, Point, Rect, Size, Transform2D, Vector};
 pub use view::{
     ButtonId, RgbImage, ScrollDirection, ScrollId, ScrollPhysics, TransformOrigin, View, WidgetKey,
     button, column, horizontal_scroll, row, row_or_column, scroll_view, transform_view,

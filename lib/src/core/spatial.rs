@@ -1039,6 +1039,155 @@ impl Affine3D {
         self.linear.is_finite() && self.translation.is_finite()
     }
 }
+/// Translation/rotation/scale parts of an affine 3D
+/// transform (`T·R·S`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trs3 {
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+impl Trs3 {
+    /// Rebuilds `T·R·S`.
+    pub fn recompose(self) -> Affine3D {
+        Affine3D::from_translation(self.translation)
+            .compose(Affine3D::from_rotation_quat(self.rotation))
+            .compose(Affine3D::from_scale(self.scale))
+    }
+
+    /// Component interpolation; rotation uses quaternion
+    /// slerp (shortest arc). `t` is not clamped.
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        Self {
+            translation: self.translation.lerp(other.translation, t),
+            rotation: self.rotation.slerp(other.rotation, t),
+            scale: self.scale.lerp(other.scale, t),
+        }
+    }
+}
+
+/// Column-length scale + normalized-basis rotation for a
+/// linear part. Policy: a negative determinant (mirror) is
+/// carried entirely by `scale.x`; shear is dropped (the
+/// normalized basis is fed to `Quat::from_mat3` as-is), so
+/// recompose is exact for TRS-built matrices and best-fit
+/// otherwise. `None` when singular or non-finite.
+fn decompose_mat3(m: &Mat3) -> Option<(Quat, Vec3)> {
+    if !m.is_finite() {
+        return None;
+    }
+    let det = m.determinant();
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let (lx, ly, lz) = (m.cols[0].length(), m.cols[1].length(), m.cols[2].length());
+    if !(lx > 0.0 && ly > 0.0 && lz > 0.0 && lx.is_finite() && ly.is_finite() && lz.is_finite()) {
+        return None;
+    }
+    // Signed scale on x carries the mirror.
+    let sx = if det < 0.0 { -lx } else { lx };
+    let basis = Mat3::from_cols([m.cols[0] / sx, m.cols[1] / ly, m.cols[2] / lz]);
+    let rotation = Quat::from_mat3(&basis)?;
+    Some((rotation, Vec3::new(sx, ly, lz)))
+}
+
+impl Affine3D {
+    /// Decomposes into `T·R·S` (see `Trs3` for the mirror
+    /// and shear policies), or `None` when singular or
+    /// non-finite.
+    pub fn decompose_trs(self) -> Option<Trs3> {
+        let (rotation, scale) = decompose_mat3(&self.linear)?;
+        Some(Trs3 {
+            translation: self.translation,
+            rotation,
+            scale,
+        })
+    }
+
+    /// Rigid interpolation through TRS decomposition
+    /// (quaternion slerp): preserves orthonormality
+    /// mid-flight. Falls back to component-wise lerp of
+    /// the linear part and translation when either
+    /// endpoint cannot decompose. `t` is not clamped.
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        match (self.decompose_trs(), other.decompose_trs()) {
+            (Some(a), Some(b)) => a.lerp(b, t).recompose(),
+            _ => Self {
+                linear: self.linear.lerp(other.linear, t),
+                translation: self.translation.lerp(other.translation, t),
+            },
+        }
+    }
+}
+
+impl Mat3 {
+    /// Component-wise interpolation of the columns (`t`
+    /// not clamped).
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        Self::from_cols([
+            self.cols[0].lerp(other.cols[0], t),
+            self.cols[1].lerp(other.cols[1], t),
+            self.cols[2].lerp(other.cols[2], t),
+        ])
+    }
+}
+
+impl Vec4 {
+    /// Component-wise interpolation (`t` not clamped).
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        self + (other - self) * t
+    }
+}
+
+impl Mat4 {
+    /// Component-wise interpolation of all four columns
+    /// (`t` not clamped). For rigid motion prefer
+    /// `Affine3D::lerp` through TRS decomposition.
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        Self::from_cols([
+            self.cols[0].lerp(other.cols[0], t),
+            self.cols[1].lerp(other.cols[1], t),
+            self.cols[2].lerp(other.cols[2], t),
+            self.cols[3].lerp(other.cols[3], t),
+        ])
+    }
+
+    /// Decomposes an affine matrix (bottom row `0,0,0,1`)
+    /// into `T·R·S`; `None` for projective matrices or
+    /// singular/non-finite linear parts.
+    pub fn decompose_trs(self) -> Option<Trs3> {
+        if !self.is_finite() {
+            return None;
+        }
+        let bottom = (
+            self.cols[0].w,
+            self.cols[1].w,
+            self.cols[2].w,
+            self.cols[3].w,
+        );
+        let eps = 1e-6;
+        if bottom.0.abs() > eps
+            || bottom.1.abs() > eps
+            || bottom.2.abs() > eps
+            || (bottom.3 - 1.0).abs() > eps
+        {
+            return None;
+        }
+        let linear = Mat3::from_cols([
+            Vec3::new(self.cols[0].x, self.cols[0].y, self.cols[0].z),
+            Vec3::new(self.cols[1].x, self.cols[1].y, self.cols[1].z),
+            Vec3::new(self.cols[2].x, self.cols[2].y, self.cols[2].z),
+        ]);
+        let (rotation, scale) = decompose_mat3(&linear)?;
+        Some(Trs3 {
+            translation: Vec3::new(self.cols[3].x, self.cols[3].y, self.cols[3].z),
+            rotation,
+            scale,
+        })
+    }
+}
+
 /// Right-handed perspective projection with Vulkan depth
 /// range [0, 1]: near plane maps to NDC z=0, far to z=1,
 /// camera looks down -Z, +Y up. `None` for invalid
@@ -1880,6 +2029,59 @@ mod tests {
 
     fn approx3(a: Vec3, b: Vec3, tol: f32) -> bool {
         approx(a.x, b.x, tol) && approx(a.y, b.y, tol) && approx(a.z, b.z, tol)
+    }
+
+    #[test]
+    fn trs_decompose_roundtrips_and_lerps_rigidly() {
+        let q = Quat::from_axis_angle(Vec3::UNIT_Y, 0.8).unwrap();
+        let affine = Affine3D::from_translation(Vec3::new(1.0, -2.0, 3.0))
+            .compose(Affine3D::from_rotation_quat(q))
+            .compose(Affine3D::from_scale(Vec3::new(2.0, 0.5, 3.0)));
+        let trs = affine.decompose_trs().expect("TRS-built decomposes");
+        assert!(
+            approx3(trs.scale, Vec3::new(2.0, 0.5, 3.0), 1e-4),
+            "{trs:?}"
+        );
+        assert!(approx3(trs.translation, Vec3::new(1.0, -2.0, 3.0), 1e-5));
+        let back = trs.recompose();
+        for i in 0..3 {
+            assert!(approx3(back.linear.col(i), affine.linear.col(i), 1e-4));
+        }
+        assert!(approx3(back.translation, affine.translation, 1e-5));
+
+        // Mirror rides on scale.x; projective Mat4 refuses.
+        let mirrored = Affine3D::from_scale(Vec3::new(-1.0, 2.0, 1.0))
+            .decompose_trs()
+            .unwrap();
+        assert!(mirrored.scale.x < 0.0 && approx(mirrored.scale.y, 2.0, 1e-5));
+        assert!(
+            perspective_rh(1.0, 1.5, 0.1, 100.0)
+                .unwrap()
+                .decompose_trs()
+                .is_none()
+        );
+        let mat4_trs = affine
+            .to_mat4()
+            .decompose_trs()
+            .expect("affine Mat4 decomposes");
+        assert!(approx3(mat4_trs.scale, Vec3::new(2.0, 0.5, 3.0), 1e-4));
+
+        // Rigid lerp: rotation slerp keeps unit scale axes.
+        let a = Affine3D::IDENTITY;
+        let b = Affine3D::from_rotation_quat(
+            Quat::from_axis_angle(Vec3::UNIT_Z, core::f32::consts::FRAC_PI_2).unwrap(),
+        );
+        let d = a.lerp(b, 0.5).decompose_trs().unwrap();
+        assert!(
+            approx(d.scale.x, 1.0, 1e-4)
+                && approx(d.scale.y, 1.0, 1e-4)
+                && approx(d.scale.z, 1.0, 1e-4),
+            "{:?}",
+            d.scale
+        );
+        let rotated = d.rotation.rotate_vector(Vec3::UNIT_X);
+        assert!(approx(rotated.length(), 1.0, 1e-4));
+        assert!(rotated.x > 0.7 && rotated.y > 0.7, "{rotated:?}");
     }
 
     #[test]
