@@ -90,9 +90,28 @@ impl WidgetKey {
 /// (moved from `widgets::image` in Phase M01, ARQ-03, so
 /// `Content::Image` needs no widgets dependency; the
 /// `cover()` widget constructor stays in `widgets`).
+/// Pixel storage for [`RgbImage`]: borrowed static data
+/// (zero-copy, the historical `new` path) or shared owned
+/// data (size-keyed caches via `new_shared`).
+#[derive(Clone, Debug)]
+pub(crate) enum PixelStorage {
+    Borrowed(&'static [u8]),
+    Shared(std::sync::Arc<[u8]>),
+}
+
+impl std::ops::Deref for PixelStorage {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            PixelStorage::Borrowed(bytes) => bytes,
+            PixelStorage::Shared(bytes) => bytes,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RgbImage {
-    pub(crate) pixels: std::sync::Arc<[u8]>,
+    pub(crate) pixels: PixelStorage,
     pub(crate) width: usize,
     pub(crate) height: usize,
 }
@@ -100,11 +119,18 @@ pub struct RgbImage {
 impl RgbImage {
     /// Validates the buffer is exactly `width * height * 3`
     /// bytes (saturating checked arithmetic; `None` on
-    /// any mismatch). The slice is copied into shared
-    /// ownership once; prefer [`RgbImage::new_shared`]
-    /// when the same buffer is handed out repeatedly.
+    /// any mismatch). Zero-copy: the static slice is
+    /// borrowed; prefer [`RgbImage::new_shared`] when a
+    /// runtime-owned buffer must be handed out repeatedly.
     pub fn new(pixels: &'static [u8], width: usize, height: usize) -> Option<Self> {
-        Self::new_shared(std::sync::Arc::from(pixels), width, height)
+        if width == 0 || height == 0 || width.checked_mul(height)?.checked_mul(3)? != pixels.len() {
+            return None;
+        }
+        Some(Self {
+            pixels: PixelStorage::Borrowed(pixels),
+            width,
+            height,
+        })
     }
 
     /// Shared-buffer constructor for cached rasters: clones
@@ -116,7 +142,7 @@ impl RgbImage {
             return None;
         }
         Some(Self {
-            pixels,
+            pixels: PixelStorage::Shared(pixels),
             width,
             height,
         })
