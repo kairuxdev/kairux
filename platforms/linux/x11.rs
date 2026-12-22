@@ -62,13 +62,14 @@ pub(super) const WINDOW_EVENTS: c_long = (1 << 0)
     | (1 << 21);
 
 /// X cursorfont shapes (cursorfont.h), Phase 07G.
-pub(super) const XC_HAND2: c_uint = 30;
-pub(super) const XC_XTERM: c_uint = 132;
+pub(super) const XC_HAND2: c_uint = 60;
+pub(super) const XC_XTERM: c_uint = 152;
 pub(super) const XC_CROSSHAIR: c_uint = 34;
 pub(super) const XC_FLEUR: c_uint = 52;
 pub(super) const XC_SB_H_DOUBLE_ARROW: c_uint = 108;
-pub(super) const XC_SB_V_DOUBLE_ARROW: c_uint = 110;
-pub(super) const XC_PIRATE: c_uint = 92;
+pub(super) const XC_SB_V_DOUBLE_ARROW: c_uint = 116;
+pub(super) const XC_PIRATE: c_uint = 88;
+pub(super) const XC_LEFT_PTR: c_uint = 68;
 
 /// Modifier masks of `XKeyEvent.state` (X.h).
 pub(super) const SHIFT_MASK: c_uint = 1 << 0;

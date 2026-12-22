@@ -60,7 +60,10 @@ fn channel(value: u8, mask: c_ulong) -> c_ulong {
 
 fn cursor_shape(kind: CursorKind) -> Option<c_uint> {
     Some(match kind {
-        CursorKind::Default => return None,
+        // Explicit arrow instead of undefining: inheriting
+        // the parent cursor shows whatever the root window
+        // happens to use (often a cross in bare X sessions).
+        CursorKind::Default => XC_LEFT_PTR,
         CursorKind::Pointer => XC_HAND2,
         CursorKind::Text => XC_XTERM,
         CursorKind::Crosshair => XC_CROSSHAIR,
@@ -73,7 +76,9 @@ fn cursor_shape(kind: CursorKind) -> Option<c_uint> {
 
 /// Applies the Runtime's current cursor natively (Phase
 /// 07G), creating font cursors lazily and only redefining
-/// when the kind changes. `Default` undefines (inherited).
+/// when the kind changes. `Default` defines the left-arrow
+/// cursor explicitly (undefining would inherit whatever
+/// shape the root window uses, often a cross).
 fn apply_cursor<A: Application>(
     display: *mut Display,
     window: Window,
