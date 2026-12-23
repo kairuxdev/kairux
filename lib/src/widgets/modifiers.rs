@@ -32,7 +32,7 @@ enum Background {
 
 /// Pending modifiers of a builder, not yet applied.
 #[derive(Default)]
-pub(crate) struct ViewModifiers {
+pub struct ViewModifiers {
     background: Option<Background>,
     outline: Option<ColorA>,
     elevation: u8,

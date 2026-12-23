@@ -37,12 +37,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "Real leading and trailing: identified button in trailing. Declared with ui!.",
             crate::ui!(ctx;
                 AppBar {
-                    leading: Button::new("Menu").id(ButtonId(65)),
-                    title: Text::new("App bar").color(theme.colors.on_surface),
-                    trailing: Badge::count(5),
+                    leading: Some(Button::new("Menu").id(ButtonId(65)).build()),
+                    title: Some(Text::new("App bar").color(theme.colors.on_surface).build()),
+                    trailing: Some(Badge::count(5).build()),
                     height: 44,
                     background: theme.colors.elevated,
-                    padding: 12
                 }
             ),
         ))

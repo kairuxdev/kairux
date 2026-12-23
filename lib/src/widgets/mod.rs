@@ -174,7 +174,7 @@ mod gesture_detector;
 mod key;
 mod layout_builder;
 mod list_tile;
-mod modifiers;
+pub mod modifiers;
 mod navigation;
 mod overlay;
 mod padding;
@@ -209,6 +209,7 @@ pub use animation::{
     AnimatedSwitcher, AnimatedTranslation, AnimationController, AnimationSpec, Curve, Interpolate,
     Repeat, SwitchTransition, Transition, Tween, transition_pair,
 };
+pub use modifiers::ViewModifiers;
 pub use appbar::AppBar;
 pub use avatar::Avatar;
 pub use badge::Badge;

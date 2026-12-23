@@ -1,7 +1,8 @@
 use crate::{
-    Color, View, Widget,
+    Color, View, Widget, colors::Colors,
     widgets::{BuildContext, column, container, expanded, sized_box},
 };
+use crate::widgets::AppBar;
 
 use super::MaterialTheme;
 
@@ -25,47 +26,57 @@ impl<'a> MaterialApp<'a> {
 
 /// Frame of a Material screen. The top bar is optional and the body
 /// receives the remaining space. A scroll inside the body keeps the bar fixed.
+///
+/// Declarative struct literal:
+///
+/// ```rust,ignore
+/// Scaffold {
+///     background: Colors::BLACK,
+///     appbar: AppBar {
+///         background: Colors::RED,
+///         title: "hola",
+///         ..Default::default()
+///     },
+///     body: Center::new(Text::new("hola")).build(),
+///     ..Default::default()
+/// }
+/// ```
 pub struct Scaffold {
-    body: View,
-    app_bar: Option<View>,
-    background: Option<Color>,
+    /// Main body content.
+    pub body: View,
+    /// Top app bar.
+    pub appbar: AppBar,
+    /// Background color.
+    pub background: Color,
+}
+
+impl Default for Scaffold {
+    fn default() -> Self {
+        Self::empty()
+    }
 }
 
 impl Scaffold {
-    pub fn new(body: impl Widget) -> Self {
-        Self {
-            body: body.build(),
-            app_bar: None,
-            background: None,
-        }
+    /// Empty scaffold (surface background, empty app bar, empty body).
+    pub fn new() -> Self {
+        Self::empty()
     }
 
-    /// Declarative title shorthand: an `AppBar` whose
-    /// expanded title slot holds `title`. Setting a second
-    /// title replaces this shorthand; call `app_bar` for a
-    /// fully custom bar.
-    pub fn title(mut self, title: impl Widget) -> Self {
-        self.app_bar = Some(crate::widgets::AppBar::new().title(title).build());
-        self
-    }
-
-    /// Empty shell for declarative construction (`ui!`):
-    /// the body slot is filled with `body`/`child`.
+    /// Empty scaffold (surface background, empty app bar, empty body).
     pub fn empty() -> Self {
         Self {
             body: sized_box(None, None, None),
-            app_bar: None,
-            background: None,
+            appbar: AppBar::default(),
+            background: Colors::SURFACE,
         }
     }
 
-    /// Context-built body (Phase M01): stateful subtrees
-    /// compose into a Scaffold without manual pre-building.
-    pub fn new_ctx(body: impl crate::CtxWidget, ctx: &mut crate::BuildContext) -> Self {
+    /// Context-free body constructor.
+    pub fn new_body(body: impl Widget) -> Self {
         Self {
-            body: body.build_with_context(ctx),
-            app_bar: None,
-            background: None,
+            body: body.build(),
+            appbar: AppBar::default(),
+            background: Colors::SURFACE,
         }
     }
 
@@ -88,27 +99,35 @@ impl Scaffold {
         self
     }
 
-    pub fn app_bar(mut self, bar: impl Widget) -> Self {
-        self.app_bar = Some(bar.build());
+    /// Sets the app bar directly.
+    pub fn appbar(mut self, bar: AppBar) -> Self {
+        self.appbar = bar;
         self
     }
 
+    /// Title shorthand: sets the app bar title text.
+    pub fn title(mut self, title: impl Widget) -> Self {
+        self.appbar = self.appbar.title(title.build());
+        self
+    }
+
+    /// Background color.
     pub fn background(mut self, color: Color) -> Self {
-        self.background = Some(color);
+        self.background = color;
         self
     }
 
     pub fn build(self, theme: &MaterialTheme) -> View {
-        // Zero intrinsic height so the bar reserves its space first.
-        // SizedBox also clips the body to its area.
         let content = self.body.default_live_region(SCAFFOLD_BODY_REGION);
         let body = expanded(sized_box(None, Some(0), Some(content)));
-        let bar = self
-            .app_bar
-            .map(|bar| theme.surface(bar).padding(14).elevation(2));
-        column(bar.into_iter().chain([body]))
+
+        // Build the app bar view (always has a default 56 px height).
+        let bar = self.appbar.build();
+        let bar = theme.surface(bar).padding(14).elevation(2);
+
+        column([bar, body])
             .stretch()
-            .background(self.background.unwrap_or(theme.colors.surface))
+            .background(self.background)
     }
 }
 
