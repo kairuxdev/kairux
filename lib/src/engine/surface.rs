@@ -345,8 +345,12 @@ impl Surface {
         self.pixels
             .try_reserve(count.saturating_sub(self.pixels.len()))
             .map_err(io::Error::other)?;
+        // Resize-only path: preserve existing pixels so the previous frame is
+        // not erased before the next render paints over it. This avoids the
+        // visible flicker of a solid background color during window resize.
+        // New pixels (when the surface grows) are initialized with `background`;
+        // existing pixels are kept intact.
         self.pixels.resize(count, self.background);
-        self.pixels.fill(self.background);
         self.logical_width = width;
         self.logical_height = height;
         self.physical_width = physical_width;
@@ -620,8 +624,12 @@ impl RgbaSurface {
         self.pixels
             .try_reserve(count.saturating_sub(self.pixels.len()))
             .map_err(io::Error::other)?;
+        // Resize-only path: preserve existing pixels so the previous frame is
+        // not erased before the next render paints over it. This avoids the
+        // visible flicker of a solid background color during window resize.
+        // New pixels (when the surface grows) are initialized with `background`;
+        // existing pixels are kept intact.
         self.pixels.resize(count, self.background);
-        self.pixels.fill(self.background);
         self.logical_width = width;
         self.logical_height = height;
         self.physical_width = physical_width;
@@ -769,6 +777,31 @@ mod tests {
         surface.blend(1, 1, Color(255, 255, 255), 255);
         surface.resize_with_density(4, 4, 1.0).unwrap();
         assert_eq!(surface.pixels()[5], Color(255, 255, 255));
+    }
+
+    #[test]
+    fn resize_preserves_existing_pixels_and_fills_growth_with_background() {
+        let mut surface = Surface::new(4, 4, Color(9, 9, 9)).unwrap();
+        surface.blend(0, 0, Color(255, 255, 255), 255);
+        surface.resize_with_density(6, 6, 1.0).unwrap();
+        assert_eq!(surface.pixels()[0], Color(255, 255, 255));
+        assert_eq!(surface.pixels()[surface.pixels().len() - 1], Color(9, 9, 9));
+        // Shrinking keeps the retained prefix and drops the rest.
+        surface.resize_with_density(2, 2, 1.0).unwrap();
+        assert_eq!(surface.pixels().len(), 4);
+        assert_eq!(surface.pixels()[0], Color(255, 255, 255));
+
+        let mut rgba = RgbaSurface::new(4, 4, ColorA::new(9, 9, 9, 255)).unwrap();
+        rgba.blend_over(0, 0, ColorA::new(255, 255, 255, 255).premultiplied());
+        rgba.resize_with_density(6, 6, 1.0).unwrap();
+        assert_eq!(
+            rgba.pixels()[0],
+            ColorA::new(255, 255, 255, 255).premultiplied()
+        );
+        assert_eq!(
+            rgba.pixels()[rgba.pixels().len() - 1],
+            ColorA::new(9, 9, 9, 255).premultiplied()
+        );
     }
 
     #[test]

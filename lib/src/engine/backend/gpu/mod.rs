@@ -4056,7 +4056,6 @@ impl GpuBackend {
                         *transform,
                         paint,
                         self.density,
-                        self.physical,
                         full_clip,
                     );
                     if let Some(mask) = self.mask_cache.get_mut(&key, self.frame_no) {
@@ -4102,7 +4101,6 @@ impl GpuBackend {
                         crate::core::Transform2D::IDENTITY,
                         &solid_white,
                         self.density,
-                        self.physical,
                         clip,
                     );
                     if let Some(mask) = self.mask_cache.get_mut(&key, self.frame_no) {
@@ -4153,7 +4151,6 @@ impl GpuBackend {
                                 *transform,
                                 &solid_white,
                                 self.density,
-                                self.physical,
                                 clip,
                             );
                             if let Some(mask) = self.mask_cache.get_mut(&key, self.frame_no) {

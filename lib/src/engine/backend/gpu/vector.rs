@@ -421,7 +421,7 @@ impl CoverageRuntime {
             let created = check(
                 lib.dev(&lib.create_compute_pipelines, "vkCreateComputePipelines")?(
                     ctx.device,
-                    VK_NULL_HANDLE,
+                    ctx.pipeline_cache,
                     1,
                     &info,
                     ptr::null(),

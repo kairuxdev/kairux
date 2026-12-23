@@ -14,13 +14,18 @@
 //! center in local space during compositing.
 
 pub(crate) mod curves;
+mod mask_cache;
 mod scanline;
 mod stroke;
+
+pub(in crate::engine) use mask_cache::PathMaskCache;
 
 use crate::core::{FillRule, Paint, PaintStyle, Point, StrokeSpace};
 use crate::core::{Path, Transform2D};
 
-use super::surface::{Clip, EffectiveClip, RgbaSurface, Surface};
+#[cfg(test)]
+use super::surface::Surface;
+use super::surface::{Clip, EffectiveClip, RgbaSurface};
 
 /// Total (transform × density) mapping and its inverse, for
 /// evaluating gradients in the path's local logical space.
@@ -143,6 +148,9 @@ fn stroke_outlines_mode(
 
 /// Rasterizes one vector path with `paint` under `transform`,
 /// clipped by `clip` (physical axis bounds + rotated regions).
+/// Kept for rasterizer tests; runtime CPU draws go through
+/// [`PathMaskCache`].
+#[cfg(test)]
 pub(super) fn draw_path(
     surface: &mut Surface,
     path: &Path,

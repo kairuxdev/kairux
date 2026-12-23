@@ -226,6 +226,14 @@ pub(crate) type PFN_vkCreateShaderModule = unsafe extern "system" fn(
 ) -> VkResult;
 pub(crate) type PFN_vkDestroyShaderModule =
     unsafe extern "system" fn(VkDevice, VkShaderModule, *const c_void);
+pub(crate) type PFN_vkCreatePipelineCache = unsafe extern "system" fn(
+    VkDevice,
+    *const VkPipelineCacheCreateInfo,
+    *const c_void,
+    *mut VkPipelineCache,
+) -> VkResult;
+pub(crate) type PFN_vkDestroyPipelineCache =
+    unsafe extern "system" fn(VkDevice, VkPipelineCache, *const c_void);
 pub(crate) type PFN_vkCreateRenderPass = unsafe extern "system" fn(
     VkDevice,
     *const VkRenderPassCreateInfo,
@@ -252,7 +260,7 @@ pub(crate) type PFN_vkDestroyPipelineLayout =
     unsafe extern "system" fn(VkDevice, VkPipelineLayout, *const c_void);
 pub(crate) type PFN_vkCreateGraphicsPipelines = unsafe extern "system" fn(
     VkDevice,
-    VkPipeline,
+    VkPipelineCache,
     u32,
     *const VkGraphicsPipelineCreateInfo,
     *const c_void,
@@ -260,7 +268,7 @@ pub(crate) type PFN_vkCreateGraphicsPipelines = unsafe extern "system" fn(
 ) -> VkResult;
 pub(crate) type PFN_vkCreateComputePipelines = unsafe extern "system" fn(
     VkDevice,
-    VkPipeline,
+    VkPipelineCache,
     u32,
     *const VkComputePipelineCreateInfo,
     *const c_void,
@@ -548,6 +556,8 @@ pub(crate) struct VulkanLib {
     pub(crate) destroy_image_view: Option<PFN_vkDestroyImageView>,
     pub(crate) create_shader_module: Option<PFN_vkCreateShaderModule>,
     pub(crate) destroy_shader_module: Option<PFN_vkDestroyShaderModule>,
+    pub(crate) create_pipeline_cache: Option<PFN_vkCreatePipelineCache>,
+    pub(crate) destroy_pipeline_cache: Option<PFN_vkDestroyPipelineCache>,
     pub(crate) create_render_pass: Option<PFN_vkCreateRenderPass>,
     pub(crate) destroy_render_pass: Option<PFN_vkDestroyRenderPass>,
     pub(crate) create_framebuffer: Option<PFN_vkCreateFramebuffer>,
@@ -681,6 +691,8 @@ impl VulkanLib {
                 destroy_image_view: None,
                 create_shader_module: None,
                 destroy_shader_module: None,
+                create_pipeline_cache: None,
+                destroy_pipeline_cache: None,
                 create_render_pass: None,
                 destroy_render_pass: None,
                 create_framebuffer: None,
@@ -926,6 +938,9 @@ impl VulkanLib {
             self.destroy_image_view = dev!("vkDestroyImageView", PFN_vkDestroyImageView);
             self.create_shader_module = dev!("vkCreateShaderModule", PFN_vkCreateShaderModule);
             self.destroy_shader_module = dev!("vkDestroyShaderModule", PFN_vkDestroyShaderModule);
+            self.create_pipeline_cache = dev!("vkCreatePipelineCache", PFN_vkCreatePipelineCache);
+            self.destroy_pipeline_cache =
+                dev!("vkDestroyPipelineCache", PFN_vkDestroyPipelineCache);
             self.create_render_pass = dev!("vkCreateRenderPass", PFN_vkCreateRenderPass);
             self.destroy_render_pass = dev!("vkDestroyRenderPass", PFN_vkDestroyRenderPass);
             self.create_framebuffer = dev!("vkCreateFramebuffer", PFN_vkCreateFramebuffer);

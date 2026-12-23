@@ -177,6 +177,11 @@ pub(crate) struct VulkanContext {
     pub(crate) surface_supported: bool,
     /// VK_KHR_swapchain was available/enabled on the device.
     pub(crate) swapchain_supported: bool,
+    /// Device-wide pipeline cache shared by every graphics/compute
+    /// pipeline created through this context. Drivers reuse
+    /// compiled SPIR-V/ISA state from it across format and target
+    /// recreation; VK_NULL_HANDLE when creation is unavailable.
+    pub(crate) pipeline_cache: VkPipelineCache,
 }
 
 /// Reads physical-device properties through a generously
@@ -709,6 +714,20 @@ impl VulkanContext {
         get_queue(device, info.queue_family, 0, &mut queue);
         let mut memory_props = VkPhysicalDeviceMemoryProperties::default();
         get_memory_props(physical, &mut memory_props);
+        let mut pipeline_cache: VkPipelineCache = VK_NULL_HANDLE;
+        if let Some(create_cache) = lib.create_pipeline_cache {
+            let cache_info = VkPipelineCacheCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                initial_data_size: 0,
+                p_initial_data: ptr::null(),
+            };
+            let created = create_cache(device, &cache_info, ptr::null(), &mut pipeline_cache);
+            if created != VK_SUCCESS {
+                pipeline_cache = VK_NULL_HANDLE;
+            }
+        }
         Ok(VulkanContext {
             lib,
             instance,
@@ -721,6 +740,7 @@ impl VulkanContext {
             debug_messenger,
             surface_supported,
             swapchain_supported,
+            pipeline_cache,
         })
     }
 
@@ -733,6 +753,12 @@ impl VulkanContext {
             if !self.device.is_null() {
                 if let Some(wait_idle) = self.lib.device_wait_idle {
                     let _ = wait_idle(self.device);
+                }
+                if !self.pipeline_cache.is_null() {
+                    if let Some(destroy) = self.lib.destroy_pipeline_cache {
+                        destroy(self.device, self.pipeline_cache, ptr::null());
+                    }
+                    self.pipeline_cache = VK_NULL_HANDLE;
                 }
                 if let Some(destroy) = self.lib.destroy_device {
                     destroy(self.device, ptr::null());

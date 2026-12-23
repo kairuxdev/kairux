@@ -243,6 +243,15 @@ impl<A: Application> App<A> {
         let config = self.config()?;
         launch_inner(config, self.app)
     }
+
+    /// Asynchronous launch: runs the wrapped application's
+    /// `on_init` hook before starting the runtime, preserving the
+    /// builder overrides (title, theme, backend, ...) applied here.
+    pub async fn run_async(mut self) -> Result<(), AppError> {
+        let config = self.config()?;
+        self.app.on_init().await?;
+        launch_inner(config, self.app)
+    }
 }
 
 /// Flutter-style declarative application entry: the app is
@@ -402,6 +411,28 @@ where
         // of truth used by `ui!(ctx; ...)`.
         (self.home)(ctx)
     }
+}
+
+/// Asynchronous launch: runs the application's `on_init` hook
+/// before starting the runtime. This is the async counterpart
+/// to [`launch`] and [`launch_inner`].
+pub async fn launch_async<A: Application>(mut application: A) -> Result<(), AppError> {
+    // 1. Resolve configuration from the application.
+    let config = application.config()?;
+
+    // 2. Run async initialization hook before creating the Runtime.
+    // This allows apps to set up databases, load remote config,
+    // initialize caches, etc. before the first build.
+    application.on_init().await?;
+
+    // 3. Launch the runtime with the initialized application.
+    launch_inner(config, application)
+}
+
+/// Convenience entry point for `async fn main()`.
+/// Equivalent to `launch_async(app).await`.
+pub async fn run_async<A: Application>(app: A) -> Result<(), AppError> {
+    launch_async(app).await
 }
 
 #[cfg(test)]
@@ -567,6 +598,56 @@ mod tests {
         ] {
             assert!(invalid.parse::<AppConfig>().is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn initial_route_defaults_parses_and_validates() {
+        let default = AppConfig::default();
+        assert_eq!(default.initial_route(), "/");
+
+        let colon: AppConfig = "initial_route: /settings\n".parse().unwrap();
+        assert_eq!(colon.initial_route(), "/settings");
+        let legacy: AppConfig = "initial_route = /profile\n".parse().unwrap();
+        assert_eq!(legacy.initial_route(), "/profile");
+
+        let built = AppConfig::default().with_initial_route("/home");
+        assert_eq!(built.initial_route(), "/home");
+        let kept = built.with_initial_route("   ");
+        assert_eq!(kept.initial_route(), "/home", "empty override is ignored");
+
+        assert!("initial_route:".parse::<AppConfig>().is_err());
+        assert!("initial_route:   \n".parse::<AppConfig>().is_err());
+    }
+
+    #[test]
+    fn async_launch_polls_on_init_before_starting_runtime() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        struct FailInit;
+        impl Application for FailInit {
+            fn build(&self, _theme: &MaterialTheme) -> crate::View {
+                crate::column([])
+            }
+
+            async fn on_init(&mut self) -> io::Result<()> {
+                Err(io::Error::other("init failed"))
+            }
+        }
+
+        fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
+            let mut future = Box::pin(future);
+            let mut cx = Context::from_waker(Waker::noop());
+            future.as_mut().poll(&mut cx)
+        }
+
+        let failed = |poll: Poll<Result<(), AppError>>| match poll {
+            Poll::Ready(Err(error)) => assert_eq!(error.to_string(), "init failed"),
+            Poll::Ready(Ok(())) => panic!("on_init error must abort launch"),
+            Poll::Pending => panic!("on_init error must resolve immediately"),
+        };
+        failed(poll_once(launch_async(FailInit)));
+        failed(poll_once(App::new(FailInit).run_async()));
     }
 
     #[test]

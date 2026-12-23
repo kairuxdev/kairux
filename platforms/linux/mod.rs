@@ -38,10 +38,34 @@ impl Drop for Connection {
     }
 }
 
+/// Leading fields of Xlib's `XImage` (Xutil.h), used only to
+/// read the storage geometry XCreateImage chose for the image.
+#[repr(C)]
+struct XImageHeader {
+    width: c_int,
+    height: c_int,
+    xoffset: c_int,
+    format: c_int,
+    data: *mut std::ffi::c_char,
+    byte_order: c_int,
+    bitmap_unit: c_int,
+    bitmap_bit_order: c_int,
+    bitmap_pad: c_int,
+    depth: c_int,
+    bytes_per_line: c_int,
+    bits_per_pixel: c_int,
+    red_mask: c_ulong,
+    green_mask: c_ulong,
+    blue_mask: c_ulong,
+}
+
 struct Image {
     raw: *mut XImage,
     width: c_uint,
     height: c_uint,
+    /// Direct pixel storage for the common 32-bit ZPixmap
+    /// case; `None` falls back to XPutPixel per pixel.
+    direct: Option<(*mut u8, usize)>,
 }
 
 impl Drop for Image {
@@ -154,10 +178,27 @@ impl Image {
             unsafe { free(data) };
             return Err(io::Error::other("no se pudo crear la imagen X11"));
         }
+        // XPutPixel handles arbitrary depths/byte orders; direct
+        // writes are safe for 32-bit images whose byte order matches
+        // the host (the usual local TrueColor 24/32-bit case).
+        let direct = {
+            let header = unsafe { &*(image as *const XImageHeader) };
+            let native_order = if cfg!(target_endian = "little") { 0 } else { 1 };
+            if !header.data.is_null()
+                && header.bits_per_pixel == 32
+                && header.bytes_per_line >= width as c_int * 4
+                && header.byte_order == native_order
+            {
+                Some((header.data.cast::<u8>(), header.bytes_per_line as usize))
+            } else {
+                None
+            }
+        };
         Ok(Self {
             raw: image,
             width,
             height,
+            direct,
         })
     }
 
@@ -174,6 +215,22 @@ impl Image {
             return;
         }
         let pixels = frame.pixels();
+        if let Some((data, stride)) = self.direct {
+            // SAFETY: `data` is the live XImage buffer allocated
+            // for `self.height` rows of `stride` bytes.
+            let screen = unsafe { std::slice::from_raw_parts_mut(data, stride * dst_h) };
+            for y in 0..dst_h {
+                let source_y = (y as u64 * src_h as u64 / dst_h as u64) as usize;
+                let row = &pixels[source_y * src_w..(source_y + 1) * src_w];
+                let target = &mut screen[y * stride..y * stride + dst_w * 4];
+                for (x, slot) in target.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let source_x = (x as u64 * src_w as u64 / dst_w as u64) as usize;
+                    let value = pixel(row[source_x], visual) as u32;
+                    slot.copy_from_slice(&value.to_ne_bytes());
+                }
+            }
+            return;
+        }
         for y in 0..dst_h {
             let source_y = (y as u64 * src_h as u64 / dst_h as u64) as usize;
             let row = &pixels[source_y * src_w..(source_y + 1) * src_w];
@@ -615,6 +672,15 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         // Render the first frame directly.
         runtime.render()?;
     }
+    // The initial frame is ready. Disable X11's automatic
+    // background fill on geometry changes: otherwise resizing
+    // the window flashes the server-painted background color
+    // before the new frame is presented. Expose still repaints
+    // from the retained image/swapchain below.
+    unsafe {
+        XSetWindowBackgroundPixmap(display, window, 0);
+        XFlush(display);
+    }
 
     // Async wake pipe (Phase 07E): task completions write
     // one byte via the Runtime wake callback; the wait
@@ -682,7 +748,30 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
                 }
             }
             CONFIGURE_NOTIFY => {
-                let config = unsafe { event.configure };
+                let mut config = unsafe { event.configure };
+                // Coalesce queued resize notifications: interactive
+                // window drags emit many ConfigureNotify events faster
+                // than frames can render. Applying only the latest
+                // geometry avoids recreating the swapchain/image for
+                // every intermediate size and reduces resize flicker.
+                loop {
+                    if unsafe { XPending(display) } == 0 {
+                        break;
+                    }
+                    let mut next = XEvent { pad: [0; 24] };
+                    if unsafe { XPeekEvent(display, &mut next) } == 0 {
+                        break;
+                    }
+                    let next_kind = unsafe { next.kind };
+                    if next_kind != CONFIGURE_NOTIFY {
+                        break;
+                    }
+                    if unsafe { next.configure.window } != window {
+                        break;
+                    }
+                    unsafe { XNextEvent(display, &mut next) };
+                    config = unsafe { next.configure };
+                }
                 if config.window != window
                     || !(1..=u16::MAX as c_int).contains(&config.width)
                     || !(1..=u16::MAX as c_int).contains(&config.height)

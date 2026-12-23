@@ -152,9 +152,25 @@ pub struct AppConfig {
     /// when a host reports one, else the framework fallback.
     locale: Option<String>,
     backend_preference: crate::BackendPreference,
+    initial_route: String,
 }
 
 impl AppConfig {
+    /// Initial named route used by declarative `RouterHost` applications.
+    pub fn initial_route(&self) -> &str {
+        &self.initial_route
+    }
+
+    /// Sets the initial named route. Empty names are ignored, matching the
+    /// parser's validation and preserving the current value.
+    pub fn with_initial_route(mut self, route: impl Into<String>) -> Self {
+        let route = route.into();
+        if !route.trim().is_empty() {
+            self.initial_route = route;
+        }
+        self
+    }
+
     pub fn title(&self) -> &CStr {
         &self.title
     }
@@ -356,6 +372,7 @@ impl Default for AppConfig {
             theme_explicit: false,
             locale: None,
             backend_preference: crate::BackendPreference::Auto,
+            initial_route: "/".to_string(),
         }
     }
 }
@@ -474,6 +491,12 @@ impl FromStr for AppConfig {
                         return Err(invalid("empty locale"));
                     }
                     config.locale = Some(normalized);
+                }
+                "initial_route" => {
+                    if value.trim().is_empty() {
+                        return Err(invalid("initial_route must not be empty"));
+                    }
+                    config.initial_route = value;
                 }
                 "backend" => match value.as_str() {
                     "auto" => config.backend_preference = crate::BackendPreference::Auto,
@@ -648,6 +671,9 @@ impl SurfaceMetrics {
 }
 
 /// Application root. Implementations retain state between clicks.
+/// `on_init` stays an `async fn` so applications can implement it with a
+/// plain `async fn`; the runtime polls it on the calling thread.
+#[allow(async_fn_in_trait)]
 pub trait Application {
     /// Override to supply custom startup settings.
     fn config(&self) -> io::Result<AppConfig> {
@@ -738,6 +764,13 @@ pub trait Application {
     /// Called once on termination. The runtime continues to own resources until
     /// drop.
     fn on_terminate(&mut self) {}
+
+    /// Asynchronous initialization hook, run by [`run_async`](crate::run_async)
+    /// and [`launch_async`](crate::launch_async) before the runtime starts.
+    /// Defaults to no work.
+    async fn on_init(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Coordinates application execution. Owns configuration, application, persistent
@@ -983,6 +1016,10 @@ pub struct Runtime<A: Application> {
     host_wrap_epoch_us: u64,
     /// Runtime clock epoch for unanchored host-time estimates (M05.2).
     clock_epoch: Instant,
+    /// Set by `finish_surface_resize` when surface geometry changed;
+    /// consumed by `render_revealing` to rebuild the root against the
+    /// new viewport without an immediate full-framebuffer clear.
+    resize_pending: bool,
 }
 
 /// Dropping the runtime shuts its task hub down (M04.4): tokens are
@@ -1204,6 +1241,16 @@ impl<A: Application> Runtime<A> {
             self.frame.set_vector_raster_mode(mode);
         }
         self.frames_requested += 1;
+        // If a surface resize happened since the last render, rebuild the
+        // root against the new viewport before measuring. This avoids the
+        // full framebuffer clear that caused the resize flicker: the root
+        // view is preserved (not discarded), only its build_with_context is
+        // re-invoked with the new ctx.viewport(), and the previous frame's
+        // pixels are retained in the surface buffer until the new paint
+        // overwrites them.
+        if self.resize_pending {
+            self.rebuild_root_forced().map_err(state_io)?;
+        }
         self.frame
             .render_revealing(&self.root, target)
             .map_err(io::Error::other)?;
@@ -2051,6 +2098,10 @@ impl<A: Application> Runtime<A> {
     }
 
     fn rebuild_root_forced(&mut self) -> Result<(), StateError> {
+        // Any forced rebuild settles a pending surface resize: the
+        // new root is built against the updated viewport metrics, so
+        // the next render must not rebuild a second time.
+        self.resize_pending = false;
         // A hovered control removed by the last applied
         // build is no longer hovered (Phase 07G): drop the
         // stale target before snapshotting. Hit areas

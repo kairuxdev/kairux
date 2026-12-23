@@ -114,18 +114,15 @@ impl<A: Application> Runtime<A> {
         let after = self.surface_snapshot();
         let changed = before != after && self.is_active();
         if changed {
-            // A changed viewport invalidates the built root:
-            // apps branch on ctx.viewport() at build time and
-            // virtual windows/overlays are computed against
-            // the previous size, so repainting the stale root
-            // at the new size would present the wrong layout
-            // until some unrelated invalidation happens
-            // (KDX-R0.6; ticking apps masked this by rebuilding
-            // on their next tick). Rebuild now and render the
-            // fresh root. Unchanged dimensions (duplicate
-            // resize notifications) skip the rebuild entirely.
-            self.rebuild_root_forced().map_err(state_io)?;
-            return Ok(EventOutcome::new(true, true));
+            // Resize-only path: do NOT rebuild the root view immediately.
+            // Interactive window drags emit many resize notifications; only
+            // the next render() rebuilds the root once against the final
+            // viewport (via `resize_pending`). The previous frame's pixels
+            // stay in the surface buffer (resize_checked no longer clears
+            // the whole surface), so there is no blank/background flash
+            // between frames.
+            self.resize_pending = true;
+            return Ok(EventOutcome::new(true, false));
         }
         Ok(EventOutcome::new(changed, false))
     }

@@ -237,12 +237,16 @@ fn resize_after_presentation_rebuilds_with_state_preserved() {
             density: 1.0,
         })
         .unwrap();
-    assert!(outcome.rebuilt && outcome.render_needed);
-    assert_eq!(probe.builds.get(), 2);
+    // Resize-only path: dimensions change but root is NOT rebuilt yet.
+    // The next render() re-measures the preserved root against the new size.
+    assert!(!outcome.rebuilt && outcome.render_needed);
+    assert_eq!(probe.builds.get(), 1);
     assert_eq!(rt.dimensions(), (800, 600));
-    // KDX-R0.6 behavior preserved: the resize rebuild
-    // observes the new viewport, claimed state survives,
-    // and its initializer ran exactly once.
+    // Render now: the preserved root re-measures against the new viewport.
+    rt.render().unwrap();
+    assert_eq!(probe.builds.get(), 2);
+    // KDX-R0.6 behavior preserved: the render rebuild observes the new
+    // viewport, claimed state survives, and its initializer ran exactly once.
     assert_eq!(probe.seen.borrow()[1], (800.0, 600.0, 1.0, 2));
     assert_eq!(
         probe.state_inits.get(),
@@ -251,13 +255,14 @@ fn resize_after_presentation_rebuilds_with_state_preserved() {
     );
     assert_eq!(probe.services.get(), 1, "services register exactly once");
 
-    // One more resize: still the same claimed state.
+    // One more resize: still no immediate rebuild.
     rt.dispatch(Event::Resize {
         width: 1024,
         height: 768,
         density: 1.0,
     })
     .unwrap();
+    rt.render().unwrap();
     assert_eq!(probe.state_inits.get(), 1);
     assert_eq!(probe.seen.borrow()[2].3, 3);
 }
@@ -308,15 +313,17 @@ fn resize_surface_grows_then_shrinks_exactly() {
         Runtime::new_with_surface_metrics(config(640, 420), app, metrics(640, 420, 1.0)).unwrap();
 
     let grown = rt.resize_surface(metrics(1600, 900, 1.0)).unwrap();
-    assert!(grown.rebuilt && grown.render_needed);
+    assert!(!grown.rebuilt && grown.render_needed);
     assert_eq!(rt.dimensions(), (1600, 900));
     assert_eq!(rt.pixel_dimensions(), (1600, 900));
+    rt.render().unwrap();
     assert_eq!(probe.seen.borrow()[1], (1600.0, 900.0, 1.0, 2));
 
     let shrunk = rt.resize_surface(metrics(640, 420, 1.0)).unwrap();
-    assert!(shrunk.rebuilt);
+    assert!(!shrunk.rebuilt && shrunk.render_needed);
     assert_eq!(rt.dimensions(), (640, 420));
     assert_eq!(rt.pixel_dimensions(), (640, 420));
+    rt.render().unwrap();
     assert_eq!(probe.builds.get(), 3);
 }
 
@@ -327,10 +334,12 @@ fn resize_surface_width_only_and_height_only() {
         Runtime::new_with_surface_metrics(config(640, 420), app, metrics(800, 600, 1.0)).unwrap();
 
     rt.resize_surface(metrics(1024, 600, 1.0)).unwrap();
+    rt.render().unwrap();
     assert_eq!(rt.dimensions(), (1024, 600));
     assert_eq!(probe.seen.borrow()[1], (1024.0, 600.0, 1.0, 2));
 
     rt.resize_surface(metrics(1024, 480, 1.0)).unwrap();
+    rt.render().unwrap();
     assert_eq!(rt.dimensions(), (1024, 480));
     assert_eq!(probe.seen.borrow()[2], (1024.0, 480.0, 1.0, 3));
 }
@@ -356,9 +365,10 @@ fn resize_surface_density_change_same_physical() {
     let mut rt =
         Runtime::new_with_surface_metrics(config(640, 420), app, metrics(1000, 800, 1.0)).unwrap();
     let outcome = rt.resize_surface(metrics(1000, 800, 2.0)).unwrap();
-    assert!(outcome.rebuilt);
+    assert!(!outcome.rebuilt && outcome.render_needed);
     assert_eq!(rt.pixel_dimensions(), (1000, 800));
     assert_eq!(rt.dimensions(), (500, 400));
+    rt.render().unwrap();
     assert_eq!(probe.seen.borrow()[1], (500.0, 400.0, 2.0, 2));
 }
 
@@ -404,13 +414,14 @@ fn resize_surface_repeated_cycles_preserve_state_and_services_once() {
     ] {
         rt.resize_surface(metrics(w, h, 1.0)).unwrap();
     }
-    // 1 initial build + 6 cycle builds; claimed state is the
-    // same storage throughout (value increments per build)
-    // and its initializer plus services() ran exactly once.
-    assert_eq!(probe.builds.get(), 7);
+    // All 6 resizes coalesce into a single rebuild at render time:
+    // the preserved root re-measures once against the final size.
+    // Claimed state survives all resizes without re-initialization.
+    rt.render().unwrap();
+    assert_eq!(probe.builds.get(), 2);
     assert_eq!(probe.state_inits.get(), 1);
     assert_eq!(probe.services.get(), 1);
-    assert_eq!(probe.seen.borrow()[6].3, 7);
+    assert_eq!(probe.seen.borrow()[1].3, 2);
     assert_eq!(rt.dimensions(), (800, 600));
 }
 
@@ -479,11 +490,12 @@ fn physical_only_change_with_same_logical_rebuilds() {
     // 1274x802 @2.0 rounds to the same logical 637x401.
     let outcome = rt.resize_surface(metrics(1274, 802, 2.0)).unwrap();
     assert!(
-        outcome.rebuilt,
-        "physical-only change must not be deduplicated"
+        !outcome.rebuilt && outcome.render_needed,
+        "physical-only change must not be deduplicated, but defers rebuild to next render"
     );
     assert_eq!(rt.pixel_dimensions(), (1274, 802));
     assert_eq!(rt.dimensions(), (637, 401));
+    rt.render().unwrap();
     assert_eq!(probe.builds.get(), 2);
 }
 

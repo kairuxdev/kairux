@@ -6,10 +6,12 @@
 //! caps/joins identical to the CPU backend), then uploaded
 //! once as `R8_UNORM` masks and composited on the GPU with
 //! per-fragment brush evaluation. Identity is the path
-//! verbs plus transform, density, physical size, and the
-//! rasterization-relevant paint style (fill rule or stroke
-//! parameters); brush/blend/opacity are evaluated per draw
-//! and excluded from the key.
+//! verbs plus transform, density, and the rasterization-
+//! relevant paint style (fill rule or stroke parameters);
+//! brush/blend/opacity are evaluated per draw and excluded
+//! from the key. The clip component is normalized to the
+//! path's transformed bounds so a larger viewport does not
+//! invalidate masks that are not actually clipped.
 //!
 //! Capacity is explicit — at most `MAX_MASKS` entries and
 //! `MAX_MASK_BYTES` — with LRU eviction into a retirement
@@ -38,9 +40,10 @@ pub(crate) struct MaskKey {
     /// (kind, fill-rule-or-cap, join, stroke-width bits,
     /// miter-limit bits); width/miter are 0 for fills.
     pub(crate) style: (u8, u8, u8, u32, u32),
-    pub(crate) physical: (u32, u32),
-    /// Physical raster clip (left, top, right, bottom):
-    /// coverage bounds depend on it (shadow/opacity masks).
+    /// Effective physical raster clip (left, top, right, bottom)
+    /// intersected with the path's transformed bounds. Coverage
+    /// bounds depend on it, but viewport growth beyond the path
+    /// leaves it unchanged.
     pub(crate) clip: (u32, u32, u32, u32),
 }
 
@@ -51,7 +54,6 @@ impl Hash for MaskKey {
         self.transform.hash(state);
         self.density.hash(state);
         self.style.hash(state);
-        self.physical.hash(state);
         self.clip.hash(state);
         self.verbs.len().hash(state);
         for verb in &self.verbs {
@@ -92,13 +94,87 @@ impl Hash for MaskKey {
     }
 }
 
+/// Shrinks a physical clip to the path's conservative
+/// transformed bounds (plus stroke/AA padding). Two clips
+/// that both fully contain the path normalize identically,
+/// so resizing the viewport or a larger ancestor clip no
+/// longer evicts an otherwise reusable mask.
+fn normalized_clip(
+    path: &crate::core::Path,
+    transform: Transform2D,
+    paint: &Paint,
+    density: f32,
+    clip: (u32, u32, u32, u32),
+) -> (u32, u32, u32, u32) {
+    let bounds = path.bounds();
+    if bounds.width <= 0.0 && bounds.height <= 0.0 {
+        return clip;
+    }
+    let total = Transform2D::from_scale(density, density).concat(transform);
+    let corners = [
+        crate::core::Point::new(bounds.x, bounds.y),
+        crate::core::Point::new(bounds.right(), bounds.y),
+        crate::core::Point::new(bounds.x, bounds.bottom()),
+        crate::core::Point::new(bounds.right(), bounds.bottom()),
+    ];
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for corner in corners {
+        let mapped = total.map_point(corner);
+        if !mapped.is_finite() {
+            return clip;
+        }
+        min_x = min_x.min(f64::from(mapped.x));
+        min_y = min_y.min(f64::from(mapped.y));
+        max_x = max_x.max(f64::from(mapped.x));
+        max_y = max_y.max(f64::from(mapped.y));
+    }
+    let mut pad = 2.0f64;
+    if paint.style == crate::core::PaintStyle::Stroke && paint.is_finite() {
+        let scale = f64::from(
+            transform.a.abs() + transform.b.abs() + transform.c.abs() + transform.d.abs(),
+        )
+        .max(1.0);
+        let reach = f64::from(paint.stroke_width.abs())
+            * f64::from(density.abs())
+            * scale
+            * f64::from(paint.miter_limit.abs().max(1.0))
+            + 2.0;
+        pad = pad.max(reach);
+    }
+    let max_axis = u32::MAX as f64;
+    let clamp_u32 = |value: f64| -> u32 {
+        if !value.is_finite() || value <= 0.0 {
+            0
+        } else if value >= max_axis {
+            u32::MAX
+        } else {
+            value as u32
+        }
+    };
+    let relevant_left = clamp_u32((min_x - pad).floor());
+    let relevant_top = clamp_u32((min_y - pad).floor());
+    let relevant_right = clamp_u32((max_x + pad).ceil());
+    let relevant_bottom = clamp_u32((max_y + pad).ceil());
+    let left = clip.0.max(relevant_left);
+    let top = clip.1.max(relevant_top);
+    let right = clip.2.min(relevant_right);
+    let bottom = clip.3.min(relevant_bottom);
+    if right <= left || bottom <= top {
+        clip
+    } else {
+        (left, top, right, bottom)
+    }
+}
+
 /// Builds the cache key for one path draw.
 pub(crate) fn mask_key(
     path: &crate::core::Path,
     transform: Transform2D,
     paint: &Paint,
     density: f32,
-    physical: (usize, usize),
     clip: (u32, u32, u32, u32),
 ) -> MaskKey {
     use crate::core::{FillRule, PaintStyle, StrokeCap, StrokeJoin};
@@ -142,8 +218,7 @@ pub(crate) fn mask_key(
         ],
         density: density.to_bits(),
         style,
-        physical: (physical.0 as u32, physical.1 as u32),
-        clip,
+        clip: normalized_clip(path, transform, paint, density, clip),
     }
 }
 
@@ -335,38 +410,10 @@ mod tests {
         path.line_to(Point::new(3.0, 4.0));
         let fill = Paint::default();
         let stroke = Paint::stroke(crate::core::Color(255, 0, 0), 2.0);
-        let k_fill = mask_key(
-            &path,
-            Transform2D::IDENTITY,
-            &fill,
-            1.0,
-            (100, 80),
-            (0, 0, 100, 80),
-        );
-        let k_fill2 = mask_key(
-            &path,
-            Transform2D::IDENTITY,
-            &fill,
-            1.0,
-            (100, 80),
-            (0, 0, 100, 80),
-        );
-        let k_stroke = mask_key(
-            &path,
-            Transform2D::IDENTITY,
-            &stroke,
-            1.0,
-            (100, 80),
-            (0, 0, 100, 80),
-        );
-        let k_density = mask_key(
-            &path,
-            Transform2D::IDENTITY,
-            &fill,
-            2.0,
-            (100, 80),
-            (0, 0, 100, 80),
-        );
+        let k_fill = mask_key(&path, Transform2D::IDENTITY, &fill, 1.0, (0, 0, 100, 80));
+        let k_fill2 = mask_key(&path, Transform2D::IDENTITY, &fill, 1.0, (0, 0, 100, 80));
+        let k_stroke = mask_key(&path, Transform2D::IDENTITY, &stroke, 1.0, (0, 0, 100, 80));
+        let k_density = mask_key(&path, Transform2D::IDENTITY, &fill, 2.0, (0, 0, 100, 80));
         assert_eq!(k_fill, k_fill2);
         assert_ne!(k_fill, k_stroke);
         assert_ne!(k_fill, k_density);
@@ -380,6 +427,19 @@ mod tests {
     }
 
     #[test]
+    fn clip_normalization_ignores_viewport_growth_but_not_cropping() {
+        let mut path = Path::new();
+        path.move_to(Point::new(1.0, 2.0));
+        path.line_to(Point::new(3.0, 4.0));
+        let fill = Paint::default();
+        let wide = mask_key(&path, Transform2D::IDENTITY, &fill, 1.0, (0, 0, 100, 80));
+        let wider = mask_key(&path, Transform2D::IDENTITY, &fill, 1.0, (0, 0, 400, 300));
+        let cropped = mask_key(&path, Transform2D::IDENTITY, &fill, 1.0, (0, 0, 2, 80));
+        assert_eq!(wide, wider);
+        assert_ne!(wide, cropped);
+    }
+
+    #[test]
     fn lru_retires_least_recently_used_first() {
         let mut cache = PathMaskCache::new();
         let make_key = |tag: u32| MaskKey {
@@ -387,7 +447,6 @@ mod tests {
             transform: [0; 6],
             density: 0,
             style: (0, 0, 0, 0, 0),
-            physical: (0, 0),
             clip: (0, 0, 0, 0),
         };
         cache.insert(make_key(1), fake_mask(100, 1));

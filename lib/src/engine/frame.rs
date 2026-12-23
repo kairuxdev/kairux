@@ -971,7 +971,29 @@ impl Frame {
             self.backend.density(),
         );
         if before != after {
-            self.invalidate_incremental_caches();
+            // Resize-only path: invalidate only what must change when the
+            // surface geometry changes. `layout_cache` is cleared because the
+            // parent constraints changed and cached entries are keyed by View
+            // hash alone (they don't include the new box constraints).
+            // `prev_paint_key`, `prev_commands` and `prev_blit_dims` are
+            // cleared so the next render cannot take the fast `can_reuse`
+            // path — the surface size changed, so the previous frame's
+            // hit areas, semantics nodes and damage regions are stale.
+            // `backend.trim_scratch_caches()` releases temporary GPU/CPU
+            // scratch buffers from the previous surface size.
+            // Input areas (hit/detector/scroll/text) are cleared because they
+            // are keyed by absolute physical coordinates.
+            //
+            // Intentionally NOT cleared: `prev_bounds`, `prev_retained_commands`,
+            // `prev_retained_bytes` and `prev_scroll_offsets`. These are
+            // damage-tracking / retained-frame structures that don't depend
+            // on surface dimensions and can be reused across the resize,
+            // reducing the work of the next paint.
+            self.backend.trim_scratch_caches();
+            self.layout_cache.clear();
+            self.prev_paint_key = None;
+            self.prev_commands = None;
+            self.prev_blit_dims = None;
             self.hit_areas.clear();
             self.detector_areas.clear();
             self.scroll_areas.clear();
@@ -1184,10 +1206,11 @@ impl Frame {
             // KPA-II.1: one fused walk computes both
             // fingerprint identities (values unchanged).
             let ((layout_hash, layout_custom), (paint_hash, paint_custom)) = root.fingerprints();
-            // Custom paint closures cannot be fingerprinted:
-            // their internal state may change without any View
-            // field changing (same policy as the 06B layout
-            // cache). Such scenes always execute in full.
+            // Custom painters that return no fingerprint cannot be
+            // checked for internal state changes without any View field
+            // changing (same policy as the 06B layout cache). Such scenes
+            // always execute in full; fingerprinted painters reuse/damage
+            // like built-in content.
             let has_custom = layout_custom || paint_custom;
             use std::hash::{Hash, Hasher};
             let mut scroll_hasher = std::collections::hash_map::DefaultHasher::new();

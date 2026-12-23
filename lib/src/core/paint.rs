@@ -551,6 +551,21 @@ pub trait PaintSink {
 pub trait CustomPaint: Send + Sync {
     fn measure(&self) -> (usize, usize);
     fn paint(&self, canvas: &mut dyn PaintSink);
+
+    /// Optional deterministic fingerprint of every value that can
+    /// affect `measure()` or `paint()`.
+    ///
+    /// Returning `Some` tells the frame compositor that this painter
+    /// can participate in frame reuse and partial damage tracking:
+    /// when the fingerprint is unchanged the painted frame can be
+    /// reused (or only damaged regions repainted), and when it
+    /// changes the frame key changes and the frame repaints. Painters
+    /// whose output depends on mutable state not represented here
+    /// must keep the conservative default `None`, which disables
+    /// reuse for any tree containing them.
+    fn fingerprint(&self) -> Option<u64> {
+        None
+    }
 }
 
 #[cfg(test)]

@@ -281,7 +281,7 @@ impl<A: Application> Runtime<A> {
         if hz == 0 || hz > 1000 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("frecuencia de frame inválida: {hz} Hz"),
+                format!("invalid target frame rate: {hz} Hz"),
             ));
         }
         self.scheduler.set_interval(Duration::from_secs(1) / hz);

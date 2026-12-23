@@ -848,9 +848,15 @@ impl View {
                 mix(hasher, 10u8);
                 false
             }
-            Content::Custom(_) => {
+            Content::Custom(paint) => {
                 mix(hasher, 8u8);
-                true
+                match paint.fingerprint() {
+                    Some(fingerprint) => {
+                        mix(hasher, fingerprint);
+                        false
+                    }
+                    None => true,
+                }
             }
             Content::SafeArea {
                 left,
@@ -1622,8 +1628,10 @@ impl View {
     /// backdrop sigma, button presence, text color,
     /// TextField editing state, and image identity
     /// (data pointer + length + dimensions, matching the
-    /// texture-cache identity policy). Custom subtrees
-    /// report `has_custom = true` (never reused).
+    /// texture-cache identity policy). Custom subtrees whose
+    /// painter supplies a `CustomPaint::fingerprint` mix that
+    /// value and stay reusable; those returning `None` report
+    /// `has_custom = true` (never reused).
     /// Resource changes that alter painting without
     /// touching the View (font registration) are covered
     /// by including the FontManager generation at the
@@ -1793,7 +1801,12 @@ impl View {
                 color(&mut hasher, Some(*cursor_color));
             }
             Content::Reveal(..) => mix(&mut hasher, 7u8),
-            Content::Custom(_) => mix(&mut hasher, 8u8),
+            Content::Custom(paint) => {
+                mix(&mut hasher, 8u8);
+                if let Some(fingerprint) = paint.fingerprint() {
+                    mix(&mut hasher, fingerprint);
+                }
+            }
             Content::SafeArea { .. } => mix(&mut hasher, 9u8),
             Content::Transform {
                 transform, origin, ..
@@ -2011,9 +2024,12 @@ impl View {
                 color(hasher, Some(*selection_color));
                 color(hasher, Some(*cursor_color));
             }
-            Content::Custom(_) => {
+            Content::Custom(paint) => {
                 mix(hasher, 8u8);
-                has_custom = true;
+                match paint.fingerprint() {
+                    Some(fingerprint) => mix(hasher, fingerprint),
+                    None => has_custom = true,
+                }
             }
         }
         has_custom
@@ -2142,7 +2158,7 @@ mod subtree_hash_tests {
 mod fingerprint_tests {
     use super::*;
     use crate::Color;
-    use crate::widgets::{Column, Custom, Text};
+    use crate::widgets::{Column, Custom, Text, Widget};
 
     struct Stub;
     impl crate::CustomPaint for Stub {
@@ -2211,6 +2227,46 @@ mod fingerprint_tests {
         let (layout_b, paint_b) = b.fingerprints();
         assert_ne!(layout_a, layout_b, "padding is layout identity");
         assert_eq!(paint_a, paint_b, "padding never mixes into paint");
+    }
+
+    struct Fingerprinted(u64);
+    impl crate::CustomPaint for Fingerprinted {
+        fn measure(&self) -> (usize, usize) {
+            (10, 10)
+        }
+        fn paint(&self, _c: &mut dyn crate::PaintSink) {}
+        fn fingerprint(&self) -> Option<u64> {
+            Some(self.0)
+        }
+    }
+
+    #[test]
+    fn fingerprinted_custom_content_is_reusable_and_hash_sensitive() {
+        let a = Custom::from_paint(Fingerprinted(7)).build();
+        let same = Custom::from_paint(Fingerprinted(7)).build();
+        let changed = Custom::from_paint(Fingerprinted(8)).build();
+
+        assert_eq!(a.fingerprints(), same.fingerprints());
+        let ((layout_a, layout_custom), (paint_a, paint_custom)) = a.fingerprints();
+        assert!(
+            !layout_custom && !paint_custom,
+            "fingerprinted custom paint must not disable frame reuse"
+        );
+        let ((layout_b, _), (paint_b, _)) = changed.fingerprints();
+        assert_ne!(layout_a, layout_b);
+        assert_ne!(paint_a, paint_b);
+        assert_ne!(
+            a.paint_fingerprint_shallow(),
+            changed.paint_fingerprint_shallow()
+        );
+
+        let column = Column::new().child(a).build();
+        let ((_, layout_custom), (_, paint_custom)) = column.fingerprints();
+        assert!(!layout_custom && !paint_custom);
+
+        let tainted = Column::new().child(Custom::from_paint(Stub)).build();
+        assert!(tainted.fingerprints().0.1);
+        assert!(tainted.fingerprints().1.1);
     }
 
     #[test]

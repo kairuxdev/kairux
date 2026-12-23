@@ -69,6 +69,8 @@ pub(in super::super) struct CpuBackend {
     /// temporaries); contents overwritten per call.
     blur_scratch: blur::BlurScratch,
     shadow_scratch: shadow::ShadowScratch,
+    /// Bounded coverage-mask cache for CPU vector paths.
+    path_cache: raster::PathMaskCache,
 }
 
 impl CpuBackend {
@@ -88,6 +90,7 @@ impl CpuBackend {
             target_generation: 0,
             blur_scratch: blur::BlurScratch::new(),
             shadow_scratch: shadow::ShadowScratch::new(),
+            path_cache: raster::PathMaskCache::new(),
         }
     }
 
@@ -697,7 +700,9 @@ fn draw_text_rgba(
 impl RenderBackend for CpuBackend {
     fn release_gpu_caches(&mut self) {
         // CPU has no GPU caches; pausing is the lifecycle
-        // point to release excess scratch capacity (KPA-09A).
+        // point to release excess scratch capacity and cached
+        // vector masks (KPA-09A).
+        self.path_cache.clear();
         self.trim_scratch_caches();
     }
 
@@ -1224,7 +1229,13 @@ impl RenderBackend for CpuBackend {
                 } => {
                     if self.layers.is_empty() {
                         let effective = self.effective_clip();
-                        raster::draw_path(&mut self.surface, path, *transform, paint, &effective);
+                        self.path_cache.draw_path(
+                            &mut self.surface,
+                            path,
+                            *transform,
+                            paint,
+                            &effective,
+                        );
                     } else {
                         let effective = self.effective_clip();
                         let density = self.surface.density();

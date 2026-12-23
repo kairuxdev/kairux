@@ -620,7 +620,7 @@ impl GpuPipeline {
                 lib.dev(&lib.create_graphics_pipelines, "vkCreateGraphicsPipelines")?;
             let created = create_pipelines(
                 ctx.device,
-                VK_NULL_HANDLE,
+                ctx.pipeline_cache,
                 1,
                 &pipeline_info,
                 ptr::null(),
@@ -925,7 +925,7 @@ impl GpuImagePipeline {
                 lib.dev(&lib.create_graphics_pipelines, "vkCreateGraphicsPipelines")?;
             let created = create_pipelines(
                 ctx.device,
-                VK_NULL_HANDLE,
+                ctx.pipeline_cache,
                 1,
                 &pipeline_info,
                 ptr::null(),
@@ -1232,7 +1232,7 @@ impl GpuImagePipeline {
                 lib.dev(&lib.create_graphics_pipelines, "vkCreateGraphicsPipelines")?;
             let created = create_pipelines(
                 ctx.device,
-                VK_NULL_HANDLE,
+                ctx.pipeline_cache,
                 1,
                 &pipeline_info,
                 ptr::null(),
@@ -1508,7 +1508,7 @@ impl GpuImagePipeline {
                 lib.dev(&lib.create_graphics_pipelines, "vkCreateGraphicsPipelines")?;
             let created = create_pipelines(
                 ctx.device,
-                VK_NULL_HANDLE,
+                ctx.pipeline_cache,
                 1,
                 &pipeline_info,
                 ptr::null(),
@@ -1733,7 +1733,7 @@ impl GpuImagePipeline {
                 lib.dev(&lib.create_graphics_pipelines, "vkCreateGraphicsPipelines")?;
             let created = create_pipelines(
                 ctx.device,
-                VK_NULL_HANDLE,
+                ctx.pipeline_cache,
                 1,
                 &pipeline_info,
                 ptr::null(),
@@ -2102,7 +2102,7 @@ impl GpuImagePipeline {
                 lib.dev(&lib.create_graphics_pipelines, "vkCreateGraphicsPipelines")?;
             let created = create_pipelines(
                 ctx.device,
-                VK_NULL_HANDLE,
+                ctx.pipeline_cache,
                 1,
                 &pipeline_info,
                 ptr::null(),

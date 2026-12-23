@@ -279,6 +279,24 @@ impl CustomPaint for CirclePaint {
             );
         }
     }
+
+    fn fingerprint(&self) -> Option<u64> {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |value: u64| {
+            hash ^= value;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        mix(self.size as u64);
+        mix(u64::from(self.thickness.to_bits()));
+        mix(u64::from(self.start_deg.to_bits()));
+        mix(u64::from(self.sweep_deg.to_bits()));
+        for Color(r, g, b) in [self.track_color, self.progress_color] {
+            mix(u64::from(r));
+            mix(u64::from(g));
+            mix(u64::from(b));
+        }
+        Some(hash)
+    }
 }
 
 #[cfg(test)]
@@ -313,6 +331,32 @@ mod tests {
         let view = CircularProgress::indeterminate(WidgetKey::new("test", "spin"))
             .build_with_context(&mut ctx);
         assert_eq!(finish_with(ctx, &view), 0);
+    }
+
+    #[test]
+    fn circle_fingerprint_tracks_geometry_and_colors() {
+        let make = |thickness, track_color, progress_color, start_deg, sweep_deg| CirclePaint {
+            size: 32,
+            thickness,
+            track_color,
+            progress_color,
+            start_deg,
+            sweep_deg,
+        };
+        let base = make(4.0, Color(1, 2, 3), Color(4, 5, 6), -90.0, 180.0);
+        let same = make(4.0, Color(1, 2, 3), Color(4, 5, 6), -90.0, 180.0);
+        assert_eq!(base.fingerprint(), same.fingerprint());
+        assert!(base.fingerprint().is_some());
+
+        for other in [
+            make(5.0, Color(1, 2, 3), Color(4, 5, 6), -90.0, 180.0),
+            make(4.0, Color(1, 2, 4), Color(4, 5, 6), -90.0, 180.0),
+            make(4.0, Color(1, 2, 3), Color(4, 5, 7), -90.0, 180.0),
+            make(4.0, Color(1, 2, 3), Color(4, 5, 6), -45.0, 180.0),
+            make(4.0, Color(1, 2, 3), Color(4, 5, 6), -90.0, 90.0),
+        ] {
+            assert_ne!(base.fingerprint(), other.fingerprint());
+        }
     }
 
     #[test]

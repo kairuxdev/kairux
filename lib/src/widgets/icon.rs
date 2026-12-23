@@ -346,6 +346,25 @@ impl CustomPaint for IconPaint {
     fn paint(&self, canvas: &mut dyn PaintSink) {
         paint_glyph(canvas, self.glyph, self.size, self.color);
     }
+
+    fn fingerprint(&self) -> Option<u64> {
+        let glyph = IconGlyph::ALL
+            .iter()
+            .position(|candidate| *candidate == self.glyph)
+            .unwrap_or(usize::MAX) as u64;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |value: u64| {
+            hash ^= value;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        mix(glyph);
+        mix(u64::from(self.size.to_bits()));
+        mix(u64::from(self.color.r));
+        mix(u64::from(self.color.g));
+        mix(u64::from(self.color.b));
+        mix(u64::from(self.color.a));
+        Some(hash)
+    }
 }
 
 /// A theme-tinted vector symbol (M07.2). Geometry is static
@@ -630,6 +649,23 @@ mod tests {
                 "glyph {:?} painted nothing",
                 glyph.name()
             );
+        }
+    }
+
+    #[test]
+    fn icon_fingerprint_tracks_glyph_size_and_color() {
+        let make = |glyph, size, color| IconPaint { glyph, size, color };
+        let base = make(IconGlyph::Check, 24.0, ColorA::new(1, 2, 3, 255));
+        let same = make(IconGlyph::Check, 24.0, ColorA::new(1, 2, 3, 255));
+        assert_eq!(base.fingerprint(), same.fingerprint());
+        assert!(base.fingerprint().is_some());
+
+        let other_glyph = make(IconGlyph::Close, 24.0, ColorA::new(1, 2, 3, 255));
+        let other_size = make(IconGlyph::Check, 25.0, ColorA::new(1, 2, 3, 255));
+        let other_color = make(IconGlyph::Check, 24.0, ColorA::new(1, 2, 4, 255));
+        let other_alpha = make(IconGlyph::Check, 24.0, ColorA::new(1, 2, 3, 128));
+        for other in [other_glyph, other_size, other_color, other_alpha] {
+            assert_ne!(base.fingerprint(), other.fingerprint());
         }
     }
 

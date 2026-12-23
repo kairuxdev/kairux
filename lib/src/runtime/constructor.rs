@@ -580,6 +580,7 @@ impl<A: Application> Runtime<A> {
             host_wrap_epoch_us: 0,
             clock_epoch: Instant::now(),
             last_build_error: None,
+            resize_pending: false,
             ime_session: 1,
             ime_target_generation: 0,
             ime_last_editor: None,

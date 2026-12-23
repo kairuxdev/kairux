@@ -319,6 +319,11 @@ unsafe extern "C" {
         border: c_ulong,
         background: c_ulong,
     ) -> Window;
+    pub(super) fn XSetWindowBackgroundPixmap(
+        display: *mut Display,
+        window: Window,
+        pixmap: c_ulong,
+    ) -> c_int;
     pub(super) fn XStoreName(display: *mut Display, window: Window, name: *const c_char) -> c_int;
     pub(super) fn XSetWMNormalHints(display: *mut Display, window: Window, hints: *mut SizeHints);
     pub(super) fn XSetWMProtocols(
@@ -330,6 +335,7 @@ unsafe extern "C" {
     pub(super) fn XSelectInput(display: *mut Display, window: Window, mask: c_long) -> c_int;
     pub(super) fn XMapWindow(display: *mut Display, window: Window) -> c_int;
     pub(super) fn XNextEvent(display: *mut Display, event: *mut XEvent) -> c_int;
+    pub(super) fn XPeekEvent(display: *mut Display, event: *mut XEvent) -> c_int;
     pub(super) fn XPending(display: *mut Display) -> c_int;
     pub(super) fn XGetGeometry(
         display: *mut Display,

@@ -36,6 +36,7 @@ pub(crate) type VkImageView = *mut c_void;
 pub(crate) type VkShaderModule = *mut c_void;
 pub(crate) type VkPipelineLayout = *mut c_void;
 pub(crate) type VkPipeline = *mut c_void;
+pub(crate) type VkPipelineCache = *mut c_void;
 pub(crate) type VkRenderPass = *mut c_void;
 pub(crate) type VkFramebuffer = *mut c_void;
 pub(crate) type VkCommandPool = *mut c_void;
@@ -75,6 +76,7 @@ pub(crate) const VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO: c_int = 12;
 pub(crate) const VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO: c_int = 14;
 pub(crate) const VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO: c_int = 15;
 pub(crate) const VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO: c_int = 16;
+pub(crate) const VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO: c_int = 17;
 pub(crate) const VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO: c_int = 18;
 pub(crate) const VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO: c_int = 19;
 pub(crate) const VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO: c_int = 20;
@@ -471,6 +473,15 @@ pub(crate) struct VkImageViewCreateInfo {
     pub format: u32,
     pub components: VkComponentMapping,
     pub subresource_range: VkImageSubresourceRange,
+}
+
+#[repr(C)]
+pub(crate) struct VkPipelineCacheCreateInfo {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub initial_data_size: usize,
+    pub p_initial_data: *const c_void,
 }
 
 #[repr(C)]
