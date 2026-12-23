@@ -6,7 +6,14 @@ use crate::{Color, IconGlyph, VerticalAlignment, View, colors::Colors};
 ///
 /// Declarative API — pick one style and stick with it:
 ///
-/// * Struct literal: `AppBar { title: Some(Text::new("hola").build()), background: Colors::RED, .. }`
+/// * Struct literal (use `..Default::default()` to omit fields):
+///   ```rust
+///   AppBar {
+///       background: Colors::RED,
+///       title: Some(Text::new("hola").build()),
+///       ..Default::default()
+///   }
+///   ```
 /// * `AppBar::simple(background, title, icons)` — background, title text,
 ///   trailing icons. Ready out of the box.
 /// * `AppBar::custom(container)` — any `Widget` you want (typically a
@@ -18,17 +25,14 @@ use crate::{Color, IconGlyph, VerticalAlignment, View, colors::Colors};
 pub struct AppBar {
     /// Leading content (icon, back button, …).
     pub leading: Option<View>,
-    /// Title text centered and expanded. Accepts any `Widget`:
-    /// `title: Some(Text::new("hola").build())` in struct literal,
-    /// `.title("hola")` in builder (since `&str: Widget`).
+    /// Title text centered and expanded.
     pub title: Option<View>,
     /// Trailing action icons / buttons.
     pub trailing: Option<View>,
-    /// Background color. Set directly (`background: Colors::RED`) or via
-    /// builder (`.bg(Colors::surface)`).
+    /// Background color.
     pub background: Color,
     /// Fixed height in logical pixels (default 56).
-    pub height: Option<f32>,
+    pub height: Option<usize>,
     /// Fully custom content, replaces leading/title/trailing/background.
     pub custom: Option<View>,
     /// Box modifiers (padding, etc.). Public for struct literal construction.
@@ -103,14 +107,14 @@ impl AppBar {
     }
 
     /// Leading content (icon, back button, …).
+    /// Accepts any `Widget` or `Option<View>`.
     pub fn leading(mut self, leading: impl IntoOptionalView) -> Self {
         self.leading = leading.into_optional_view();
         self.custom = None;
         self
     }
 
-    /// Title text. Accepts `&str`, `String`, or any `Widget`
-    /// (since `&str: Widget`, `String: Widget`, `Text: Widget`, etc.).
+    /// Title text. Accepts `&'static str`, `String`, any `Widget`, or `Option<View>`.
     pub fn title(mut self, title: impl IntoOptionalView) -> Self {
         self.title = title.into_optional_view();
         self.custom = None;
@@ -118,6 +122,7 @@ impl AppBar {
     }
 
     /// Trailing action icons / buttons.
+    /// Accepts any `Widget` or `Option<View>`.
     pub fn trailing(mut self, trailing: impl IntoOptionalView) -> Self {
         self.trailing = trailing.into_optional_view();
         self.custom = None;
@@ -126,7 +131,7 @@ impl AppBar {
 
     /// Fixed height in logical pixels (default 56).
     pub fn height(mut self, pixels: usize) -> Self {
-        self.height = Some(pixels as f32);
+        self.height = Some(pixels);
         self
     }
 
@@ -149,14 +154,14 @@ impl AppBar {
             custom,
             modifiers,
         } = self;
-        let bar_height = height.unwrap_or(APP_BAR_DEFAULT_HEIGHT as f32) as usize;
+        let bar_height = height.unwrap_or(APP_BAR_DEFAULT_HEIGHT);
 
         if let Some(custom) = custom {
             // Custom content determines its own size; no fixed height wrapper
             // so the Scaffold's column can allocate remaining space to the body.
             let bar = match height {
                 Some(h) => SizedBox::new()
-                    .height(h as usize)
+                    .height(h)
                     .child(Align::new(custom).vertical(VerticalAlignment::Center))
                     .build(),
                 None => custom,
@@ -210,7 +215,7 @@ impl Widget for AppBar {
 /// Implemented for `Option<View>` (pass-through) and for any
 /// [`Widget`](crate::Widget) (wrapped in `Some`). This lets the
 /// declarative `ui!` macro pass either a bare widget or a pre-built
-/// `Option<View>` to `leading`, `title`, and `trailing`.
+/// `Option<View>` to `leading` and `trailing`.
 pub trait IntoOptionalView {
     fn into_optional_view(self) -> Option<View>;
 }

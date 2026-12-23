@@ -236,7 +236,7 @@ fn scaffold_appbar_and_integer_numbers_expand_like_builders() {
     // Standalone AppBar with a plain-string title slot.
     let bar = ui! {
         AppBar {
-            title: "Bar"
+            title: Some(Text::new("Bar").build()),
             height: 44
         }
     };
