@@ -4,30 +4,34 @@ use crate::{Color, IconGlyph, VerticalAlignment, View};
 
 /// Top bar of the scaffold.
 ///
-/// Two ways to build it:
+/// Declarative API — pick one style and stick with it:
 ///
-/// * `AppBar::simple(background, title, icons)` — ready-made bar with a
-///   background color, a title text and trailing action icons.
-/// * `AppBar::custom(container)` — fully custom bar built from any
-///   `Widget` (typically a `Container` with whatever layout you want).
+/// * `AppBar::simple(background, title, icons)` — background, title text,
+///   trailing icons. Ready out of the box.
+/// * `AppBar::custom(container)` — any `Widget` you want (typically a
+///   `Container` with your own layout).
+/// * Struct literal: `AppBar { title: Some(Text(...).build()), .. }`.
+/// * Builder: `AppBar::new().title("hola").bg(Colors::surface)`.
 ///
-/// The fields are public so you can also construct it with struct
-/// literal syntax: `AppBar { leading, title, trailing, height, background, .. }`.
+/// The bar always reserves a fixed height (56 logical px by default) so it
+/// never stretches and steals the body's space inside a `Scaffold`.
 pub struct AppBar {
-    /// Leading content (icon, button, etc.).
+    /// Leading content (icon, back button, …).
     pub leading: Option<View>,
-    /// Title text in the center (expanded).
+    /// Title text centered and expanded.
     pub title: Option<View>,
-    /// Trailing action icons/buttons (left-to-right).
+    /// Trailing action icons / buttons.
     pub trailing: Option<View>,
-    /// Background color of the bar.
+    /// Background color.
     pub background: Option<Color>,
-    /// Fixed height of the bar; content is centered vertically.
+    /// Fixed height in logical pixels (default 56).
     pub height: Option<usize>,
     /// Fully custom content, replaces leading/title/trailing/background.
     pub custom: Option<View>,
     modifiers: ViewModifiers,
 }
+
+const APP_BAR_DEFAULT_HEIGHT: usize = 56;
 
 impl Default for AppBar {
     fn default() -> Self {
@@ -36,12 +40,12 @@ impl Default for AppBar {
 }
 
 impl AppBar {
-    /// Empty app bar (no background, title, icons or custom content).
+    /// Empty app bar (uses default 56 px height).
     pub fn new() -> Self {
         Self::empty()
     }
 
-    /// Empty app bar (no background, title, icons or custom content).
+    /// Empty app bar (uses default 56 px height).
     pub fn empty() -> Self {
         Self {
             leading: None,
@@ -54,11 +58,9 @@ impl AppBar {
         }
     }
 
-    /// Ready-made app bar: background color, title text and trailing
-    /// action icons. `icons` are already-built views, typically
+    /// Ready-made bar: background color, title text and trailing action
+    /// icons. `icons` are already-built views, typically
     /// `IconButton::new(id, glyph, label).build()`.
-    ///
-    /// This is the shorthand for `AppBar(background, text, icons)`.
     pub fn simple(
         background: Color,
         title: impl Into<String>,
@@ -83,11 +85,7 @@ impl AppBar {
         }
     }
 
-    /// Fully custom app bar built from any `Widget`, typically a
-    /// `Container` with your own layout. Replaces the default
-    /// background/title/icons structure entirely.
-    ///
-    /// This is the shorthand for `AppBar(Container)`.
+    /// Fully custom bar from any `Widget` (typically a `Container`).
     pub fn custom(container: impl Widget) -> Self {
         Self {
             leading: None,
@@ -100,30 +98,30 @@ impl AppBar {
         }
     }
 
-    /// Builder: leading content (icon, button, etc.).
+    /// Leading content (icon, back button, …).
     pub fn leading(mut self, leading: impl Widget) -> Self {
         self.leading = Some(leading.build());
         self.custom = None;
         self
     }
 
-    /// Builder: title text.
+    /// Title text. Accepts `&str`, `String`, or any `Widget`.
     pub fn title(mut self, title: impl Widget) -> Self {
         self.title = Some(title.build());
         self.custom = None;
         self
     }
 
-    /// Builder: trailing icons/buttons.
+    /// Trailing action icons / buttons.
     pub fn trailing(mut self, trailing: impl Widget) -> Self {
         self.trailing = Some(trailing.build());
         self.custom = None;
         self
     }
 
-    /// Fixed height of the bar; the content is centered vertically.
-    pub fn height(mut self, height: usize) -> Self {
-        self.height = Some(height);
+    /// Fixed height in logical pixels (default 56).
+    pub fn height(mut self, pixels: usize) -> Self {
+        self.height = Some(pixels);
         self
     }
 
@@ -137,54 +135,60 @@ impl AppBar {
     box_modifiers!();
 
     pub fn build(self) -> View {
-        // Fully custom bar: render the container as-is.
-        if let Some(custom) = self.custom {
-            let bar = match self.height {
-                Some(height) => SizedBox::new()
-                    .height(height)
-                    .child(Align::new(custom).vertical(VerticalAlignment::Center))
-                    .build(),
-                None => custom,
-            };
-            return self.modifiers.apply(bar);
+        let AppBar {
+            leading,
+            title,
+            trailing,
+            background,
+            height,
+            custom,
+            modifiers,
+        } = self;
+        let bar_height = height.unwrap_or(APP_BAR_DEFAULT_HEIGHT);
+
+        if let Some(custom) = custom {
+            let bar = SizedBox::new()
+                .height(bar_height)
+                .child(Align::new(custom).vertical(VerticalAlignment::Center))
+                .build();
+            return modifiers.apply(bar);
         }
 
-        // Default bar: leading, expanded title, trailing.
         let mut row = Row::new()
             .spacing(12)
             .cross_alignment(crate::CrossAxisAlignment::Center);
 
-        if let Some(leading) = self.leading {
+        if let Some(leading) = leading {
             row = row.child(leading);
         } else {
             row = row.child(Icon::new(IconGlyph::Menu).build());
         }
 
-        if let Some(title) = self.title {
-            row = row.child(Expanded::new(title));
-        } else if self.trailing.is_some() {
-            row = row.child(super::Spacer::new());
+        match title {
+            Some(v) => row = row.child(Expanded::new(v)),
+            None => {
+                if trailing.is_some() {
+                    row = row.child(super::Spacer::new());
+                }
+            }
         }
 
-        if let Some(trailing) = self.trailing {
+        if let Some(trailing) = trailing {
             row = row.child(trailing);
         }
 
         let bar = row.build();
-        let bar = match self.height {
-            Some(height) => SizedBox::new()
-                .height(height)
-                .child(Align::new(bar).vertical(VerticalAlignment::Center))
-                .build(),
-            None => bar,
-        };
+        let bar = SizedBox::new()
+            .height(bar_height)
+            .child(Align::new(bar).vertical(VerticalAlignment::Center))
+            .build();
 
-        let bar = match self.background {
+        let bar = match background {
             Some(color) => Container::new().child(bar).background(color).build(),
             None => bar,
         };
 
-        self.modifiers.apply(bar)
+        modifiers.apply(bar)
     }
 }
 
