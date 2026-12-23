@@ -427,16 +427,14 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
                 p("semantics_label"),
             ],
         },
-        // Material frame (reusable screen shell): the single
-        // child in braces is the body; `title:` is shorthand
-        // for a generated AppBar and `app_bar:` installs a
-        // fully custom bar. No box modifiers: a screen root
-        // is not inset/rotated like a leaf widget.
+        // Material frame (reusable screen shell): `body` is the main
+        // content, `appbar` is the top bar, `background` is the fill color.
+        // `title` is shorthand that sets the app bar's title text.
         "Scaffold" => CompSpec {
             ctor: CtorKind::MaterialZero,
             stateful: false,
             children: ChildrenKind::SingleSetter,
-            props: vec![p("title"), p("app_bar"), p("background")],
+            props: vec![p("title"), p("body"), p("appbar"), p("background")],
         },
         "AppBar" => spec(
             CtorKind::Zero,

@@ -1,4 +1,4 @@
-use kairux::{Color, Frame, View, column, row, text, typography};
+use kairux::{AppBar, Color, Frame, View, column, row, text, typography};
 
 #[test]
 fn nested_components_keep_intrinsic_size_and_clip_to_the_frame() {
@@ -431,7 +431,7 @@ fn material_scaffold_paints_a_surface_and_leaves_the_body_below_the_app_bar() {
     let id = ButtonId(18);
     let root = MaterialApp::new(&theme).build(|_| {
         let body = center(button(id, sized_box(Some(10), Some(8), None)).padding(0));
-        Scaffold::new(body).app_bar(sized_box(Some(5), Some(4), None))
+        Scaffold::new(body).appbar(AppBar::custom(sized_box(Some(5), Some(4), None)))
     });
     frame.render(&root).unwrap();
 

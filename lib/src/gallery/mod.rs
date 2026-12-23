@@ -35,9 +35,9 @@ mod vector;
 use crate::app::Application;
 use crate::material::MaterialTheme;
 use crate::runtime::TickOutcome;
-use crate::widgets::{AppBar, BuildContext};
 use crate::widgets::Text;
 use crate::widgets::{AnimationController, AnimationSpec, Curve};
+use crate::widgets::{AppBar, BuildContext};
 use crate::{ButtonId, Column, ScrollId, State, VerticalScroll, View, widgets};
 
 pub use registry::{GALLERY_REGISTRY, GalleryEntry, registry_count_in, registry_len};
@@ -564,7 +564,7 @@ impl Application for GalleryApp {
         };
         let body = self.body(&chosen, ctx);
         crate::material::MaterialApp::new(&chosen).build(|theme| {
-            crate::material::Scaffold::new_body(body)
+            crate::material::Scaffold::new(body)
                 .appbar(AppBar::new().title(theme.text("Kairux Widget Gallery")))
                 .background(theme.colors.surface)
         })

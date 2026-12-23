@@ -1,6 +1,6 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::{Align, Container, Expanded, Icon, Row, SizedBox, Text, Widget};
-use crate::{colors::Colors, Color, IconGlyph, VerticalAlignment, View};
+use crate::{Color, IconGlyph, VerticalAlignment, View, colors::Colors};
 
 /// Top bar of the scaffold.
 ///
@@ -152,10 +152,15 @@ impl AppBar {
         let bar_height = height.unwrap_or(APP_BAR_DEFAULT_HEIGHT as f32) as usize;
 
         if let Some(custom) = custom {
-            let bar = SizedBox::new()
-                .height(bar_height)
-                .child(Align::new(custom).vertical(VerticalAlignment::Center))
-                .build();
+            // Custom content determines its own size; no fixed height wrapper
+            // so the Scaffold's column can allocate remaining space to the body.
+            let bar = match height {
+                Some(h) => SizedBox::new()
+                    .height(h as usize)
+                    .child(Align::new(custom).vertical(VerticalAlignment::Center))
+                    .build(),
+                None => custom,
+            };
             return modifiers.apply(bar);
         }
 

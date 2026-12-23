@@ -209,7 +209,6 @@ pub use animation::{
     AnimatedSwitcher, AnimatedTranslation, AnimationController, AnimationSpec, Curve, Interpolate,
     Repeat, SwitchTransition, Transition, Tween, transition_pair,
 };
-pub use modifiers::ViewModifiers;
 pub use appbar::AppBar;
 pub use avatar::Avatar;
 pub use badge::Badge;
@@ -234,6 +233,7 @@ pub use gallery::{GALLERY_COUNTER_IDS, GALLERY_TILE_ID, component_gallery};
 pub use key::WidgetKey;
 pub use layout_builder::LayoutBuilder;
 pub use list_tile::ListTile;
+pub use modifiers::ViewModifiers;
 pub use navigation::{
     Bindings, Get, GetPage, NavKind, NavTransition, Navigator, RoutePreservation, RouterHost,
     SWIPE_COMMIT_MIN_PROGRESS, SWIPE_COMMIT_PROGRESS, SWIPE_COMMIT_VELOCITY, SwipeBackHandle,

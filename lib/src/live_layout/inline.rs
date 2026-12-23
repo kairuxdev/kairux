@@ -907,11 +907,11 @@ mod tests {
     fn detects_scaffold_body_edits_without_an_annotation() {
         let local = r#"
             let body = Center::new(theme.text("Antes")).build();
-            Scaffold::new(body).app_bar(theme.text("Título"))
+            Scaffold::new(body).appbar(theme.text("Título"))
         "#;
         let direct = r#"
             Scaffold::new(Center::new(theme.text("Antes")).build())
-                .app_bar(theme.text("Título"))
+                .appbar(theme.text("Título"))
         "#;
         for source in [local, direct] {
             let changed = source.replace("Antes", "Después");

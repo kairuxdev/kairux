@@ -1,8 +1,8 @@
+use crate::widgets::AppBar;
 use crate::{
-    Color, View, Widget, colors::Colors,
+    Color, View, Widget,
     widgets::{BuildContext, column, container, expanded, sized_box},
 };
-use crate::widgets::AppBar;
 
 use super::MaterialTheme;
 
@@ -46,8 +46,8 @@ pub struct Scaffold {
     pub body: View,
     /// Top app bar.
     pub appbar: AppBar,
-    /// Background color.
-    pub background: Color,
+    /// Background color. `None` falls back to `theme.colors.surface` at build time.
+    pub background: Option<Color>,
 }
 
 impl Default for Scaffold {
@@ -57,9 +57,13 @@ impl Default for Scaffold {
 }
 
 impl Scaffold {
-    /// Empty scaffold (surface background, empty app bar, empty body).
-    pub fn new() -> Self {
-        Self::empty()
+    /// Scaffold with a body (builder constructor).
+    pub fn new(body: impl Widget) -> Self {
+        Self {
+            body: body.build(),
+            appbar: AppBar::default(),
+            background: None,
+        }
     }
 
     /// Empty scaffold (surface background, empty app bar, empty body).
@@ -67,16 +71,7 @@ impl Scaffold {
         Self {
             body: sized_box(None, None, None),
             appbar: AppBar::default(),
-            background: Colors::SURFACE,
-        }
-    }
-
-    /// Context-free body constructor.
-    pub fn new_body(body: impl Widget) -> Self {
-        Self {
-            body: body.build(),
-            appbar: AppBar::default(),
-            background: Colors::SURFACE,
+            background: None,
         }
     }
 
@@ -113,7 +108,7 @@ impl Scaffold {
 
     /// Background color.
     pub fn background(mut self, color: Color) -> Self {
-        self.background = color;
+        self.background = Some(color);
         self
     }
 
@@ -127,7 +122,7 @@ impl Scaffold {
 
         column([bar, body])
             .stretch()
-            .background(self.background)
+            .background(self.background.unwrap_or(theme.colors.surface))
     }
 }
 
