@@ -1240,6 +1240,49 @@ fn gpu_retained_layer_eviction_never_recycles_live_entries() {
 }
 
 #[allow(dead_code)] // constructed only in vulkan-gated tests
+struct LargeLayerScene {
+    shade: u8,
+}
+impl CustomPaint for LargeLayerScene {
+    fn measure(&self) -> (usize, usize) {
+        (1000, 800)
+    }
+    fn paint(&self, canvas: &mut dyn PaintSink) {
+        canvas.save_layer_with_bounds(
+            Rect::new(0.0, 0.0, 1000.0, 800.0),
+            &kairux::LayerOptions::default(),
+        );
+        canvas.draw_rect(
+            Rect::new(0.0, 0.0, 1000.0, 800.0),
+            &Paint::solid(Color(self.shade, 80, 120)),
+        );
+        canvas.restore_layer();
+    }
+}
+
+/// Every frame leaves a new 10 MB layer in the retained cache. The
+/// cache has to give its memory back before the target pool runs
+/// out: an exhausted pool sends the app to the CPU renderer.
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_retained_layers_never_exhaust_the_target_pool() {
+    let Some(mut gpu) = common::gpu_frame(
+        1000,
+        800,
+        Color(12, 12, 16),
+        "gpu_retained_layers_never_exhaust_the_target_pool",
+    ) else {
+        return;
+    };
+    for shade in 0..60u8 {
+        let view = Custom::from_paint(LargeLayerScene { shade }).build();
+        gpu.render(&view)
+            .unwrap_or_else(|error| panic!("frame {shade}: {error}"));
+        assert_eq!(gpu.pixels()[400 * 1000 + 500], Color(shade, 80, 120));
+    }
+}
+
+#[allow(dead_code)] // constructed only in vulkan-gated tests
 struct CoverageScene;
 impl CustomPaint for CoverageScene {
     fn measure(&self) -> (usize, usize) {

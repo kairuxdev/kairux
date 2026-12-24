@@ -5298,45 +5298,16 @@ impl GpuBackend {
                     .map(|pp| (pp.w, pp.h))
             })
             .collect();
-        let plan = {
-            let (rp_clear, rp_load, rp_text) = if self.swapchain.is_some() {
-                let passes = self
-                    .passes_pool_present
-                    .as_ref()
-                    .expect("pool passes created at attach");
-                (passes.clear, passes.load, passes.text)
-            } else {
-                (
-                    self.passes_off.clear,
-                    self.passes_off.load,
-                    self.passes_off.text,
-                )
-            };
-            let params = self::composition::TargetCreateParams {
-                ctx: &self.ctx,
-                rp_clear,
-                rp_load,
-                rp_text,
-                final_layout: if self.swapchain.is_some() {
-                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
-                } else {
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-                },
-                format: self.effect_pool_format,
-                destroy_fb: self.destroy_framebuffer,
-            };
-            self::composition::planner::plan_layers(
-                &mut self.target_pool,
-                &mut self.retained_layers,
-                &params,
-                commands,
-                self.density,
-                self.logical,
-                self.physical,
-                self.frame_no,
-                &shadow_mask_sizes,
-            )
-        };
+        let mut plan = self.plan_scene(commands, &shadow_mask_sizes);
+        if matches!(plan.unsupported, Some("LayerPoolExhausted")) {
+            // Retained layers and targets of frames in flight can
+            // hold the memory this scene needs. Wait for the GPU,
+            // take all of it back and plan once more.
+            self.idle();
+            self.retained_layers.clear();
+            self.target_pool.reclaim_all();
+            plan = self.plan_scene(commands, &shadow_mask_sizes);
+        }
         self.stats.targets_allocated = self.target_pool.allocated();
         self.stats.targets_reused = self.target_pool.reused();
         self.stats.target_bytes_peak = self
@@ -5391,6 +5362,52 @@ impl GpuBackend {
             shadow_masks,
             opacity_masks,
         })
+    }
+
+    /// Assigns pooled targets to the layers, backdrops and
+    /// shadows of a scene.
+    fn plan_scene(
+        &mut self,
+        commands: &[DrawCommand],
+        shadow_mask_sizes: &[Option<(u32, u32)>],
+    ) -> self::composition::planner::PlanOutput {
+        let (rp_clear, rp_load, rp_text) = if self.swapchain.is_some() {
+            let passes = self
+                .passes_pool_present
+                .as_ref()
+                .expect("pool passes created at attach");
+            (passes.clear, passes.load, passes.text)
+        } else {
+            (
+                self.passes_off.clear,
+                self.passes_off.load,
+                self.passes_off.text,
+            )
+        };
+        let params = self::composition::TargetCreateParams {
+            ctx: &self.ctx,
+            rp_clear,
+            rp_load,
+            rp_text,
+            final_layout: if self.swapchain.is_some() {
+                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+            } else {
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+            },
+            format: self.effect_pool_format,
+            destroy_fb: self.destroy_framebuffer,
+        };
+        self::composition::planner::plan_layers(
+            &mut self.target_pool,
+            &mut self.retained_layers,
+            &params,
+            commands,
+            self.density,
+            self.logical,
+            self.physical,
+            self.frame_no,
+            shadow_mask_sizes,
+        )
     }
 
     /// Records one scene into `cmd` (already begun) against
@@ -8189,6 +8206,47 @@ mod tests {
         assert!(backend.composite_pipeline.is_some());
         assert!(backend.blur_pipeline.is_some());
         assert!(backend.text_pipeline.is_none());
+    }
+
+    /// Layers retained by one frame must not leave the next one
+    /// without targets, even when its pool holds only three.
+    #[test]
+    fn full_target_pool_is_reclaimed_before_failing() {
+        let mut backend = match GpuBackend::new(320, 200, Color(0, 0, 0), 1.0) {
+            Ok(backend) => backend,
+            Err(error) => {
+                assert!(
+                    !std::env::var("KAIRUX_STRICT_GPU").is_ok_and(|v| v != "0"),
+                    "Vulkan required for target pool test: {error:?}"
+                );
+                return;
+            }
+        };
+        backend.target_pool = self::composition::TargetPool::with_limits(16, 3 * 320 * 256 * 12);
+        let mut fonts = FontManager::new();
+        for frame in 0..6u8 {
+            let mut scene = vec![DrawCommand::Clear(Color(0, 0, 0))];
+            for layer in 0..2u8 {
+                scene.push(DrawCommand::BeginLayer {
+                    options: Default::default(),
+                    bounds: None,
+                });
+                scene.push(DrawCommand::FillRoundedRect {
+                    rect: RoundedRect {
+                        x: i128::from(layer) * 160,
+                        y: 0,
+                        width: 160,
+                        height: 200,
+                        radius: 0,
+                    },
+                    top: Color(frame, layer, 9),
+                    bottom: Color(frame, layer, 9),
+                });
+                scene.push(DrawCommand::EndLayer);
+            }
+            backend.execute(&scene, &mut fonts).unwrap();
+        }
+        assert!(backend.target_pool.total_bytes() <= backend.target_pool.max_bytes());
     }
 
     #[test]

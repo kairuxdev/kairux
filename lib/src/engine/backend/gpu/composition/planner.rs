@@ -30,7 +30,9 @@ pub(crate) const NO_ENTRY: usize = usize::MAX;
 /// entry kept InUse across frames. Only filterless,
 /// backdrop-free layer contents are eligible (blur/shadow
 /// filters rewrite the entry in place; backdrop reads
-/// the destination). Bounded to 32 entries.
+/// the destination). Bounded to 32 entries and half of the
+/// pool memory: these entries stay checked out, so the rest
+/// is what new layers can use.
 #[derive(Default)]
 pub(crate) struct RetainedLayers {
     map: std::collections::HashMap<(u64, u32, u32, u32), usize>,
@@ -47,6 +49,10 @@ impl RetainedLayers {
         self.map.len()
     }
 
+    fn bytes(&self, pool: &TargetPool) -> usize {
+        self.map.values().map(|idx| pool.get(*idx).bytes).sum()
+    }
+
     fn lookup(
         &mut self,
         pool: &mut TargetPool,
@@ -57,10 +63,7 @@ impl RetainedLayers {
         frame: u64,
     ) -> Option<usize> {
         let idx = *self.map.get(&(hash, w, h, format))?;
-        if idx >= pool.entry_count() {
-            return None;
-        }
-        let entry = pool.get(idx);
+        let entry = pool.try_get(idx)?;
         if entry.width != w || entry.height != h || entry.format != format {
             return None;
         }
@@ -96,11 +99,11 @@ impl RetainedLayers {
             pool.release(old, frame);
         }
         self.map.insert(key, entry_idx);
-        while self.map.len() > 32 {
+        while self.map.len() > 32 || self.bytes(pool) > pool.max_bytes() / 2 {
             let victim = self
                 .map
                 .iter()
-                .filter(|(_, idx)| !in_use_now.contains(idx))
+                .filter(|(_, idx)| **idx != entry_idx && !in_use_now.contains(idx))
                 .min_by_key(|(_, idx)| (pool.get(**idx).last_used, **idx))
                 .map(|(k, idx)| (*k, *idx));
             let Some((victim_key, victim_idx)) = victim else {

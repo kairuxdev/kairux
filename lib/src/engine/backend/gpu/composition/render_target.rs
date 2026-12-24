@@ -120,7 +120,11 @@ pub(crate) struct TargetCreateParams<'a> {
 }
 
 pub(crate) struct TargetPool {
-    entries: Vec<PoolTarget>,
+    /// Slots addressed by index. An evicted entry leaves an
+    /// empty slot instead of shifting the rest: plans, open
+    /// layers and the retained-layer map hold these indices
+    /// across evictions.
+    slots: Vec<Option<PoolTarget>>,
     allocated: u64,
     reused: u64,
     destroyed: u64,
@@ -138,7 +142,7 @@ impl TargetPool {
     /// Pool with explicit caps (Phase 05E.0 budget).
     pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
-            entries: Vec::new(),
+            slots: Vec::new(),
             allocated: 0,
             reused: 0,
             destroyed: 0,
@@ -156,20 +160,26 @@ impl TargetPool {
         self.reused
     }
 
+    fn entries(&self) -> impl Iterator<Item = &PoolTarget> {
+        self.slots.iter().flatten()
+    }
+
+    fn entries_mut(&mut self) -> impl Iterator<Item = &mut PoolTarget> {
+        self.slots.iter_mut().flatten()
+    }
+
     pub(crate) fn active_count(&self) -> usize {
-        self.entries
-            .iter()
+        self.entries()
             .filter(|e| e.state == TargetState::InUse)
             .count()
     }
 
-    pub(crate) fn entry_count(&self) -> usize {
-        self.entries.len()
+    fn entry_count(&self) -> usize {
+        self.entries().count()
     }
 
     fn bytes_where(&self, keep: impl Fn(TargetState) -> bool) -> usize {
-        self.entries
-            .iter()
+        self.entries()
             .filter(|e| keep(e.state))
             .map(|e| e.bytes)
             .sum()
@@ -188,22 +198,40 @@ impl TargetPool {
     }
 
     pub(crate) fn total_bytes(&self) -> usize {
-        self.entries.iter().map(|e| e.bytes).sum()
+        self.entries().map(|e| e.bytes).sum()
+    }
+
+    /// Entry at a slot, or `None` once it was evicted.
+    pub(crate) fn try_get(&self, idx: usize) -> Option<&PoolTarget> {
+        self.slots.get(idx)?.as_ref()
     }
 
     pub(crate) fn get(&self, idx: usize) -> &PoolTarget {
-        &self.entries[idx]
+        self.try_get(idx).expect("checked-out target slot")
     }
 
     pub(crate) fn get_mut(&mut self, idx: usize) -> &mut PoolTarget {
-        &mut self.entries[idx]
+        self.slots[idx].as_mut().expect("checked-out target slot")
+    }
+
+    pub(crate) fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    /// Makes every entry Free, checked out ones included. Only
+    /// safe with the device idle and no plan or retained layer
+    /// holding an index.
+    pub(crate) fn reclaim_all(&mut self) {
+        for entry in self.entries_mut() {
+            entry.state = TargetState::Free;
+        }
     }
 
     /// Moves every retirement back to Free. Only safe
     /// when the device is known idle for all prior work
     /// (offscreen prepare runs after the fence wait).
     pub(crate) fn sweep_all_retired(&mut self) {
-        for entry in &mut self.entries {
+        for entry in self.entries_mut() {
             if matches!(entry.state, TargetState::Retired(_)) {
                 entry.state = TargetState::Free;
             }
@@ -213,7 +241,7 @@ impl TargetPool {
     /// Moves due retirements back to Free. Called once per
     /// prepare phase with the current frame number.
     pub(crate) fn sweep(&mut self, frame: u64) {
-        for entry in &mut self.entries {
+        for entry in self.entries_mut() {
             if let TargetState::Retired(ready) = entry.state
                 && frame >= ready
             {
@@ -238,56 +266,70 @@ impl TargetPool {
         self.sweep(frame);
         let (width, height) = (bucket_dim(width), bucket_dim(height));
         let want_bytes = entry_bytes(width, height);
-        if let Some(idx) = self.entries.iter().position(|e| {
-            e.state == TargetState::Free
-                && e.width == width
-                && e.height == height
-                && e.format == params.format
+        if let Some((idx, entry)) = self.slots.iter_mut().enumerate().find_map(|(idx, slot)| {
+            let entry = slot.as_mut()?;
+            (entry.state == TargetState::Free
+                && entry.width == width
+                && entry.height == height
+                && entry.format == params.format)
+                .then_some((idx, entry))
         }) {
-            let entry = &mut self.entries[idx];
             entry.state = TargetState::InUse;
             entry.last_used = frame;
             self.reused += 1;
             return Ok(idx);
         }
         self.reuse_misses += 1;
-        // Make room: evict Free entries (largest first)
-        // until the new entry fits both caps.
-        while self.entries.len() >= self.max_entries
-            || self.total_bytes() + want_bytes > self.max_bytes
-        {
-            let Some(victim) = self
-                .entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.state == TargetState::Free)
-                .max_by_key(|(_, e)| e.bytes)
-                .map(|(i, _)| i)
-            else {
-                break;
-            };
-            self.entries.remove(victim);
-            self.destroyed += 1;
-        }
-        if self.entries.len() >= self.max_entries
-            || self.total_bytes() + want_bytes > self.max_bytes
-        {
+        if !self.make_room(want_bytes) {
             return Err(GpuError::Unsupported(format!(
                 "render target pool exhausted ({width}x{height}, {} entries, {} bytes)",
-                self.entries.len(),
+                self.entry_count(),
                 self.total_bytes()
             )));
         }
         let entry = create_entry(params, width, height, frame)?;
-        self.entries.push(entry);
         self.allocated += 1;
-        Ok(self.entries.len() - 1)
+        Ok(self.insert(entry))
+    }
+
+    /// Evicts Free entries (largest first) until a new entry
+    /// of `want_bytes` fits both caps. Returns whether it fits.
+    fn make_room(&mut self, want_bytes: usize) -> bool {
+        while self.entry_count() >= self.max_entries
+            || self.total_bytes() + want_bytes > self.max_bytes
+        {
+            let victim = self
+                .slots
+                .iter_mut()
+                .filter(|slot| slot.as_ref().is_some_and(|e| e.state == TargetState::Free))
+                .max_by_key(|slot| slot.as_ref().map(|e| e.bytes));
+            let Some(victim) = victim else {
+                return false;
+            };
+            *victim = None;
+            self.destroyed += 1;
+        }
+        true
+    }
+
+    /// Stores an entry in the first empty slot, or a new one.
+    fn insert(&mut self, entry: PoolTarget) -> usize {
+        match self.slots.iter().position(Option::is_none) {
+            Some(idx) => {
+                self.slots[idx] = Some(entry);
+                idx
+            }
+            None => {
+                self.slots.push(Some(entry));
+                self.slots.len() - 1
+            }
+        }
     }
 
     /// Releases a checked-out target; it becomes reusable
     /// at `frame + RETIRE_FRAMES`.
     pub(crate) fn release(&mut self, idx: usize, frame: u64) {
-        let entry = &mut self.entries[idx];
+        let entry = self.get_mut(idx);
         if entry.state == TargetState::InUse {
             entry.state = TargetState::Retired(frame + RETIRE_FRAMES);
             entry.last_used = frame;
@@ -297,8 +339,8 @@ impl TargetPool {
     /// Drops every entry. Caller must have idled the
     /// device (attach / swapchain recreation / drop).
     pub(crate) fn clear_all(&mut self) {
-        self.destroyed += self.entries.len() as u64;
-        self.entries.clear();
+        self.destroyed += self.entry_count() as u64;
+        self.slots.clear();
     }
 
     pub(crate) fn destroyed(&self) -> u64 {
@@ -459,7 +501,7 @@ mod tests {
     #[test]
     fn retirement_sweep_respects_frame_plus_three() {
         let mut pool = TargetPool::new();
-        pool.entries.push(fake_entry(100, TargetState::InUse));
+        pool.insert(fake_entry(100, TargetState::InUse));
         pool.release(0, 10);
         assert_eq!(pool.bytes_pending(), 100);
         pool.sweep(12);
@@ -467,5 +509,29 @@ mod tests {
         pool.sweep(13);
         assert_eq!(pool.bytes_retained(), 100, "free at frame+3");
         assert_eq!(pool.bytes_pending(), 0);
+    }
+
+    /// Retained layers and open plans keep slot indices, so an
+    /// eviction must not move any other entry.
+    #[test]
+    fn eviction_keeps_the_index_of_other_targets() {
+        let mut pool = TargetPool::with_limits(3, 1000);
+        let small = pool.insert(fake_entry(100, TargetState::Free));
+        let large = pool.insert(fake_entry(300, TargetState::Free));
+        let pinned = pool.insert(fake_entry(200, TargetState::InUse));
+
+        assert!(pool.make_room(500));
+        assert!(pool.try_get(large).is_none(), "largest free one goes");
+        assert_eq!(pool.get(small).bytes, 100);
+        assert_eq!(pool.get(pinned).bytes, 200);
+        assert_eq!(pool.entry_count(), 2);
+        assert_eq!(pool.destroyed(), 1);
+
+        assert_eq!(pool.insert(fake_entry(400, TargetState::InUse)), large);
+        assert_eq!(pool.get(pinned).bytes, 200);
+        pool.release(pinned, 5);
+        assert_eq!(pool.bytes_pending(), 200);
+        assert!(!pool.make_room(900), "used targets are never evicted");
+        assert_eq!(pool.get(large).bytes, 400);
     }
 }
