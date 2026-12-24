@@ -37,6 +37,8 @@ pub(crate) struct DeviceInfo {
     /// example, reports zero features for D24S8, so the
     /// format must never be assumed).
     pub(crate) depth_stencil_format: u32,
+    /// Color and depth attachments can have four samples.
+    pub(crate) msaa_4x: bool,
     /// Queried compute limits (KMF.8A dispatch safety).
     pub(crate) max_compute_workgroup_count: [u32; 3],
     pub(crate) max_compute_workgroup_invocations: u32,
@@ -195,6 +197,7 @@ fn read_properties(
     [u32; 3],
     u32,
     [u32; 3],
+    bool,
 ) {
     let mut buffer = vec![0u8; 1024];
     // SAFETY: buffer is sized well above the spec-fixed
@@ -233,6 +236,9 @@ fn read_properties(
         read_u32(296 + 240),
         read_u32(296 + 244),
     ];
+    // framebuffer{Color,Depth,Stencil}SampleCounts at limits
+    // offsets 376, 380 and 384 (offsetof-verified).
+    let samples = read_u32(296 + 376) & read_u32(296 + 380) & read_u32(296 + 384);
     // timestampPeriod at limits+424 (offsetof-verified;
     // limits starts at 296 inside the properties struct).
     let timestamp_period = f32::from_le_bytes(buffer[720..724].try_into().unwrap_or([0; 4]));
@@ -247,6 +253,7 @@ fn read_properties(
         compute_count,
         compute_invocations,
         compute_size,
+        samples & VK_SAMPLE_COUNT_4_BIT != 0,
     )
 }
 
@@ -535,6 +542,7 @@ impl VulkanContext {
                 compute_count,
                 compute_invocations,
                 compute_size,
+                msaa_4x,
             ) = read_properties(get_props, physical);
             if std::env::var_os("KAIRUX_VULKAN_DEBUG").is_some() {
                 eprintln!(
@@ -604,6 +612,7 @@ impl VulkanContext {
                 queue_family: queue_family as u32,
                 max_image_dimension_2d: max_dim_2d,
                 depth_stencil_format,
+                msaa_4x,
                 max_compute_workgroup_count: compute_count,
                 max_compute_workgroup_invocations: compute_invocations,
                 compute_supported: families[queue_family].queue_flags & VK_QUEUE_COMPUTE_BIT != 0,

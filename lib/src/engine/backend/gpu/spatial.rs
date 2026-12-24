@@ -103,8 +103,9 @@ impl SpatialMeshGpu {
 /// What every spatial target shares: the render pass, the
 /// push-constant layout and one pipeline per front face
 /// (CCW for `det >= 0` models, CW for reflections; the
-/// vertex shader turns y down). Viewport and scissor are dynamic, so no extent appears here and
-/// a resize builds none of this again.
+/// vertex shader turns y down). Viewport and scissor are
+/// dynamic, so no extent appears here and a resize builds
+/// none of this again. There is one for each sample count.
 pub(crate) struct SpatialPipelines {
     render_pass: VkRenderPass,
     layout: VkPipelineLayout,
@@ -176,8 +177,11 @@ struct SpatialPass {
 /// on it across frames; views of one frame never share it.
 pub(crate) struct SpatialTargetGpu {
     id: u64,
+    /// Picture the 2D passes sample.
     color: GpuImage,
     depth: GpuImage,
+    /// Four samples a pixel, averaged into `color`.
+    multisampled: Option<GpuImage>,
     framebuffer: VkFramebuffer,
     width: u32,
     height: u32,
@@ -193,7 +197,15 @@ pub(crate) struct SpatialTargetGpu {
 
 impl SpatialTargetGpu {
     fn bytes(&self) -> usize {
-        self.color.bytes + self.depth.bytes
+        self.color.bytes + self.depth.bytes + self.multisampled.as_ref().map_or(0, |i| i.bytes)
+    }
+
+    fn samples(&self) -> u32 {
+        if self.multisampled.is_some() {
+            VK_SAMPLE_COUNT_4_BIT
+        } else {
+            VK_SAMPLE_COUNT_1_BIT
+        }
     }
 }
 
@@ -239,7 +251,8 @@ pub struct SpatialGpuDiagnostics {
 pub(crate) struct SpatialGpuState {
     meshes: HashMap<SpatialMeshKey, SpatialMeshGpu>,
     retired: Vec<(u64, SpatialMeshGpu)>,
-    pipelines: Option<SpatialPipelines>,
+    /// Without and with multisampling.
+    pipelines: [Option<SpatialPipelines>; 2],
     targets: Vec<SpatialTargetGpu>,
     next_target: u64,
     /// Views of this frame whose picture changed.
@@ -327,7 +340,7 @@ impl GpuBackend {
             for target in std::mem::take(&mut self.spatial.targets) {
                 self.spatial.retired_targets.push((frame, target));
             }
-            self.spatial.pipelines = None;
+            self.spatial.pipelines = [None, None];
             self.spatial.device_token = token;
         }
     }
@@ -638,7 +651,9 @@ impl GpuBackend {
         let depth_format = self
             .spatial
             .pipelines
-            .as_ref()
+            .iter()
+            .flatten()
+            .next()
             .map_or(0, |p| p.depth_format);
         SpatialGpuDiagnostics {
             meshes: self.spatial.meshes.len(),
@@ -688,19 +703,40 @@ impl GpuBackend {
             )));
         }
         let frame = self.frame_no;
-        if let Some(free) = self
+        let free = self
             .spatial
             .targets
-            .iter_mut()
+            .iter()
             .filter(|t| t.width == width && t.height == height && t.last_used < frame)
-            .max_by_key(|t| t.last_used)
+            .max_by_key(|t| (t.samples(), t.last_used))
+            .map(|t| (t.id, t.samples()));
+        // Smooth edges when they fit, plain ones otherwise. A
+        // plain target that is free is only replaced when no
+        // other has to go, so that views do not take turns
+        // evicting each other.
+        let budget = self.budget.spatial_target_bytes;
+        let kept: usize = self
+            .spatial
+            .targets
+            .iter()
+            .filter(|t| free.is_some() || t.last_used == frame)
+            .map(SpatialTargetGpu::bytes)
+            .sum();
+        let smooth = self.spatial_estimate(width, height, VK_SAMPLE_COUNT_4_BIT);
+        let samples = if self.ctx.info.msaa_4x && kept + smooth <= budget {
+            VK_SAMPLE_COUNT_4_BIT
+        } else {
+            VK_SAMPLE_COUNT_1_BIT
+        };
+        if let Some((id, held)) = free
+            && held >= samples
         {
-            free.last_used = frame;
-            return Ok(free.id);
+            let target = self.spatial.targets.iter_mut().find(|t| t.id == id);
+            target.expect("just found").last_used = frame;
+            return Ok(id);
         }
-        self.spatial_ensure_pipelines()?;
-        // Color and depth take at most 4 and 8 bytes a pixel.
-        let incoming = width as usize * height as usize * 12;
+        self.spatial_ensure_pipelines(samples)?;
+        let incoming = self.spatial_estimate(width, height, samples);
         self.spatial_trim_targets(incoming);
         let live: usize = self
             .spatial
@@ -708,12 +744,12 @@ impl GpuBackend {
             .iter()
             .map(SpatialTargetGpu::bytes)
             .sum();
-        if live + incoming > self.budget.spatial_target_bytes {
+        if live + incoming > budget {
             return Err(GpuError::Unsupported(format!(
                 "spatial target {width}x{height} does not fit in the target budget"
             )));
         }
-        let mut built = self.spatial_create_target(width, height)?;
+        let mut built = self.spatial_create_target(width, height, samples)?;
         built.last_used = frame;
         self.spatial.next_target += 1;
         built.id = self.spatial.next_target;
@@ -757,36 +793,77 @@ impl GpuBackend {
         }
     }
 
+    /// Bytes a target takes: the picture, and color and depth
+    /// for each sample (depth of at most 8 bytes).
+    fn spatial_estimate(&self, width: u32, height: u32, samples: u32) -> usize {
+        let depth = if select_spatial_depth_format(&self.ctx).1 {
+            8
+        } else {
+            4
+        };
+        let bytes = if samples == VK_SAMPLE_COUNT_1_BIT {
+            4 + depth
+        } else {
+            4 + (4 + depth) * samples as usize
+        };
+        width as usize * height as usize * bytes
+    }
+
+    fn spatial_pipelines(&self, samples: u32) -> Option<&SpatialPipelines> {
+        self.spatial.pipelines[usize::from(samples != VK_SAMPLE_COUNT_1_BIT)].as_ref()
+    }
+
     fn spatial_target(&self, id: u64) -> Option<&SpatialTargetGpu> {
         self.spatial.targets.iter().find(|t| t.id == id)
     }
 
-    fn spatial_create_target(&self, width: u32, height: u32) -> GpuResult<SpatialTargetGpu> {
+    fn spatial_create_target(
+        &self,
+        width: u32,
+        height: u32,
+        samples: u32,
+    ) -> GpuResult<SpatialTargetGpu> {
         let ctx = &self.ctx;
         let pipelines = self
-            .spatial
-            .pipelines
-            .as_ref()
+            .spatial_pipelines(samples)
             .expect("ensured by the caller");
         let color = GpuImage::create_color_target(ctx, width, height)?;
-        let depth = GpuImage::create_spatial_depth_target(
+        let depth = GpuImage::create_transient_attachment(
             ctx,
             width,
             height,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
             pipelines.depth_format,
-            pipelines.has_stencil,
+            if pipelines.has_stencil {
+                VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
+            } else {
+                VK_IMAGE_ASPECT_DEPTH_BIT
+            },
+            samples,
         )?;
-        let framebuffer = create_framebuffer(
-            ctx,
-            pipelines.render_pass,
-            &[color.view, depth.view],
-            width,
-            height,
-        )?;
+        let multisampled = if samples == VK_SAMPLE_COUNT_1_BIT {
+            None
+        } else {
+            Some(GpuImage::create_transient_attachment(
+                ctx,
+                width,
+                height,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                VK_FORMAT_R8G8B8A8_UNORM,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                samples,
+            )?)
+        };
+        let views = match &multisampled {
+            Some(image) => vec![image.view, depth.view, color.view],
+            None => vec![color.view, depth.view],
+        };
+        let framebuffer = create_framebuffer(ctx, pipelines.render_pass, &views, width, height)?;
         Ok(SpatialTargetGpu {
             id: 0,
             color,
             depth,
+            multisampled,
             framebuffer,
             width,
             height,
@@ -799,8 +876,8 @@ impl GpuBackend {
     }
 
     /// Builds what all targets share on first spatial use.
-    fn spatial_ensure_pipelines(&mut self) -> GpuResult<()> {
-        if self.spatial.pipelines.is_some() {
+    fn spatial_ensure_pipelines(&mut self, samples: u32) -> GpuResult<()> {
+        if self.spatial_pipelines(samples).is_some() {
             return Ok(());
         }
         let ctx = &self.ctx;
@@ -821,7 +898,8 @@ impl GpuBackend {
         };
         // SAFETY: stack create-infos; checked results.
         unsafe {
-            let color_desc = VkAttachmentDescription {
+            let resolves = samples != VK_SAMPLE_COUNT_1_BIT;
+            let picture = VkAttachmentDescription {
                 flags: 0,
                 format: VK_FORMAT_R8G8B8A8_UNORM,
                 samples: VK_SAMPLE_COUNT_1_BIT,
@@ -836,23 +914,37 @@ impl GpuBackend {
             let depth_desc = VkAttachmentDescription {
                 flags: 0,
                 format: depth_format,
-                samples: VK_SAMPLE_COUNT_1_BIT,
+                samples,
                 load_op: VK_ATTACHMENT_LOAD_OP_CLEAR,
-                store_op: VK_ATTACHMENT_STORE_OP_STORE,
+                store_op: VK_ATTACHMENT_STORE_OP_DONT_CARE,
                 stencil_load_op: if has_stencil {
                     VK_ATTACHMENT_LOAD_OP_CLEAR
                 } else {
                     VK_ATTACHMENT_LOAD_OP_DONT_CARE
                 },
-                stencil_store_op: if has_stencil {
-                    VK_ATTACHMENT_STORE_OP_STORE
-                } else {
-                    VK_ATTACHMENT_STORE_OP_DONT_CARE
-                },
+                stencil_store_op: VK_ATTACHMENT_STORE_OP_DONT_CARE,
                 initial_layout: VK_IMAGE_LAYOUT_UNDEFINED,
                 final_layout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             };
-            let attachments = [color_desc, depth_desc];
+            let drawn = VkAttachmentDescription {
+                samples,
+                store_op: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                final_layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                ..picture
+            };
+            let resolved = VkAttachmentDescription {
+                load_op: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                ..picture
+            };
+            let attachments = if resolves {
+                [drawn, depth_desc, resolved]
+            } else {
+                [picture, depth_desc, resolved]
+            };
+            let resolve_ref = VkAttachmentReference {
+                attachment: 2,
+                layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            };
             let color_ref = VkAttachmentReference {
                 attachment: 0,
                 layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -868,7 +960,7 @@ impl GpuBackend {
                 p_input_attachments: ptr::null(),
                 color_attachment_count: 1,
                 p_color_attachments: &color_ref,
-                p_resolve_attachments: ptr::null(),
+                p_resolve_attachments: if resolves { &resolve_ref } else { ptr::null() },
                 p_depth_stencil_attachment: &depth_ref,
                 preserve_attachment_count: 0,
                 p_preserve_attachments: ptr::null(),
@@ -902,7 +994,7 @@ impl GpuBackend {
                 s_type: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
                 p_next: ptr::null(),
                 flags: 0,
-                attachment_count: 2,
+                attachment_count: if resolves { 3 } else { 2 },
                 p_attachments: attachments.as_ptr(),
                 subpass_count: 1,
                 p_subpasses: &subpass,
@@ -943,6 +1035,7 @@ impl GpuBackend {
                 built.layout,
                 front_face,
                 VK_CULL_MODE_BACK_BIT,
+                samples,
             )
         };
         let cw = create(VK_FRONT_FACE_CLOCKWISE);
@@ -957,7 +1050,7 @@ impl GpuBackend {
         if let Some(error) = failed {
             return Err(error);
         }
-        self.spatial.pipelines = Some(built);
+        self.spatial.pipelines[usize::from(samples != VK_SAMPLE_COUNT_1_BIT)] = Some(built);
         Ok(())
     }
 
@@ -974,6 +1067,7 @@ impl GpuBackend {
         layout: VkPipelineLayout,
         front_face: u32,
         cull_mode: VkFlags,
+        samples: u32,
     ) -> GpuResult<VkPipeline> {
         // SAFETY: same pattern as GpuPipeline::create.
         unsafe {
@@ -1072,7 +1166,7 @@ impl GpuBackend {
                 s_type: VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
                 p_next: ptr::null(),
                 flags: 0,
-                rasterization_samples: VK_SAMPLE_COUNT_1_BIT,
+                rasterization_samples: samples,
                 sample_shading_enable: VK_FALSE,
                 min_sample_shading: 1.0,
                 p_sample_mask: ptr::null(),
@@ -1256,7 +1350,9 @@ impl GpuBackend {
         unsafe {
             let lib = &self.ctx.lib;
             let target = self.spatial_target(target_id).expect("acquired above");
-            let pipelines = self.spatial.pipelines.as_ref().expect("acquired above");
+            let pipelines = self
+                .spatial_pipelines(target.samples())
+                .expect("acquired above");
             let extent = VkExtent2D {
                 width: target.width,
                 height: target.height,
@@ -1783,7 +1879,7 @@ mod tests {
         let still = backend.spatial_acquire_target(64, 64).unwrap();
         assert_ne!(moving, still, "views of one frame never share a target");
         let pipelines = |b: &GpuBackend| {
-            let p = b.spatial.pipelines.as_ref().unwrap();
+            let p = b.spatial.pipelines.iter().flatten().next().unwrap();
             (p.render_pass as usize, p.cw as usize, p.ccw as usize)
         };
         let built = pipelines(&backend);
@@ -1802,12 +1898,23 @@ mod tests {
         // Older frames give way to the budget; this one does not.
         backend.frame_no = 13;
         backend.spatial_acquire_target(32, 32).unwrap();
-        backend.budget.spatial_target_bytes = 128 * 128 * 12;
+        backend.budget.spatial_target_bytes =
+            backend.spatial_estimate(128, 128, VK_SAMPLE_COUNT_1_BIT);
         let big = backend.spatial_acquire_target(128, 128);
         assert!(big.is_err(), "the 32x32 view of this frame is in use");
         backend.frame_no = 14;
-        backend.spatial_acquire_target(128, 128).unwrap();
+        let plain = backend.spatial_acquire_target(128, 128).unwrap();
         assert_eq!(backend.spatial.targets.len(), 1);
+        let samples = |b: &GpuBackend, id| b.spatial_target(id).unwrap().samples();
+        assert_eq!(samples(&backend, plain), 1, "four samples do not fit");
+
+        // With room to spare the same view gets smooth edges.
+        backend.frame_no = 15;
+        backend.budget.spatial_target_bytes = 512 << 20;
+        let smooth = backend.spatial_acquire_target(128, 128).unwrap();
+        assert_eq!(samples(&backend, smooth), 4);
+        backend.frame_no = 16;
+        assert_eq!(backend.spatial_acquire_target(128, 128).unwrap(), smooth);
 
         // Views that left the screen release their memory.
         backend.frame_no += SPATIAL_TARGET_IDLE_FRAMES + 1;

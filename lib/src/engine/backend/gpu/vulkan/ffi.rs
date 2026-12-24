@@ -166,6 +166,7 @@ pub(crate) const VK_FORMAT_R32G32B32_SFLOAT: u32 = 106;
 pub(crate) const VK_FORMAT_D16_UNORM_S8_UINT: u32 = 128;
 pub(crate) const VK_FORMAT_D32_SFLOAT_S8_UINT: u32 = 130;
 pub(crate) const VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT: VkFlags = 0x0000_0200;
+pub(crate) const VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT: VkFlags = 0x0000_0040;
 pub(crate) const VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT: VkFlags = 0x0000_0080;
 pub(crate) const VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: u32 = 10;
 pub(crate) const VK_FORMAT_R32_SFLOAT: u32 = 100;
@@ -178,6 +179,7 @@ pub(crate) const VK_IMAGE_TILING_OPTIMAL: u32 = 0;
 pub(crate) const VK_IMAGE_VIEW_TYPE_2D: u32 = 1;
 pub(crate) const VK_IMAGE_ASPECT_COLOR_BIT: VkFlags = 0x0000_0001;
 pub(crate) const VK_SAMPLE_COUNT_1_BIT: u32 = 0x0000_0001;
+pub(crate) const VK_SAMPLE_COUNT_4_BIT: u32 = 0x0000_0004;
 
 pub(crate) const VK_IMAGE_USAGE_TRANSFER_SRC_BIT: VkFlags = 0x0000_0001;
 pub(crate) const VK_IMAGE_USAGE_TRANSFER_DST_BIT: VkFlags = 0x0000_0002;
@@ -203,6 +205,7 @@ pub(crate) const VK_SUBPASS_EXTERNAL: u32 = 0xFFFF_FFFF;
 pub(crate) const VK_QUEUE_GRAPHICS_BIT: VkFlags = 0x0000_0001;
 
 pub(crate) const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: VkFlags = 0x0000_0001;
+pub(crate) const VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT: VkFlags = 0x0000_0010;
 pub(crate) const VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT: VkFlags = 0x0000_0002;
 pub(crate) const VK_MEMORY_PROPERTY_HOST_COHERENT_BIT: VkFlags = 0x0000_0004;
 pub(crate) const VK_MEMORY_PROPERTY_HOST_CACHED_BIT: VkFlags = 0x0000_0008;
@@ -1353,6 +1356,7 @@ mod abi_tests {
         assert_eq!(VK_IMAGE_USAGE_SAMPLED_BIT, 0x4);
         assert_eq!(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0x10);
         assert_eq!(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0x20);
+        assert_eq!(VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, 0x40);
         assert_eq!(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, 0x80);
         assert_eq!(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, 0x1);
         assert_eq!(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, 0x80);

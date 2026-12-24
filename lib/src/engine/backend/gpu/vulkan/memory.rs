@@ -241,6 +241,7 @@ impl GpuImage {
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             VK_FORMAT_R8G8B8A8_UNORM,
             VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_SAMPLE_COUNT_1_BIT,
         )
     }
 
@@ -259,34 +260,38 @@ impl GpuImage {
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             ctx.info.depth_stencil_format,
             VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
+            VK_SAMPLE_COUNT_1_BIT,
         )
     }
 
-    /// Depth-only (or depth+stencil fallback) target for
-    /// the KGA.2 spatial render target. The caller selects
-    /// the format by capability probe (see
-    /// `gpu::spatial`); aspect matches the selection.
-    pub(crate) fn create_spatial_depth_target(
+    /// Attachment of the 3D views that only their render pass
+    /// uses. Tile-based GPUs can keep it out of memory.
+    pub(crate) fn create_transient_attachment(
         ctx: &VulkanContext,
         width: u32,
         height: u32,
+        usage: VkFlags,
         format: u32,
-        has_stencil: bool,
+        aspect: VkFlags,
+        samples: u32,
     ) -> GpuResult<Self> {
-        let aspect = if has_stencil {
-            VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
-        } else {
-            VK_IMAGE_ASPECT_DEPTH_BIT
+        let create = |memory_flags| {
+            Self::create_with_usage(
+                ctx,
+                width,
+                height,
+                usage | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
+                memory_flags,
+                format,
+                aspect,
+                samples,
+            )
         };
-        Self::create_with_usage(
-            ctx,
-            width,
-            height,
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-            format,
-            aspect,
-        )
+        let lazy = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+        match create(lazy) {
+            Err(GpuError::Unsupported(_)) => create(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+            result => result,
+        }
     }
 
     /// Color scratch copy of the current target: holds a
@@ -312,6 +317,7 @@ impl GpuImage {
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             format,
             VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_SAMPLE_COUNT_1_BIT,
         )
     }
 
@@ -329,6 +335,7 @@ impl GpuImage {
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             VK_FORMAT_R8_UNORM,
             VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_SAMPLE_COUNT_1_BIT,
         )
     }
 
@@ -342,9 +349,11 @@ impl GpuImage {
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             VK_FORMAT_R8G8B8A8_UNORM,
             VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_SAMPLE_COUNT_1_BIT,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_with_usage(
         ctx: &VulkanContext,
         width: u32,
@@ -353,6 +362,7 @@ impl GpuImage {
         memory_flags: VkFlags,
         format: u32,
         aspect_mask: VkFlags,
+        samples: u32,
     ) -> GpuResult<Self> {
         // SAFETY: as GpuBuffer::create; partial failures
         // destroy in reverse order.
@@ -372,7 +382,7 @@ impl GpuImage {
                 },
                 mip_levels: 1,
                 array_layers: 1,
-                samples: VK_SAMPLE_COUNT_1_BIT,
+                samples,
                 tiling: VK_IMAGE_TILING_OPTIMAL,
                 usage,
                 sharing_mode: 0,

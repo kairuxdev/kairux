@@ -266,6 +266,46 @@ fn only_views_that_changed_are_drawn_again() {
     assert_px!(gpu, 180, 80, RED);
 }
 
+#[test]
+fn edges_are_smooth() {
+    let Some(mut gpu) = common::gpu_frame(200, 200, BACK, "smooth 3D edges") else {
+        return;
+    };
+    let mut meshes = SpatialResources::new();
+    let mesh = meshes.insert(fixtures::triangle()).unwrap();
+    let mut scene = SpatialScene::new();
+    let id = scene
+        .add_instance(
+            &meshes,
+            mesh,
+            Affine3D::from_scale(Vec3::new(2.3, 3.1, 1.0)),
+            true,
+        )
+        .unwrap();
+    scene.set_color(id, RED);
+    let view = SpatialView::new(meshes, scene, camera(0.0)).size(100, 100);
+    gpu.render(&placed(view.build())).unwrap();
+    // Every row crosses a slanted edge of the triangle. Four
+    // samples give three steps between the two colors.
+    let mixed = (60..120)
+        .flat_map(|y| (40..140).map(move |x| (x, y)))
+        .map(|(x, y)| at(&gpu, x, y))
+        .filter(|c| !close(*c, RED) && !close(*c, BACK));
+    let mut steps: Vec<u8> = mixed
+        .inspect(|c| {
+            // A mix of both, with no dark or light fringe.
+            let part = f32::from(c.0 - BACK.0) / f32::from(RED.0 - BACK.0);
+            let green = f32::from(BACK.1) + part * (f32::from(RED.1) - f32::from(BACK.1));
+            assert!((f32::from(c.1) - green).abs() <= 3.0, "{c:?}");
+        })
+        .map(|c| c.0)
+        .collect();
+    assert!(steps.len() > 40, "{} mixed pixels", steps.len());
+    steps.sort_unstable();
+    steps.dedup();
+    assert_eq!(steps.len(), 3, "{steps:?}");
+}
+
 struct Orbit;
 
 impl Application for Orbit {
