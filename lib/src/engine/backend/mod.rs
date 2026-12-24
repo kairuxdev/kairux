@@ -57,6 +57,10 @@ enum NativeSurfaceKind {
         display: *mut std::os::raw::c_void,
         window: u64,
     },
+    Wayland {
+        display: *mut std::os::raw::c_void,
+        surface: *mut std::os::raw::c_void,
+    },
     Android {
         window: *mut std::os::raw::c_void,
         offset_x: i32,
@@ -94,6 +98,28 @@ impl NativeSurface {
         }
     }
 
+    /// Creates a Wayland surface handle
+    /// (`VK_KHR_wayland_surface`).
+    ///
+    /// # Safety
+    ///
+    /// - `display` must be a live `wl_display*` and `surface`
+    ///   a `wl_surface*` of that connection, with a role
+    ///   whose first configure was acknowledged and without
+    ///   buffers attached by the host.
+    /// - Both must outlive the attachment: until
+    ///   `Frame::clear_native_surface`, or until the owning
+    ///   frame is dropped.
+    pub unsafe fn wayland(
+        display: *mut std::os::raw::c_void,
+        surface: *mut std::os::raw::c_void,
+    ) -> Self {
+        debug_assert!(!display.is_null() && !surface.is_null());
+        Self {
+            kind: NativeSurfaceKind::Wayland { display, surface },
+        }
+    }
+
     /// Creates an Android surface handle
     /// (`VK_KHR_android_surface`).
     ///
@@ -128,7 +154,17 @@ impl NativeSurface {
     pub(crate) fn xlib_parts(&self) -> Option<(*mut std::os::raw::c_void, u64)> {
         match self.kind {
             NativeSurfaceKind::Xlib { display, window } => Some((display, window)),
-            NativeSurfaceKind::Android { .. } => None,
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn wayland_parts(
+        &self,
+    ) -> Option<(*mut std::os::raw::c_void, *mut std::os::raw::c_void)> {
+        match self.kind {
+            NativeSurfaceKind::Wayland { display, surface } => Some((display, surface)),
+            _ => None,
         }
     }
 
@@ -140,7 +176,7 @@ impl NativeSurface {
                 offset_x,
                 offset_y,
             } => Some((window, offset_x, offset_y)),
-            NativeSurfaceKind::Xlib { .. } => None,
+            _ => None,
         }
     }
 }

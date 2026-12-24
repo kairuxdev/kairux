@@ -362,31 +362,29 @@ impl VulkanContext {
                                 })
                             };
                             let has_surface = has(b"VK_KHR_surface\0");
-                            // Platform surface extension for
-                            // this target (05E.1): Xlib on
-                            // Linux, Android surface on
-                            // Android; elsewhere none.
+                            // Platform surface extensions for
+                            // this target. A Linux process
+                            // presents through either one,
+                            // depending on the session.
                             #[cfg(target_os = "linux")]
-                            let platform_ext = if has(b"VK_KHR_xlib_surface\0") {
-                                Some("VK_KHR_xlib_surface")
-                            } else {
-                                None
-                            };
+                            let platform_exts = [
+                                (&b"VK_KHR_xlib_surface\0"[..], "VK_KHR_xlib_surface"),
+                                (b"VK_KHR_wayland_surface\0", "VK_KHR_wayland_surface"),
+                            ];
                             #[cfg(target_os = "android")]
-                            let platform_ext = if has(b"VK_KHR_android_surface\0") {
-                                Some("VK_KHR_android_surface")
-                            } else {
-                                None
-                            };
+                            let platform_exts =
+                                [(&b"VK_KHR_android_surface\0"[..], "VK_KHR_android_surface")];
                             #[cfg(not(any(target_os = "linux", target_os = "android")))]
-                            let platform_ext: Option<&str> = None;
+                            let platform_exts: [(&[u8], &str); 0] = [];
                             if want_validation && has(b"VK_EXT_debug_utils\0") {
                                 ext_names.push(CString::new("VK_EXT_debug_utils").unwrap());
                             }
                             if has_surface {
                                 ext_names.push(CString::new("VK_KHR_surface").unwrap());
-                                if let Some(platform) = platform_ext {
-                                    ext_names.push(CString::new(platform).unwrap());
+                                for (_, platform) in
+                                    platform_exts.iter().filter(|(name, _)| has(name))
+                                {
+                                    ext_names.push(CString::new(*platform).unwrap());
                                     surface_supported = true;
                                 }
                             }

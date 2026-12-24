@@ -22,7 +22,7 @@ physical validation.
 | Clipboard provider | Implemented (M10.2): X11 CLIPBOARD owner serving TARGETS/UTF8_STRING/STRING in the event loop; bounded conversion with stashed-event replay | `platforms/linux/clipboard.rs` (live round-trip test on a real X server) |
 | System appearance | Incomplete (no host reporting found) | — |
 | Accessibility bridge (AT-SPI) | Deferred by design (A11Y-02) | internal semantics only |
-| Wayland native host | **Deferred** (X11 only; XWayland runs implicitly, unvalidated) | no Wayland code |
+| Wayland native host | Implemented; exercised in isolated niri (scale 1.5 and 2) and GNOME 51 (scale 1) sessions: CPU and Vulkan presentation, resize, wheel, keyboard and repeat, clipboard both ways, composition, compositor loss. Touch, touchpads, several monitors and other compositors are not validated; no client-side title bar, so GNOME falls back to X11; no drag and drop | `platforms/linux/wayland/` |
 | Fractional density | Implemented via host scale parameter | `run(runtime, scale)` |
 
 ### Windows (Win32 host, `platforms/windows/`)
@@ -218,7 +218,7 @@ then compile-only status stands.
    geometry (TYP-10). Typography bidi/shaping (TYP-06/TYP-02)
    remains a separate, requirement-led research line.
 
-Wayland native host: deferred until the X11 acceptance matrix is
-formally green; it is a new host implementation, not a patch.
+The Wayland native host exists (see the Linux table); a client-side
+title bar for GNOME and physical touch validation remain.
 API-30 adapter retirement stays gated on examples-migration
 authorization.

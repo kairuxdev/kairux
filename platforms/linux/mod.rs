@@ -1,7 +1,9 @@
-//! Native presentation via X11, with a TrueColor visual.
+//! Native presentation via Wayland, or via X11 with a
+//! TrueColor visual.
 mod clipboard;
 mod display;
 mod keyboard;
+mod wayland;
 mod x11;
 
 use std::time::{Duration, Instant};
@@ -472,7 +474,50 @@ fn await_initial_geometry(
     }
 }
 
+/// User preferences that Linux has no common source for.
+fn apply_environment<A: Application>(runtime: &mut Runtime<A>) {
+    // System appearance contract (M07.1): there is no
+    // dependency-free X11/Wayland source for the user's
+    // color-scheme preference, so Linux hosts report it
+    // through the documented `KAIRUX_SYSTEM_THEME=dark|light`
+    // environment override, read once at startup (no
+    // polling). Anything else keeps the deterministic
+    // fallback (System resolves to light).
+    match std::env::var("KAIRUX_SYSTEM_THEME").as_deref() {
+        Ok("dark") => runtime.set_system_appearance(true),
+        Ok("light") => runtime.set_system_appearance(false),
+        _ => {}
+    }
+    // Text scale follows the same contract. X11 only exposes it
+    // folded into `Xft.dpi`, which density resolution consumes.
+    if let Some(scale) = std::env::var("KAIRUX_TEXT_SCALE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+    {
+        runtime.set_text_scale(scale);
+    }
+}
+
+/// Runs in the session's window system: Wayland when the
+/// compositor offers what the window needs, X11 otherwise.
+/// `KAIRUX_LINUX_BACKEND=wayland|x11` forces either one.
 pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> io::Result<()> {
+    let forced = std::env::var("KAIRUX_LINUX_BACKEND").unwrap_or_default();
+    if forced != "x11" {
+        let required = forced == "wayland" || std::env::var_os("DISPLAY").is_none();
+        if let Some(host) = wayland::Host::open(required) {
+            return wayland::run(host, config, application, scale);
+        }
+        if forced == "wayland" {
+            return Err(io::Error::other(
+                "could not open a Wayland window; check WAYLAND_DISPLAY",
+            ));
+        }
+    }
+    run_x11(config, application, scale)
+}
+
+fn run_x11<A: Application>(config: AppConfig, application: A, scale: usize) -> io::Result<()> {
     // The display may be touched by Vulkan WSI/driver threads
     // during surface creation; initialize Xlib threading
     // before opening it (SEC-09/H-09).
@@ -487,7 +532,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     let display = unsafe { XOpenDisplay(ptr::null()) };
     if display.is_null() {
         return Err(io::Error::other(
-            "could not open the X11 server; check DISPLAY",
+            "could not open a window; check WAYLAND_DISPLAY and DISPLAY",
         ));
     }
     let _connection = Connection(display);
@@ -582,26 +627,7 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
     crate::app::discover_fallback_fonts(&mut runtime);
     // The initial frame predates system font discovery. Refresh it before X11 presents it.
     runtime.render()?;
-    // System appearance contract (M07.1): there is no
-    // dependency-free X11/Wayland source for the user's
-    // color-scheme preference, so Linux hosts report it
-    // through the documented `KAIRUX_SYSTEM_THEME=dark|light`
-    // environment override, read once at startup (no
-    // polling). Anything else keeps the deterministic
-    // fallback (System resolves to light).
-    match std::env::var("KAIRUX_SYSTEM_THEME").as_deref() {
-        Ok("dark") => runtime.set_system_appearance(true),
-        Ok("light") => runtime.set_system_appearance(false),
-        _ => {}
-    }
-    // Text scale follows the same contract. X11 only exposes it
-    // folded into `Xft.dpi`, which density resolution consumes.
-    if let Some(scale) = std::env::var("KAIRUX_TEXT_SCALE")
-        .ok()
-        .and_then(|value| value.parse().ok())
-    {
-        runtime.set_text_scale(scale);
-    }
+    apply_environment(&mut runtime);
 
     let mut image = Image::new(display, visual_ptr, depth, actual_width, actual_height)?;
     if !runtime.frame().presents_natively() {

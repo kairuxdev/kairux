@@ -259,7 +259,7 @@ pub(super) fn build(
                 let (w, h) = crate::widgets::aspect_contain_size(
                     // Reserve the section card padding so the
                     // box never widens the 393px narrow budget.
-                    Some((viewport.available_width() as usize).saturating_sub(32)),
+                    Some((viewport.available_width() as usize).saturating_sub(40)),
                     Some(300),
                     16.0 / 9.0,
                 );

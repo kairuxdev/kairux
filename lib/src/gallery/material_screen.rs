@@ -139,15 +139,15 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child(
                     Wrap::new()
                         .spacing(8)
-                        .child(Button::new("Normal").id(ButtonId(97)))
-                        .child(Button::new("Disabled").enabled(false).id(ButtonId(98))),
+                        .child(Button::new("Normal").themed(theme).id(ButtonId(97)))
+                        .child(Button::new("Disabled").themed(theme).enabled(false).id(ButtonId(98))),
                 )
                 .child(
                     Wrap::new()
                         .spacing(8)
-                        .child(Button::new("Selected").selected(true).id(ButtonId(99)))
+                        .child(Button::new("Selected").themed(theme).selected(true).id(ButtonId(99)))
                         .child(
-                            Button::new("Focused")
+                            Button::new("Focused").themed(theme)
                                 .state(crate::widgets::ControlState::default().focused(true))
                                 .id(ButtonId(100)),
                         ),

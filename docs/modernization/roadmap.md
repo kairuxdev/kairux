@@ -1715,7 +1715,7 @@ code-complete but only cross-compiled (GNU), macOS is a minimal
 compile-checked host, Android is partially validated with
 predictive-Back/clipboard-provider gaps, Linux/X11 is the most
 complete host (Clipboard provider and IME preedit still missing),
-Wayland is deferred. Smallest coherent order: M10.1 Windows
+Wayland was deferred at this point (it now has a host). Smallest coherent order: M10.1 Windows
 physical acceptance → M10.2 Android completion + clipboard
 providers → M10.3 macOS completion-or-declaration → M10.4
 accessibility bridges (A11Y-03 decision first) → M10.5 IME

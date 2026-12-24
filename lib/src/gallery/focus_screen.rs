@@ -155,7 +155,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         )
     };
     #[cfg(target_os = "linux")]
-    let keyboard_support = "Physical keyboard: X11/XIM active in this Linux session";
+    let keyboard_support = "Physical keyboard: active in this Linux session";
     #[cfg(not(target_os = "linux"))]
     let keyboard_support = "Physical keyboard: no native input on this platform (use the buttons)";
     let keyboard_support = Text::new(keyboard_support)

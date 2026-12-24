@@ -570,6 +570,7 @@ impl Application for GalleryApp {
                 MaterialTheme::for_mode(crate::material::ThemeMode::System, ctx.system_dark())
             }
         };
+        ctx.set_theme(chosen.clone());
         let body = self.body(&chosen, ctx);
         crate::material::MaterialApp::new(&chosen).build(|theme| {
             crate::material::Scaffold::new(body)

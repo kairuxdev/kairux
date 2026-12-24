@@ -240,6 +240,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             ),
             Column::new()
                 .spacing(8)
+                .stretch()
                 .child_ctx(
                     ctx,
                     Slider::new(WidgetKey::new(DEMO_KEY, "slider"), ButtonId(1402))
@@ -354,7 +355,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             Container::new()
                 .child(wrapped_text(
                     theme,
-                    "Cursors come from the system (never drawn): X11 applies them natively; on Android only mouse/stylus have a cursor.",
+                    "Cursors come from the system (never drawn): desktops apply them natively; on Android only mouse/stylus have a cursor.",
                 ))
                 .padding(8)
                 .build(),

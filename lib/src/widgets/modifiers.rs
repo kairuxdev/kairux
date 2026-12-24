@@ -396,10 +396,14 @@ impl ViewModifiers {
         // Minimum dimensions wrap the finished node last,
         // so inner defaults (e.g. the functional button's
         // own background/padding) are overwritten by these
-        // modifiers first. The wrapper repaints only the
-        // background and radius so the minimum area itself
-        // is covered; padding and effects stay on the node.
+        // modifiers first. The wrapper is the visible box, so
+        // it draws the whole surface: on the inner node, the
+        // border and the shadow would trace a smaller box
+        // inside it. Padding and effects stay on the node.
         if self.min_width.is_some() || self.min_height.is_some() {
+            let mut view = view;
+            view.outline = None;
+            view.elevation = 0;
             let wrapped = ConstrainedBox::new(BoxConstraints {
                 min_width: self.min_width.unwrap_or(0),
                 max_width: None,
@@ -412,6 +416,19 @@ impl ViewModifiers {
                 Some(Background::Solid(color)) => wrapped.background(color.rgb()),
                 Some(Background::Gradient(top, bottom)) => wrapped.gradient(top, bottom),
                 None => wrapped,
+            };
+            let wrapped = match self.outline {
+                Some(color) => wrapped.outline(color.rgb()),
+                None => wrapped,
+            };
+            let wrapped = match self.pressed_overlay {
+                Some((color, coverage)) => wrapped.pressed_overlay(color, coverage),
+                None => wrapped,
+            };
+            let wrapped = if self.elevation > 0 {
+                wrapped.elevation(self.elevation)
+            } else {
+                wrapped
             };
             if self.radius > 0 {
                 wrapped.rounded(self.radius)

@@ -644,7 +644,7 @@ impl<'list> Compositor<'list> {
             });
         }
         if let Some(top) = layout.view.background {
-            let pressed = layout.view.button.is_some() && layout.view.button == self.pressed;
+            let pressed = is_pressed(layout, self.pressed);
             let overlay = layout.view.pressed_overlay.filter(|_| pressed);
             let tint = |color: Color| {
                 overlay.map_or(color, |(overlay, coverage)| color.mix(overlay, coverage))
@@ -687,6 +687,35 @@ impl<'list> Compositor<'list> {
             } else {
                 self.push_fill(rect, top, bottom, to_device);
             }
+            self.list.push(DrawCommand::PopClip);
+        } else if let Some(outline) = layout.view.outline
+            && layout.width > 0
+            && layout.height > 0
+        {
+            // Nothing to inset over: stroke the border itself,
+            // so what lies behind stays visible.
+            let mut path = Path::new();
+            path.add_rounded_rect(
+                Rect::new(
+                    x as f32 + 0.5,
+                    y as f32 + 0.5,
+                    layout.width as f32 - 1.0,
+                    layout.height as f32 - 1.0,
+                ),
+                (layout
+                    .view
+                    .radius
+                    .min(layout.width / 2)
+                    .min(layout.height / 2) as f32
+                    - 0.5)
+                    .max(0.0),
+            );
+            self.push_clip(bounds, clip_rect, to_device);
+            self.list.push(DrawCommand::DrawPath {
+                path,
+                transform: to_device,
+                paint: Paint::stroke(outline, 1.0),
+            });
             self.list.push(DrawCommand::PopClip);
         }
         if let Some(id) = layout.view.button {
@@ -1568,6 +1597,19 @@ impl<'list> Compositor<'list> {
             cy += CELL;
         }
     }
+}
+
+/// Whether the node shows the pressed look: it is the pressed
+/// button, or the minimum-size box drawn around it.
+pub(super) fn is_pressed(layout: &Layout<'_>, pressed: Option<crate::ButtonId>) -> bool {
+    pressed.is_some()
+        && (layout.view.button == pressed
+            || (layout.view.button.is_none()
+                && layout.view.pressed_overlay.is_some()
+                && layout
+                    .children
+                    .iter()
+                    .any(|(_, _, child)| child.view.button == pressed)))
 }
 
 /// Spill amounts `(left, top, right, bottom)` in logical

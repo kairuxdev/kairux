@@ -477,12 +477,18 @@ pub fn resolve_control_style(
     let variant_layer = variant
         .map(|variant| variant_style(theme, variant))
         .unwrap_or_default();
+    let mut state_layer = state_style(theme, state);
+    // A filled variant keeps its own pairing when disabled:
+    // the surface's text color is unreadable over its fill.
+    if !state.enabled && !state.selected && variant_layer.background.is_some() {
+        state_layer.content_color = variant_layer.content_color;
+    }
     ResolvedStyle::resolve(&[
         *defaults,
         token_style(theme),
         *component,
         variant_layer,
-        state_style(theme, state),
+        state_layer,
         *explicit,
     ])
 }

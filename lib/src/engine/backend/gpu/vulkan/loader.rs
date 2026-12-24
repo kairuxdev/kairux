@@ -385,6 +385,12 @@ pub(crate) type PFN_vkCreateXlibSurfaceKHR = unsafe extern "system" fn(
     *const c_void,
     *mut VkSurfaceKHR,
 ) -> VkResult;
+pub(crate) type PFN_vkCreateWaylandSurfaceKHR = unsafe extern "system" fn(
+    VkInstance,
+    *const VkWaylandSurfaceCreateInfoKHR,
+    *const c_void,
+    *mut VkSurfaceKHR,
+) -> VkResult;
 pub(crate) type PFN_vkDestroySurfaceKHR =
     unsafe extern "system" fn(VkInstance, VkSurfaceKHR, *const c_void);
 pub(crate) type PFN_vkGetPhysicalDeviceSurfaceSupportKHR =
@@ -525,6 +531,7 @@ pub(crate) struct VulkanLib {
     pub(crate) destroy_debug_messenger: Option<PFN_vkDestroyDebugUtilsMessengerEXT>,
     pub(crate) create_android_surface: Option<PFN_vkCreateAndroidSurfaceKHR>,
     pub(crate) create_xlib_surface: Option<PFN_vkCreateXlibSurfaceKHR>,
+    pub(crate) create_wayland_surface: Option<PFN_vkCreateWaylandSurfaceKHR>,
     pub(crate) destroy_surface: Option<PFN_vkDestroySurfaceKHR>,
     pub(crate) get_physical_device_surface_support:
         Option<PFN_vkGetPhysicalDeviceSurfaceSupportKHR>,
@@ -665,6 +672,7 @@ impl VulkanLib {
                 destroy_debug_messenger: None,
                 create_android_surface: None,
                 create_xlib_surface: None,
+                create_wayland_surface: None,
                 destroy_surface: None,
                 get_physical_device_surface_support: None,
                 get_physical_device_surface_capabilities: None,
@@ -846,6 +854,11 @@ impl VulkanLib {
             if let Ok(pointer) = from_instance("vkCreateXlibSurfaceKHR") {
                 self.create_xlib_surface =
                     resolve::<PFN_vkCreateXlibSurfaceKHR>(pointer, "vkCreateXlibSurfaceKHR").ok();
+            }
+            if let Ok(pointer) = from_instance("vkCreateWaylandSurfaceKHR") {
+                self.create_wayland_surface =
+                    resolve::<PFN_vkCreateWaylandSurfaceKHR>(pointer, "vkCreateWaylandSurfaceKHR")
+                        .ok();
             }
             if let Ok(pointer) = from_instance("vkCreateDebugUtilsMessengerEXT") {
                 self.create_debug_messenger = resolve::<PFN_vkCreateDebugUtilsMessengerEXT>(

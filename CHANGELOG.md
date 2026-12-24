@@ -141,7 +141,28 @@ contents until the distribution pin is advanced.
   theme's, and a plain title follows the theme's text color.
 - `AppBar::simple` and `AppBar::custom` constructors.
 
+### Wayland on Linux
+- Native Wayland windows, chosen automatically: Vulkan or
+  shared-memory presentation, fractional scaling, keyboard layouts
+  with accents and key repeat, wheel and touchpad scrolling, touch,
+  cursors, clipboard and input-method composition. Drawing follows
+  the compositor, so hidden windows stop drawing.
+- `libwayland-client` and `libxkbcommon` load at run time; nothing new
+  is needed to build. Without them, or where the desktop draws no
+  title bar for the window (GNOME), the X11 host is used.
+  `KAIRUX_LINUX_BACKEND=wayland|x11` forces one.
+- `NativeSurface::wayland` for custom hosts.
+
 ### Rendering
+- Fixed: `outline` without a background was never drawn, so unchecked
+  checkboxes and radio buttons had no visible box.
+- Fixed: a change inside scrolled content repainted the wrong area,
+  and pressing a button or removing a background could leave old
+  pixels behind.
+- Fixed: stretched buttons showed the border and shadow of a smaller
+  box inside them, and their shadow was cut at the corners.
+- Fixed: labels of disabled filled buttons, and the text of a
+  `Select`, were unreadable over their fill.
 - Fixed (GPU, since 0.0.3): when two separate areas changed in one
   frame, content between them was erased until the next full repaint.
 - Fixed (CPU): scrolling at densities other than 1 could leave stale

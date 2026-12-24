@@ -2471,11 +2471,17 @@ fn layout_transform_unbounded(layout: &Layout<'_>) -> bool {
         .any(|(_, _, child)| layout_transform_unbounded(child))
 }
 
+/// `scrolls` moves scrolled content to where it is painted and
+/// `clip` is the device area its viewports leave visible.
+#[allow(clippy::too_many_arguments)]
 fn collect_bounds(
     layout: &Layout<'_>,
     abs_x: i32,
     abs_y: i32,
     to_device: crate::core::Transform2D,
+    scrolls: &HashMap<ScrollId, ScrollState>,
+    pressed: Option<ButtonId>,
+    clip: DamageRect,
     path: &mut Vec<usize>,
     out: &mut NodeBoundsMap,
 ) {
@@ -2533,11 +2539,19 @@ fn collect_bounds(
         // escalates this frame to full damage before comparing.
         (i32::MIN, i32::MIN, i32::MAX, i32::MAX)
     };
+    let visible = (
+        rect.0.max(clip.0),
+        rect.1.max(clip.1),
+        rect.2.min(clip.2),
+        rect.3.min(clip.3),
+    );
     out.insert(
         bounds_identity(path, layout.view.kind_tag()),
         (
-            rect,
-            layout.view.paint_fingerprint_shallow(),
+            visible,
+            // The pressed look is painted from Frame state.
+            layout.view.paint_fingerprint_shallow()
+                ^ u64::from(super::compositor::is_pressed(layout, pressed)),
             paints_self(layout.view),
         ),
     );
@@ -2567,13 +2581,47 @@ fn collect_bounds(
         _ => to_device,
     };
     let pad = layout.view.padding as i32;
+    // Scrolled content, mirroring the compositor: same clamp
+    // to the current range, same rounding.
+    let mut shift = (0, 0);
+    let mut child_clip = clip;
+    if let (crate::Content::Scroll { id, .. }, Some((_, _, child))) =
+        (&layout.view.content, layout.children.first())
+    {
+        let inset = layout.view.padding.saturating_mul(2);
+        let max_x = child
+            .width
+            .saturating_sub(layout.width.saturating_sub(inset)) as f32;
+        let max_y = child
+            .height
+            .saturating_sub(layout.height.saturating_sub(inset)) as f32;
+        let mut state = scrolls.get(id).copied().unwrap_or_default();
+        let clamp = |v: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                0.0
+            }
+        };
+        state.position = (
+            clamp(state.position.0, max_x),
+            clamp(state.position.1, max_y),
+        );
+        let (x, y) = state.effective();
+        shift = (x.round() as i32, y.round() as i32);
+        // `rect` already includes the outward margin.
+        child_clip = visible;
+    }
     for (index, (dx, dy, child)) in layout.children.iter().enumerate() {
         path.push(index);
         collect_bounds(
             child,
-            abs_x + pad + *dx as i32,
-            abs_y + pad + *dy as i32,
+            (abs_x + pad + *dx as i32).saturating_sub(shift.0),
+            (abs_y + pad + *dy as i32).saturating_sub(shift.1),
             child_to_device,
+            scrolls,
+            pressed,
+            child_clip,
             path,
             out,
         );
@@ -2608,6 +2656,9 @@ impl Frame {
                 0,
                 0,
                 crate::core::Transform2D::IDENTITY,
+                &self.scroll_states,
+                self.pressed,
+                (i32::MIN, i32::MIN, i32::MAX, i32::MAX),
                 &mut path,
                 &mut new_bounds,
             );
@@ -2627,6 +2678,9 @@ impl Frame {
                 0,
                 0,
                 crate::core::Transform2D::IDENTITY,
+                &self.scroll_states,
+                self.pressed,
+                (i32::MIN, i32::MIN, i32::MAX, i32::MAX),
                 &mut path,
                 &mut new_bounds,
             );
@@ -2641,6 +2695,9 @@ impl Frame {
             0,
             0,
             crate::core::Transform2D::IDENTITY,
+            &self.scroll_states,
+            self.pressed,
+            (i32::MIN, i32::MIN, i32::MAX, i32::MAX),
             &mut path,
             &mut new_bounds,
         );
@@ -2669,13 +2726,17 @@ impl Frame {
                         push_rect(&mut rects, clip_rect(*rect));
                     }
                 }
-                Some((old, old_shallow, _)) => {
+                Some((old, old_shallow, painted)) => {
                     let (new_clipped, old_clipped) = (clip_rect(*rect), clip_rect(*old));
                     // Transparent containers (no own paint)
                     // do not damage by bounds alone: their
                     // painted descendants already contributed
                     // their own rects above/below.
-                    if *paints && (new_clipped != old_clipped || old_shallow != shallow) {
+                    // One that stopped painting still has old
+                    // pixels to erase.
+                    if (*paints || *painted)
+                        && (new_clipped != old_clipped || old_shallow != shallow)
+                    {
                         push_rect(&mut rects, old_clipped);
                         push_rect(&mut rects, new_clipped);
                     }

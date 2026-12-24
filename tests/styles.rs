@@ -589,3 +589,64 @@ fn expanded_helper_is_available_for_templates() {
     let view = Expanded::new(Text::new("x").color(RED));
     assert!(render(&view.build(), 40, 20).contains(&RED));
 }
+
+/// Pixels of a view drawn over a white 60x40 frame.
+fn drawn(view: kairux::View) -> Vec<Color> {
+    let mut frame = kairux::Frame::new(60, 40, Color(255, 255, 255)).unwrap();
+    frame.render(&view).unwrap();
+    frame.pixels().to_vec()
+}
+
+#[test]
+fn outline_without_background_draws_only_the_border() {
+    let red = Color(200, 0, 0);
+    let pixels = drawn(
+        kairux::widgets::SizedBox::new()
+            .size(20, 20)
+            .outline(red)
+            .build(),
+    );
+    let at = |x: usize, y: usize| pixels[y * 60 + x];
+    for (x, y) in [(10, 0), (0, 10), (19, 10), (10, 19)] {
+        assert_eq!(at(x, y), red, "border at {x},{y}");
+    }
+    assert_eq!(at(10, 10), Color(255, 255, 255), "the inside stays clear");
+    assert_eq!(at(10, 1), Color(255, 255, 255), "one pixel wide");
+}
+
+#[test]
+fn stretched_button_is_one_box() {
+    let theme = MaterialTheme::light();
+    let pixels = drawn(
+        Column::new()
+            .stretch()
+            .child(
+                Button::new("i")
+                    .id(kairux::ButtonId(1))
+                    .variant_with_theme(&theme, ComponentVariant::Primary),
+            )
+            .build(),
+    );
+    // Right of the label there is only the fill: no inner
+    // border or shadow where the label's own box ends.
+    let row = &pixels[20 * 60 + 36..20 * 60 + 56];
+    assert!(row.iter().all(|&p| p == theme.colors.primary), "{row:?}");
+}
+
+#[test]
+fn disabled_filled_button_keeps_a_readable_label() {
+    let theme = MaterialTheme::light();
+    let state = ControlState {
+        enabled: false,
+        ..ControlState::default()
+    };
+    let none = ComponentStyle::new();
+    let resolve =
+        |variant| resolve_control_style(&theme, &none, &none, Some(variant), &state, &none);
+    let label = resolve(ComponentVariant::Primary)
+        .foreground_color()
+        .unwrap();
+    assert_eq!(label.rgb(), theme.colors.on_primary);
+    let ghost = resolve(ComponentVariant::Ghost).foreground_color().unwrap();
+    assert_eq!(ghost.rgb(), theme.colors.on_surface_variant);
+}

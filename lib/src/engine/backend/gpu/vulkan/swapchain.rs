@@ -49,7 +49,14 @@ pub(crate) fn select_surface_format(formats: &[(u32, u32)]) -> Option<(u32, u32)
 
 /// FIFO (vsync) is the safe 05B default; MAILBOX only if FIFO
 /// is somehow absent (it is guaranteed by the spec).
-pub(crate) fn select_present_mode(modes: &[u32]) -> Option<u32> {
+///
+/// `avoid_blocking` prefers MAILBOX: on Wayland a FIFO present
+/// waits for the compositor, which stops answering for hidden
+/// windows. That host paces itself with frame callbacks.
+pub(crate) fn select_present_mode(modes: &[u32], avoid_blocking: bool) -> Option<u32> {
+    if avoid_blocking && modes.contains(&VK_PRESENT_MODE_MAILBOX_KHR) {
+        return Some(VK_PRESENT_MODE_MAILBOX_KHR);
+    }
     modes
         .iter()
         .find(|mode| **mode == VK_PRESENT_MODE_FIFO_KHR)
@@ -542,9 +549,12 @@ mod tests {
 
     #[test]
     fn present_mode_prefers_fifo() {
-        assert_eq!(select_present_mode(&[0, 1, 2]), Some(2));
-        assert_eq!(select_present_mode(&[1]), Some(1));
-        assert_eq!(select_present_mode(&[]), None);
+        assert_eq!(select_present_mode(&[0, 1, 2], false), Some(2));
+        assert_eq!(select_present_mode(&[1], false), Some(1));
+        assert_eq!(select_present_mode(&[], false), None);
+        // Wayland: never blocked by a hidden window.
+        assert_eq!(select_present_mode(&[0, 1, 2], true), Some(1));
+        assert_eq!(select_present_mode(&[0, 2], true), Some(2));
     }
 
     #[test]

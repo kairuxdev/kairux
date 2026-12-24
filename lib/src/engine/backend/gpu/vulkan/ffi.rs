@@ -106,6 +106,7 @@ pub(crate) const VK_ERROR_SURFACE_LOST_KHR: VkResult = -1000000000;
 pub(crate) const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: c_int = 1000001000;
 pub(crate) const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: c_int = 1000001001;
 pub(crate) const VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR: c_int = 1000004000;
+pub(crate) const VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR: c_int = 1000006000;
 pub(crate) const VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO: c_int = 9;
 pub(crate) const VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO: c_int = 31;
 pub(crate) const VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO: c_int = 32;
@@ -113,6 +114,7 @@ pub(crate) const VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO: c_int = 33;
 pub(crate) const VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO: c_int = 34;
 pub(crate) const VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET: c_int = 35;
 pub(crate) const VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER: c_int = 45;
+pub(crate) const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1;
 pub(crate) const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
 pub(crate) const VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: u32 = 0;
 pub(crate) const VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR: VkFlags = 0x1;
@@ -993,6 +995,16 @@ pub(crate) struct VkAndroidSurfaceCreateInfoKHR {
     pub flags: VkFlags,
     /// `ANativeWindow*` owned by the Android host.
     pub window: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct VkWaylandSurfaceCreateInfoKHR {
+    pub s_type: c_int,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub display: *mut c_void,
+    pub surface: *mut c_void,
 }
 
 #[repr(C)]

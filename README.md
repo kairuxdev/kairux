@@ -3,7 +3,7 @@
 An interface framework in Rust, with its own graphics and
 typography engines. No external crates: the library and the CLI
 use only the Rust standard library plus hand-written FFI against
-the OS APIs (X11, AppKit, Win32, Android NDK/JNI). There is no
+the OS APIs (Wayland, X11, AppKit, Win32, Android NDK/JNI). There is no
 WebView and no external rendering engine; everything is drawn by
 a CPU rasterizer onto its own RGB buffer.
 
@@ -19,8 +19,8 @@ It still has no iOS host and uneven desktop hosts (see
 
 Requirements: a Rust toolchain able to build the target in use
 (the library declares `edition = "2024"`). On Linux you need the
-X11 development package and a session with `DISPLAY` (X11 or
-XWayland); on macOS, the Xcode command-line tools; on Windows, a
+X11 development package to build, and a Wayland or X11 session to
+run; on macOS, the Xcode command-line tools; on Windows, a
 Rust toolchain for Windows with its linker. For Android, see the
 [Android guide](platforms/android/README.md) (SDK, NDK and JDK).
 
@@ -265,7 +265,7 @@ buffer. Current scope differs per host:
 
 | Platform | Host | Status |
 |---|---|---|
-| **Linux** | X11 (`platforms/linux/`) | Window with **real resizing** (layout and click areas recompute), primary mouse + wheel, **full physical keyboard** (text, editing commands, focus) and an X11 CLIPBOARD selection provider (UTF8_STRING/STRING). Native Vulkan swapchain presentation when the window is accepted, CPU mirror otherwise. Without `DISPLAY` it opens no window (but `--ppm` works). Wayland has no native host yet (X11/XWayland only). |
+| **Linux** | Wayland and X11 (`platforms/linux/`) | Window with **real resizing** (layout and click areas recompute), primary mouse + wheel, **full physical keyboard** (text, editing commands, focus), clipboard, native Vulkan presentation with CPU fallback. Wayland is used when the session offers it, with fractional scaling, touch and input-method composition; X11 otherwise, and also on GNOME, which draws no title bar for Wayland windows. `KAIRUX_LINUX_BACKEND=wayland\|x11` forces one. Without a session it opens no window (but `--ppm` works). |
 | **macOS** | AppKit (`platforms/macos/`) | **Fixed-size** window (its configuration × scale), primary pointer. The current host does not yet translate wheel, keyboard or resizing. |
 | **Windows** | Win32/GDI (`platforms/windows/`) | GDI mirror presentation with resizable window and DPI-aware sizing; full keyboard translation (including AltGr and dead keys), committed IME text and a `CF_UNICODETEXT` clipboard provider. Physical Windows/MSVC acceptance is still pending — treat Windows as implemented-in-source, not yet physically validated. |
 | **Android** | `NativeActivity` + Java IME glue (`platforms/android/host/`) | Signed ARM64 APK; RGBA presentation honoring stride and safe rect; primary touch with drag vertical scroll and `Slider` capture; full IME (commit, composition, selection, surrounding deletion) over `TextField`; lifecycle, suspend and `Choreographer` frames. Validation on a **physical device only** (see the policy in `AGENTS.md`). |
@@ -548,7 +548,7 @@ shown on the [official website](https://kairux.dev).
   (`ImeActivity`/`ImeConnection`/`ImeBridge`/`ImeEditorView`)
   feeds `Ime*` events to the `Runtime`, guarded by session and
   focused-editor generation to discard stale events. On Linux,
-  the X11 host translates the physical keyboard to text,
+  the hosts translate the physical keyboard to text,
   editing commands and focus. When the keyboard opens with a
   focused editor, the engine reveals the field in its
   enclosing scrolls and restores previous offsets when it
@@ -942,7 +942,7 @@ lib/src/
 └── assets/fonts/Roboto/   # shipped fonts (5 embedded)
 
 platforms/
-├── linux/            # X11 host (mod.rs, x11.rs, keyboard.rs)
+├── linux/            # X11 host (mod.rs, x11.rs, keyboard.rs) and wayland/
 ├── macos/            # AppKit host (mod.rs, objc.rs)
 ├── windows/          # Win32 host (mod.rs, win32.rs)
 └── android/          # APK pipeline + IME host (probe/ diagnostics, host/)

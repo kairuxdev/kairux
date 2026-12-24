@@ -709,7 +709,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .opacity(if opacity_low { 70 } else { 255 })
                         .child(
                             Container::new()
-                                .child(wrapped_text(theme, "AnimatedOpacity (paint/layer only)"))
+                                .child(
+                                    Text::new("AnimatedOpacity (paint/layer only)")
+                                        .style(theme.typography.body)
+                                        .color(theme.colors.on_primary)
+                                        .wrap(crate::TextWrap::Word),
+                                )
                                 .background(theme.colors.primary)
                                 .rounded(10)
                                 .padding(12)
@@ -726,7 +731,11 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         )
                         .child(
                             Container::new()
-                                .child(wrapped_text(theme, "AnimatedSize"))
+                                .child(
+                                    Text::new("AnimatedSize")
+                                        .style(theme.typography.body)
+                                        .color(theme.colors.on_secondary_container),
+                                )
                                 .background(theme.colors.secondary_container)
                                 .rounded(8)
                                 .padding(8)

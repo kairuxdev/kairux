@@ -519,10 +519,12 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
         } else {
             IconGlyph::Expand
         };
-        let field_text_color = if shown_label.is_some() {
-            theme.colors.on_surface
+        // Pairs with the fill of the Secondary variant, or
+        // with the selected one once a value is shown.
+        let field_text_color = if shown_value.is_some() {
+            theme.colors.on_primary_container
         } else {
-            theme.colors.on_surface_variant
+            theme.colors.on_secondary_container
         };
         let field_row = Row::new()
             .spacing(8)
@@ -536,12 +538,7 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
                 .color(field_text_color)
                 .build(),
             ))
-            .child(
-                Icon::new(caret)
-                    .size(18.0)
-                    .color(theme.colors.on_surface_variant)
-                    .build(),
-            )
+            .child(Icon::new(caret).size(18.0).color(field_text_color).build())
             .build();
         let field_state = ControlState {
             enabled,

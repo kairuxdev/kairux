@@ -9,6 +9,7 @@
 //! the swapchain and destroyed with it.
 
 pub(crate) mod android;
+pub(crate) mod wayland;
 pub(crate) mod xlib;
 
 use std::ptr;
@@ -34,6 +35,9 @@ pub(crate) fn create_surface(
 ) -> GpuResult<VkSurfaceKHR> {
     if let Some((display, window)) = surface.xlib_parts() {
         return xlib::create(ctx, display, window);
+    }
+    if let Some((display, surface)) = surface.wayland_parts() {
+        return wayland::create(ctx, display, surface);
     }
     let (window, _, _) = surface.android_parts().expect("surface has a platform");
     android::create(ctx, window)
@@ -75,6 +79,7 @@ pub(crate) fn query_surface(
     // surface is destroyed on failure before returning.
     unsafe {
         let lib = &ctx.lib;
+        let avoid_blocking = surface.wayland_parts().is_some();
         let surface = create_surface(ctx, surface)?;
         let cleanup = |error: GpuError| {
             if let Some(destroy) = lib.destroy_surface {
@@ -149,7 +154,7 @@ pub(crate) fn query_surface(
         let mut modes = vec![0u32; mode_count.max(1) as usize];
         let _ = get_modes(ctx.physical, surface, &mut mode_count, modes.as_mut_ptr());
         modes.truncate(mode_count as usize);
-        let Some(present_mode) = select_present_mode(&modes) else {
+        let Some(present_mode) = select_present_mode(&modes, avoid_blocking) else {
             return Err(cleanup(GpuError::NoSuitableDevice));
         };
         Ok(SurfaceQuery {
