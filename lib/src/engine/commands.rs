@@ -360,10 +360,16 @@ pub(super) fn command_device_bounds(command: &DrawCommand) -> Option<CommandBoun
 /// slice + these indices, so text/path payloads are never
 /// duplicated per partial frame. Structural commands and
 /// everything inside layers/masks are always kept.
+/// The GPU clears and repaints one scissor around all the
+/// damage, so content between two rects is kept too.
 pub(super) fn filter_command_indices(
     commands: &[DrawCommand],
     damage: &[(i32, i32, i32, i32)],
 ) -> Vec<u32> {
+    let area = damage
+        .iter()
+        .copied()
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
     let mut kept: Vec<u32> = Vec::with_capacity(commands.len());
     let mut layers = 0usize;
     let mut masks = 0usize;
@@ -378,9 +384,7 @@ pub(super) fn filter_command_indices(
         let skip = layers == 0
             && masks == 0
             && command_device_bounds(command).is_some_and(|b| {
-                !damage
-                    .iter()
-                    .any(|d| b.2 > d.0 && b.0 < d.2 && b.3 > d.1 && b.1 < d.3)
+                !area.is_some_and(|d| b.2 > d.0 && b.0 < d.2 && b.3 > d.1 && b.1 < d.3)
             });
         if !skip {
             kept.push(idx as u32);
@@ -702,6 +706,24 @@ mod tests {
     use super::*;
     use crate::core::{BlendMode, StrokeCap, StrokeJoin, Transform2D};
     use crate::{Color, FillRule, Paint, Path, Point};
+
+    #[test]
+    fn filtering_keeps_content_between_separate_damage_rects() {
+        let fill = |y: i128| DrawCommand::FillRoundedRect {
+            rect: RoundedRect {
+                x: 0,
+                y,
+                width: 20,
+                height: 20,
+                radius: 0,
+            },
+            top: Color(0, 0, 0),
+            bottom: Color(0, 0, 0),
+        };
+        let commands = [fill(0), fill(100), fill(200), fill(300)];
+        let damage = [(0, 0, 20, 20), (0, 200, 20, 220)];
+        assert_eq!(filter_command_indices(&commands, &damage), [0, 1, 2]);
+    }
 
     /// M06.3: device bounds must cover rotated geometry and
     /// stroke expansion, and structural commands must never
