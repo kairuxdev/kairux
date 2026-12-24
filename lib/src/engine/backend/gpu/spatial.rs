@@ -3,13 +3,12 @@
 //! revision)`, bounded staging uploads on the existing
 //! synchronous prepare-phase submit path, deferred
 //! retirement at the texture cache's 3-frame margin, a
-//! lazily created spatial color+depth target, and the
-//! render of prepared 3D scenes into it.
+//! budgeted set of color+depth targets (one per view and
+//! extent), and the render of prepared 3D scenes into them.
 //!
 //! Camera, materials and scene walk live elsewhere.
-//! Ordinary 2D frames
-//! never touch this state (the target allocates lazily on
-//! first spatial use). CPU `MeshData` stays the resource
+//! Ordinary 2D frames never touch this state (everything
+//! is created on first spatial use). CPU `MeshData` stays the resource
 //! authority; this module is its backend-owned GPU table.
 
 use std::collections::HashMap;
@@ -57,6 +56,8 @@ pub(crate) const MAX_SPATIAL_MESHES: usize = 1024;
 /// Frames before retired spatial resources are destroyed
 /// (same margin as the texture cache).
 pub(crate) const SPATIAL_RETIRE_MARGIN: u64 = 3;
+/// Frames an unused target is kept for its view to return.
+const SPATIAL_TARGET_IDLE_FRAMES: u64 = 120;
 /// Probe shaders (owned, compiled with glslc; the push
 /// layout above was verified against the SPIR-V).
 const SPATIAL_VERT_SPIRV: &[u8] = include_bytes!("shaders/spatial_probe.vert.spv");
@@ -99,29 +100,72 @@ impl SpatialMeshGpu {
     }
 }
 
-/// Lazily created spatial render target bundle: color +
-/// depth images, render pass, framebuffer, pipelines
-/// and their layout. Recreated (old bundle retired) on
-/// resize; never allocated by ordinary 2D frames.
-pub(crate) struct SpatialTargetGpu {
-    color: GpuImage,
-    depth: GpuImage,
-    framebuffer: VkFramebuffer,
+/// What every spatial target shares: the render pass, the
+/// push-constant layout and one pipeline per front face
+/// (CW for `det >= 0` models, CCW for reflections; the
+/// positive viewport height flips NDC winding). Viewport
+/// and scissor are dynamic, so no extent appears here and
+/// a resize builds none of this again.
+pub(crate) struct SpatialPipelines {
     render_pass: VkRenderPass,
-    /// Production pipelines (KGA.4): back-face culling with
-    /// front-face CW (positive viewport height flips NDC
-    /// winding; det>=0 models) and CCW (det<0 reflections).
-    pipeline_cw: VkPipeline,
-    pipeline_ccw: VkPipeline,
     layout: VkPipelineLayout,
-    width: u32,
-    height: u32,
+    cw: VkPipeline,
+    ccw: VkPipeline,
     depth_format: u32,
+    has_stencil: bool,
     device: VkDevice,
-    destroy_framebuffer: Option<super::vulkan::loader::PFN_vkDestroyFramebuffer>,
     destroy_render_pass: Option<super::vulkan::loader::PFN_vkDestroyRenderPass>,
     destroy_pipeline: Option<super::vulkan::loader::PFN_vkDestroyPipeline>,
     destroy_layout: Option<super::vulkan::loader::PFN_vkDestroyPipelineLayout>,
+}
+
+impl Drop for SpatialPipelines {
+    fn drop(&mut self) {
+        // SAFETY: same backend contract as GpuImage drops
+        // (device idled or frame fenced before this point);
+        // null handles are partial creations.
+        unsafe {
+            if let Some(destroy) = self.destroy_pipeline {
+                for pipeline in [self.cw, self.ccw] {
+                    if !pipeline.is_null() {
+                        destroy(self.device, pipeline, ptr::null());
+                    }
+                }
+            }
+            if let Some(destroy) = self.destroy_layout
+                && !self.layout.is_null()
+            {
+                destroy(self.device, self.layout, ptr::null());
+            }
+            if let Some(destroy) = self.destroy_render_pass
+                && !self.render_pass.is_null()
+            {
+                destroy(self.device, self.render_pass, ptr::null());
+            }
+        }
+    }
+}
+
+/// One spatial render target: color and depth images with
+/// their framebuffer. Views of the same extent take turns
+/// on it across frames; views of one frame never share it.
+pub(crate) struct SpatialTargetGpu {
+    id: u64,
+    color: GpuImage,
+    depth: GpuImage,
+    framebuffer: VkFramebuffer,
+    width: u32,
+    height: u32,
+    /// Last frame that used it.
+    last_used: u64,
+    device: VkDevice,
+    destroy_framebuffer: Option<super::vulkan::loader::PFN_vkDestroyFramebuffer>,
+}
+
+impl SpatialTargetGpu {
+    fn bytes(&self) -> usize {
+        self.color.bytes + self.depth.bytes
+    }
 }
 
 impl Drop for SpatialTargetGpu {
@@ -130,35 +174,10 @@ impl Drop for SpatialTargetGpu {
         // GpuImage drops (device idled or frame fenced
         // before any drop point reaches here).
         unsafe {
-            if !self.framebuffer.is_null() {
-                if let Some(destroy) = self.destroy_framebuffer {
-                    destroy(self.device, self.framebuffer, ptr::null());
-                }
-                self.framebuffer = VK_NULL_HANDLE;
-            }
-            if !self.pipeline_cw.is_null() {
-                if let Some(destroy) = self.destroy_pipeline {
-                    destroy(self.device, self.pipeline_cw, ptr::null());
-                }
-                self.pipeline_cw = VK_NULL_HANDLE;
-            }
-            if !self.pipeline_ccw.is_null() {
-                if let Some(destroy) = self.destroy_pipeline {
-                    destroy(self.device, self.pipeline_ccw, ptr::null());
-                }
-                self.pipeline_ccw = VK_NULL_HANDLE;
-            }
-            if !self.layout.is_null() {
-                if let Some(destroy) = self.destroy_layout {
-                    destroy(self.device, self.layout, ptr::null());
-                }
-                self.layout = VK_NULL_HANDLE;
-            }
-            if !self.render_pass.is_null() {
-                if let Some(destroy) = self.destroy_render_pass {
-                    destroy(self.device, self.render_pass, ptr::null());
-                }
-                self.render_pass = VK_NULL_HANDLE;
+            if let Some(destroy) = self.destroy_framebuffer
+                && !self.framebuffer.is_null()
+            {
+                destroy(self.device, self.framebuffer, ptr::null());
             }
         }
     }
@@ -190,7 +209,9 @@ pub struct SpatialGpuDiagnostics {
 pub(crate) struct SpatialGpuState {
     meshes: HashMap<SpatialMeshKey, SpatialMeshGpu>,
     retired: Vec<(u64, SpatialMeshGpu)>,
-    target: Option<Box<SpatialTargetGpu>>,
+    pipelines: Option<SpatialPipelines>,
+    targets: Vec<SpatialTargetGpu>,
+    next_target: u64,
     retired_targets: Vec<(u64, SpatialTargetGpu)>,
     device_token: usize,
     live_vertex_bytes: usize,
@@ -270,9 +291,10 @@ impl GpuBackend {
             self.spatial.live_index_bytes = 0;
             self.spatial.live_vertex_req = 0;
             self.spatial.live_index_req = 0;
-            if let Some(target) = self.spatial.target.take() {
-                self.spatial.retired_targets.push((frame, *target));
+            for target in std::mem::take(&mut self.spatial.targets) {
+                self.spatial.retired_targets.push((frame, target));
             }
+            self.spatial.pipelines = None;
             self.spatial.device_token = token;
         }
     }
@@ -571,15 +593,20 @@ impl GpuBackend {
 
     /// Current spatial accounting for diagnostics.
     pub(crate) fn spatial_diagnostics(&self) -> SpatialGpuDiagnostics {
-        let (target_width, target_height, target_bytes, depth_format) = match &self.spatial.target {
-            Some(t) => (
-                t.width,
-                t.height,
-                t.color.bytes + t.depth.bytes,
-                t.depth_format,
-            ),
-            None => (0, 0, 0, 0),
-        };
+        // The extent reported is that of the latest view.
+        let latest = self.spatial.targets.iter().max_by_key(|t| t.last_used);
+        let (target_width, target_height) = latest.map_or((0, 0), |t| (t.width, t.height));
+        let target_bytes = self
+            .spatial
+            .targets
+            .iter()
+            .map(SpatialTargetGpu::bytes)
+            .sum();
+        let depth_format = self
+            .spatial
+            .pipelines
+            .as_ref()
+            .map_or(0, |p| p.depth_format);
         SpatialGpuDiagnostics {
             meshes: self.spatial.meshes.len(),
             vertex_bytes: self.spatial.live_vertex_bytes,
@@ -606,12 +633,14 @@ fn depth_clear_value(depth: f32) -> VkClearValue {
 }
 
 impl GpuBackend {
-    /// Lazily ensures the spatial color+depth target at
-    /// `(width, height)`: reused when dimensions match,
-    /// otherwise the old bundle retires at the frame
-    /// margin and a new one is created. Invalid extents
-    /// (zero, over device limits) fail before allocation.
-    pub(crate) fn spatial_ensure_target(&mut self, width: u32, height: u32) -> GpuResult<()> {
+    /// A target of `(width, height)` that no view of this
+    /// frame uses yet, created when none is free. Returns
+    /// its id. The most recently used one is preferred: a
+    /// view that changes every frame keeps its own target
+    /// and leaves those of still views alone. Invalid
+    /// extents fail before allocation; so does a frame whose
+    /// own views do not fit in the budget.
+    pub(crate) fn spatial_acquire_target(&mut self, width: u32, height: u32) -> GpuResult<u64> {
         self.spatial_sync_device();
         if width == 0 || height == 0 {
             return Err(GpuError::Unsupported(
@@ -624,42 +653,138 @@ impl GpuBackend {
                 "spatial target extent {width}x{height} exceeds device limit {max_dim}"
             )));
         }
-        if self
+        let frame = self.frame_no;
+        if let Some(free) = self
             .spatial
-            .target
-            .as_ref()
-            .is_some_and(|t| t.width == width && t.height == height)
+            .targets
+            .iter_mut()
+            .filter(|t| t.width == width && t.height == height && t.last_used < frame)
+            .max_by_key(|t| t.last_used)
         {
-            return Ok(());
+            free.last_used = frame;
+            return Ok(free.id);
         }
-        let built = self.spatial_create_target(width, height)?;
-        if let Some(old) = self.spatial.target.replace(Box::new(built)) {
-            // Drain aged retirements before adding more
-            // (bounded backlog, KRA.2 §8); the replaced
-            // target itself always retires (never destroyed
-            // while a submission may reference it).
-            self.spatial_process_retired();
-            let ready = self.frame_no + SPATIAL_RETIRE_MARGIN;
-            self.spatial.retired_targets.push((ready, *old));
+        self.spatial_ensure_pipelines()?;
+        // Color and depth take at most 4 and 8 bytes a pixel.
+        let incoming = width as usize * height as usize * 12;
+        self.spatial_trim_targets(incoming);
+        let live: usize = self
+            .spatial
+            .targets
+            .iter()
+            .map(SpatialTargetGpu::bytes)
+            .sum();
+        if live + incoming > self.budget.spatial_target_bytes {
+            return Err(GpuError::Unsupported(format!(
+                "spatial target {width}x{height} does not fit in the target budget"
+            )));
         }
-        Ok(())
+        let mut built = self.spatial_create_target(width, height)?;
+        built.last_used = frame;
+        self.spatial.next_target += 1;
+        built.id = self.spatial.next_target;
+        let id = built.id;
+        self.spatial.targets.push(built);
+        Ok(id)
+    }
+
+    /// Retires targets no view has used for a while, then the
+    /// least recently used ones until `incoming` bytes fit.
+    /// Those of this frame always stay.
+    pub(crate) fn spatial_trim_targets(&mut self, incoming: usize) {
+        let frame = self.frame_no;
+        let budget = self.budget.spatial_target_bytes;
+        loop {
+            let live: usize = self
+                .spatial
+                .targets
+                .iter()
+                .map(SpatialTargetGpu::bytes)
+                .sum();
+            let oldest = self
+                .spatial
+                .targets
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, t)| t.last_used)
+                .map(|(index, t)| (index, t.last_used));
+            match oldest {
+                Some((index, last))
+                    if last + SPATIAL_TARGET_IDLE_FRAMES < frame
+                        || (last < frame && live + incoming > budget) =>
+                {
+                    let target = self.spatial.targets.swap_remove(index);
+                    self.spatial
+                        .retired_targets
+                        .push((frame + SPATIAL_RETIRE_MARGIN, target));
+                }
+                _ => return,
+            }
+        }
+    }
+
+    fn spatial_target(&self, id: u64) -> Option<&SpatialTargetGpu> {
+        self.spatial.targets.iter().find(|t| t.id == id)
     }
 
     fn spatial_create_target(&self, width: u32, height: u32) -> GpuResult<SpatialTargetGpu> {
         let ctx = &self.ctx;
+        let pipelines = self
+            .spatial
+            .pipelines
+            .as_ref()
+            .expect("ensured by the caller");
+        let color = GpuImage::create_color_target(ctx, width, height)?;
+        let depth = GpuImage::create_spatial_depth_target(
+            ctx,
+            width,
+            height,
+            pipelines.depth_format,
+            pipelines.has_stencil,
+        )?;
+        let framebuffer = create_framebuffer(
+            ctx,
+            pipelines.render_pass,
+            &[color.view, depth.view],
+            width,
+            height,
+        )?;
+        Ok(SpatialTargetGpu {
+            id: 0,
+            color,
+            depth,
+            framebuffer,
+            width,
+            height,
+            last_used: 0,
+            device: ctx.device,
+            destroy_framebuffer: ctx.lib.destroy_framebuffer,
+        })
+    }
+
+    /// Builds what all targets share on first spatial use.
+    fn spatial_ensure_pipelines(&mut self) -> GpuResult<()> {
+        if self.spatial.pipelines.is_some() {
+            return Ok(());
+        }
+        let ctx = &self.ctx;
         let lib = &ctx.lib;
-        // SAFETY: stack create-infos; checked results;
-        // partial creations destroyed in reverse order.
+        let (depth_format, has_stencil) = select_spatial_depth_format(ctx);
+        // Dropping it on an error destroys what exists.
+        let mut built = SpatialPipelines {
+            render_pass: VK_NULL_HANDLE,
+            layout: VK_NULL_HANDLE,
+            cw: VK_NULL_HANDLE,
+            ccw: VK_NULL_HANDLE,
+            depth_format,
+            has_stencil,
+            device: ctx.device,
+            destroy_render_pass: lib.destroy_render_pass,
+            destroy_pipeline: lib.destroy_pipeline,
+            destroy_layout: lib.destroy_pipeline_layout,
+        };
+        // SAFETY: stack create-infos; checked results.
         unsafe {
-            let color = GpuImage::create_color_target(ctx, width, height)?;
-            let (depth_format, has_stencil) = select_spatial_depth_format(ctx);
-            let depth = GpuImage::create_spatial_depth_target(
-                ctx,
-                width,
-                height,
-                depth_format,
-                has_stencil,
-            )?;
             let color_desc = VkAttachmentDescription {
                 flags: 0,
                 format: VK_FORMAT_R8G8B8A8_UNORM,
@@ -747,27 +872,11 @@ impl GpuBackend {
                 dependency_count: dependencies.len() as u32,
                 p_dependencies: dependencies.as_ptr(),
             };
-            let mut render_pass: VkRenderPass = VK_NULL_HANDLE;
             let create_rp = lib.dev(&lib.create_render_pass, "vkCreateRenderPass")?;
             check(
-                create_rp(ctx.device, &rp_info, ptr::null(), &mut render_pass),
+                create_rp(ctx.device, &rp_info, ptr::null(), &mut built.render_pass),
                 "vkCreateRenderPass(spatial)",
             )?;
-            let framebuffer = match create_framebuffer(
-                ctx,
-                render_pass,
-                &[color.view, depth.view],
-                width,
-                height,
-            ) {
-                Ok(fb) => fb,
-                Err(e) => {
-                    if let Some(d) = lib.destroy_render_pass {
-                        d(ctx.device, render_pass, ptr::null());
-                    }
-                    return Err(e);
-                }
-            };
             // One shared push-constant layout; one
             // pipeline per front face.
             let push_range = VkPushConstantRange {
@@ -784,82 +893,35 @@ impl GpuBackend {
                 push_constant_range_count: 1,
                 p_push_constant_ranges: &push_range,
             };
-            let mut layout: VkPipelineLayout = VK_NULL_HANDLE;
             let create_layout = lib.dev(&lib.create_pipeline_layout, "vkCreatePipelineLayout")?;
-            if let Err(e) = check(
-                create_layout(ctx.device, &layout_info, ptr::null(), &mut layout),
+            check(
+                create_layout(ctx.device, &layout_info, ptr::null(), &mut built.layout),
                 "vkCreatePipelineLayout(spatial)",
-            ) {
-                if let Some(d) = lib.destroy_framebuffer {
-                    d(ctx.device, framebuffer, ptr::null());
-                }
-                if let Some(d) = lib.destroy_render_pass {
-                    d(ctx.device, render_pass, ptr::null());
-                }
-                return Err(e);
-            }
-            // Create both pipelines; on any
-            // failure destroy what exists (reverse order).
-            let cleanup = |extra: &[VkPipeline]| {
-                if let Some(d) = lib.destroy_pipeline {
-                    for &p in extra {
-                        d(ctx.device, p, ptr::null());
-                    }
-                }
-                if let Some(d) = lib.destroy_pipeline_layout {
-                    d(ctx.device, layout, ptr::null());
-                }
-                if let Some(d) = lib.destroy_framebuffer {
-                    d(ctx.device, framebuffer, ptr::null());
-                }
-                if let Some(d) = lib.destroy_render_pass {
-                    d(ctx.device, render_pass, ptr::null());
-                }
-            };
-            let pipeline_cw = match self.spatial_create_pipeline(
-                ctx,
-                render_pass,
-                layout,
-                VK_FRONT_FACE_CLOCKWISE,
-                VK_CULL_MODE_BACK_BIT,
-            ) {
-                Ok(p) => p,
-                Err(e) => {
-                    cleanup(&[]);
-                    return Err(e);
-                }
-            };
-            let pipeline_ccw = match self.spatial_create_pipeline(
-                ctx,
-                render_pass,
-                layout,
-                VK_FRONT_FACE_COUNTER_CLOCKWISE,
-                VK_CULL_MODE_BACK_BIT,
-            ) {
-                Ok(p) => p,
-                Err(e) => {
-                    cleanup(&[pipeline_cw]);
-                    return Err(e);
-                }
-            };
-            Ok(SpatialTargetGpu {
-                color,
-                depth,
-                framebuffer,
-                render_pass,
-                pipeline_cw,
-                pipeline_ccw,
-                layout,
-                width,
-                height,
-                depth_format,
-                device: ctx.device,
-                destroy_framebuffer: lib.destroy_framebuffer,
-                destroy_render_pass: lib.destroy_render_pass,
-                destroy_pipeline: lib.destroy_pipeline,
-                destroy_layout: lib.destroy_pipeline_layout,
-            })
+            )?;
         }
+        let create = |front_face| {
+            self.spatial_create_pipeline(
+                ctx,
+                built.render_pass,
+                built.layout,
+                front_face,
+                VK_CULL_MODE_BACK_BIT,
+            )
+        };
+        let cw = create(VK_FRONT_FACE_CLOCKWISE);
+        let ccw = create(VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        let mut failed = None;
+        for (slot, made) in [(&mut built.cw, cw), (&mut built.ccw, ccw)] {
+            match made {
+                Ok(pipeline) => *slot = pipeline,
+                Err(error) => failed = Some(error),
+            }
+        }
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        self.spatial.pipelines = Some(built);
+        Ok(())
     }
 
     /// Spatial pipeline: position-only inputs (stride 12,
@@ -1072,8 +1134,8 @@ impl GpuBackend {
                 d(ctx.device, frag, ptr::null());
             }
             if created != VK_SUCCESS {
-                // Layout is owned by the target bundle and
-                // shared by all pipelines: never destroyed here.
+                // Layout is owned by `SpatialPipelines` and
+                // shared by both pipelines: never destroyed here.
                 return Err(GpuError::Vk(created, "vkCreateGraphicsPipelines(spatial)"));
             }
             Ok(pipeline)
@@ -1114,7 +1176,7 @@ impl GpuBackend {
             ..Default::default()
         };
         let prep_start = Instant::now();
-        self.spatial_ensure_target(width, height)?;
+        let target_id = self.spatial_acquire_target(width, height)?;
         struct DrawItem {
             vertex: VkBuffer,
             index: VkBuffer,
@@ -1223,7 +1285,8 @@ impl GpuBackend {
             self.commands.begin(&self.ctx)?;
             let cmd = self.commands.buffer;
             let lib = &self.ctx.lib;
-            let target = self.spatial.target.as_ref().expect("ensured above");
+            let target = self.spatial_target(target_id).expect("acquired above");
+            let pipelines = self.spatial.pipelines.as_ref().expect("acquired above");
             let clears = [
                 VkClearValue {
                     color: VkClearColorValueF32 {
@@ -1235,7 +1298,7 @@ impl GpuBackend {
             let begin_info = VkRenderPassBeginInfo {
                 s_type: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                 p_next: ptr::null(),
-                render_pass: target.render_pass,
+                render_pass: pipelines.render_pass,
                 framebuffer: target.framebuffer,
                 render_area: VkRect2D {
                     offset: VkOffset2D { x: 0, y: 0 },
@@ -1271,9 +1334,9 @@ impl GpuBackend {
             let mut current: Option<VkPipeline> = None;
             for item in &items {
                 let pipeline = if item.reflected {
-                    target.pipeline_ccw
+                    pipelines.ccw
                 } else {
-                    target.pipeline_cw
+                    pipelines.cw
                 };
                 if current != Some(pipeline) {
                     bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -1290,7 +1353,7 @@ impl GpuBackend {
                 push[16..20].copy_from_slice(&item.color);
                 push_constants(
                     cmd,
-                    target.layout,
+                    pipelines.layout,
                     VK_SHADER_STAGE_VERTEX_BIT,
                     0,
                     SPATIAL_PUSH_BYTES as u32,
@@ -1334,6 +1397,10 @@ impl GpuBackend {
             let wait_start = Instant::now();
             self.commands.wait_previous(&self.ctx)?;
             stats.fence_wait_us = wait_start.elapsed().as_micros() as u64;
+        }
+        // The GPU is done with it: the next request may take it.
+        if let Some(target) = self.spatial.targets.iter_mut().find(|t| t.id == target_id) {
+            target.last_used = 0;
         }
         let pixels = match readback_buffer {
             Some(mut buffer) => {
@@ -1433,7 +1500,7 @@ mod tests {
         let tri = resources.insert(fixtures::triangle()).unwrap();
         backend.spatial_ensure_mesh(&resources, cube).unwrap();
         backend.spatial_ensure_mesh(&resources, tri).unwrap();
-        backend.spatial_ensure_target(64, 64).unwrap();
+        backend.spatial_acquire_target(64, 64).unwrap();
 
         let d = backend.spatial_diagnostics();
         eprintln!("spatial diagnostics: {d:?}");
@@ -1469,8 +1536,52 @@ mod tests {
         );
 
         // Invalid target extent fails before allocation.
-        assert!(backend.spatial_ensure_target(0, 64).is_err());
-        assert!(backend.spatial_ensure_target(u32::MAX, 64).is_err());
+        assert!(backend.spatial_acquire_target(0, 64).is_err());
+        assert!(backend.spatial_acquire_target(u32::MAX, 64).is_err());
+    }
+
+    #[test]
+    fn targets_follow_their_views_and_the_budget() {
+        let Some(mut backend) = backend_or_skip() else {
+            return;
+        };
+        backend.frame_no = 10;
+        let moving = backend.spatial_acquire_target(64, 64).unwrap();
+        let still = backend.spatial_acquire_target(64, 64).unwrap();
+        assert_ne!(moving, still, "views of one frame never share a target");
+        let pipelines = |b: &GpuBackend| {
+            let p = b.spatial.pipelines.as_ref().unwrap();
+            (p.render_pass as usize, p.cw as usize, p.ccw as usize)
+        };
+        let built = pipelines(&backend);
+
+        // Only one view changes: it keeps the target it had last.
+        backend.frame_no = 11;
+        let again = backend.spatial_acquire_target(64, 64).unwrap();
+        backend.frame_no = 12;
+        assert_eq!(backend.spatial_acquire_target(64, 64).unwrap(), again);
+
+        // A resize adds a target and builds no pipeline.
+        backend.spatial_acquire_target(96, 48).unwrap();
+        assert_eq!(pipelines(&backend), built);
+        assert_eq!(backend.spatial.targets.len(), 3);
+
+        // Older frames give way to the budget; this one does not.
+        backend.frame_no = 13;
+        backend.spatial_acquire_target(32, 32).unwrap();
+        backend.budget.spatial_target_bytes = 128 * 128 * 12;
+        let big = backend.spatial_acquire_target(128, 128);
+        assert!(big.is_err(), "the 32x32 view of this frame is in use");
+        backend.frame_no = 14;
+        backend.spatial_acquire_target(128, 128).unwrap();
+        assert_eq!(backend.spatial.targets.len(), 1);
+
+        // Views that left the screen release their memory.
+        backend.frame_no += SPATIAL_TARGET_IDLE_FRAMES + 1;
+        backend.spatial_trim_targets(0);
+        assert!(backend.spatial.targets.is_empty());
+        backend.spatial_process_retired_forced();
+        assert!(backend.spatial.retired_targets.is_empty());
     }
 
     fn production_request(
@@ -1823,15 +1934,18 @@ mod tests {
             },
         );
         run_samples(&mut backend, &resources, "target_reuse", |b, _| {
-            b.spatial_ensure_target(64, 64).unwrap();
+            b.frame_no += 1;
+            b.spatial_acquire_target(64, 64).unwrap();
         });
         run_samples(
             &mut backend,
             &resources,
             "target_resize_roundtrip",
             |b, _| {
-                b.spatial_ensure_target(128, 96).unwrap();
-                b.spatial_ensure_target(64, 64).unwrap();
+                b.frame_no += 1;
+                b.spatial_acquire_target(128, 96).unwrap();
+                b.frame_no += 1;
+                b.spatial_acquire_target(64, 64).unwrap();
             },
         );
         run_samples(&mut backend, &resources, "retire_forced_drain", |b, _| {

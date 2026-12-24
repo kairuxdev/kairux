@@ -28,6 +28,8 @@ pub(crate) struct MemoryBudget {
     pub atlas_pages: usize,
     /// Render-target pool entries.
     pub pool_entries: usize,
+    /// Color and depth of the 3D views.
+    pub spatial_target_bytes: usize,
 }
 
 impl MemoryBudget {
@@ -40,6 +42,7 @@ impl MemoryBudget {
             pool_bytes: 256 * MIB,
             atlas_pages: 8,
             pool_entries: 4096,
+            spatial_target_bytes: 512 * MIB,
         }
     }
 
@@ -54,6 +57,7 @@ impl MemoryBudget {
             pool_bytes: 96 * MIB,
             atlas_pages: 4,
             pool_entries: 1024,
+            spatial_target_bytes: 128 * MIB,
         }
     }
 
@@ -75,7 +79,7 @@ impl MemoryBudget {
     /// sized by the framebuffer extent, not by the budget.
     pub(crate) fn aggregate_bytes(&self) -> usize {
         let atlas = (self.atlas_pages + self.color_atlas_pages() * 4) * MIB;
-        self.texture_bytes + self.mask_bytes + self.pool_bytes + atlas
+        self.texture_bytes + self.mask_bytes + self.pool_bytes + self.spatial_target_bytes + atlas
     }
 
     pub(crate) fn color_atlas_pages(&self) -> usize {
@@ -95,6 +99,7 @@ mod tests {
         assert!(m.mask_bytes < d.mask_bytes);
         assert!(m.pool_bytes < d.pool_bytes);
         assert!(m.atlas_pages <= d.atlas_pages);
+        assert!(m.spatial_target_bytes < d.spatial_target_bytes);
         assert!(m.aggregate_bytes() < d.aggregate_bytes());
     }
 
@@ -103,7 +108,11 @@ mod tests {
         let b = MemoryBudget::desktop();
         assert_eq!(
             b.aggregate_bytes(),
-            b.texture_bytes + b.mask_bytes + b.pool_bytes + (8 + 4 * 4) * MIB
+            b.texture_bytes
+                + b.mask_bytes
+                + b.pool_bytes
+                + b.spatial_target_bytes
+                + (8 + 4 * 4) * MIB
         );
     }
 }

@@ -5229,6 +5229,7 @@ impl GpuBackend {
         self.stats.vector_coverage_duration = Duration::ZERO;
         self.frame_no += 1;
         self.process_retired_textures();
+        self.spatial_trim_targets(0);
         self.spatial_process_retired();
         let mut quads = 0usize;
         let mut image_quads = 0usize;
