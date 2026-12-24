@@ -118,6 +118,20 @@ break classes beyond the above (TYP-05 partial).
   parsed-font cache), and ligature application scans
   same-font runs without per-glyph allocations.
 
+## System text scale
+
+- One factor, owned by `FontManager` and set through
+  `Runtime::set_text_scale`, multiplies size and letter spacing in
+  both layout and composition. Changing it bumps the font
+  generation, so no cache keeps text at the previous scale.
+- It multiplies any `MaterialTheme::with_font_scale` value.
+- `TextStyle::scales_with_system(false)` opts out. Custom painters
+  receive no automatic scaling.
+- Fixed-height containers do not grow: size them with
+  `BuildContext::text_scale` (for example `VirtualList` rows).
+- Hosts: Android reports `Configuration.fontScale`; Linux reads
+  `KAIRUX_TEXT_SCALE`. Windows and macOS do not report it yet.
+
 ## Limits
 
 Glyph rasterization accepts sizes up to 4096px (bounded

@@ -3,7 +3,7 @@ use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
     Badge, BuildContext, Button, Checkbox, Column, CounterWidget, Row, Slider, Spacer, Text,
-    VirtualList, VirtualListState, WidgetKey,
+    VirtualList, VirtualListState, WidgetKey, Wrap,
 };
 use crate::{ButtonId, ScrollId, View};
 
@@ -106,7 +106,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             Column::new()
                 .spacing(8)
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(Button::new("100").id(ButtonId(331)))
                         .child(Button::new("1 000").id(ButtonId(332)))
@@ -125,7 +125,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             Column::new()
                 .spacing(8)
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(Button::new("Insert").id(ButtonId(351)))
                         .child(Button::new("Remove last").id(ButtonId(352)))
@@ -137,7 +137,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             theme,
             "Retention policy",
             "VisibleOnly frees on exit; KeepVisited retains everything; Bounded(4) retains visited items with LRU (max. 4 off-window).",
-            Row::new()
+            Wrap::new()
                 .spacing(8)
                 .child(Button::new("VisibleOnly").id(ButtonId(341)))
                 .child(Button::new("KeepVisited").id(ButtonId(342)))

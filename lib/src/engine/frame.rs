@@ -557,6 +557,9 @@ pub struct Frame {
     /// Semantics nodes collected by the last render
     /// (Phase 07G); cleared with the hit areas.
     semantics_nodes: Vec<crate::widgets::SemanticsNode>,
+    /// Collect scrolled-out content too (assistive
+    /// technology connected).
+    semantics_offscreen: bool,
     scroll_areas: Vec<ScrollArea>,
     scroll_states: HashMap<ScrollId, ScrollState>,
     text_areas: Vec<TextHitArea>,
@@ -778,6 +781,7 @@ impl Frame {
             hit_areas: Vec::new(),
             detector_areas: Vec::new(),
             semantics_nodes: Vec::new(),
+            semantics_offscreen: false,
             scroll_areas: Vec::new(),
             scroll_states: HashMap::new(),
             text_areas: Vec::new(),
@@ -820,6 +824,29 @@ impl Frame {
     /// Mutable access to the persistent typographic manager.
     pub fn typography_mut(&mut self) -> &mut FontManager {
         &mut self.typography
+    }
+
+    /// User text scale in effect (1.0 by default).
+    pub fn text_scale(&self) -> f32 {
+        self.typography.text_scale()
+    }
+
+    /// Scales every text view, including explicit sizes, except
+    /// styles that opt out with `TextStyle::scales_with_system`.
+    /// Text drawn by custom painters is left to the painter.
+    /// Values clamp to `0.5..=4.0`; non-finite or non-positive
+    /// values are ignored. Returns whether the scale changed.
+    pub fn set_text_scale(&mut self, scale: f32) -> bool {
+        if !scale.is_finite() || scale <= 0.0 {
+            return false;
+        }
+        let scale = scale.clamp(0.5, 4.0);
+        if scale == self.typography.text_scale() {
+            return false;
+        }
+        self.typography.set_text_scale(scale);
+        self.invalidate_incremental_caches();
+        true
     }
 
     /// Installs the layout debug inspector configuration
@@ -1342,6 +1369,8 @@ impl Frame {
         {
             let mut compositor = Compositor {
                 semantics_ordinals: HashMap::new(),
+                semantics_open: Vec::new(),
+                semantics_offscreen: self.semantics_offscreen,
                 semantics: &mut self.semantics_nodes,
                 list: &mut list,
                 hit_areas: &mut self.hit_areas,
@@ -1350,6 +1379,7 @@ impl Frame {
                 scroll_states: &mut self.scroll_states,
                 text_areas: &mut self.text_areas,
                 pressed: self.pressed,
+                text_scale: self.typography.text_scale(),
                 debug_config: self.layout_debug,
                 overflow_reports: &mut self.overflow_reports,
                 inspector: inspector_capture.as_mut(),
@@ -1838,6 +1868,21 @@ impl Frame {
     /// tree's traversal).
     pub fn semantics_nodes(&self) -> &[crate::widgets::SemanticsNode] {
         &self.semantics_nodes
+    }
+
+    pub(crate) fn semantics_nodes_mut(&mut self) -> &mut [crate::widgets::SemanticsNode] {
+        &mut self.semantics_nodes
+    }
+
+    /// Switches collection of scrolled-out semantics; returns
+    /// whether it changed (the next render recomposes).
+    pub(crate) fn set_semantics_offscreen(&mut self, enabled: bool) -> bool {
+        if self.semantics_offscreen == enabled {
+            return false;
+        }
+        self.semantics_offscreen = enabled;
+        self.invalidate_incremental_caches();
+        true
     }
 
     /// Logical `(x, y, w, h)` area of the pressed button, if one is

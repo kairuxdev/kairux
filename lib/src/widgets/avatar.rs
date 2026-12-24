@@ -57,7 +57,10 @@ impl Avatar {
         let content = match self.custom {
             Some(view) => view,
             None => Text::new(self.initials)
-                .style(crate::TextStyle::new((self.size as f32 * 0.4).max(8.0)))
+                .style(
+                    crate::TextStyle::new((self.size as f32 * 0.4).max(8.0))
+                        .scales_with_system(false),
+                )
                 .color(self.text_color)
                 .build(),
         };

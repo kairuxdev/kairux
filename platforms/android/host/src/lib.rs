@@ -20,6 +20,7 @@ mod activity;
 mod ffi;
 mod input;
 mod jni_bridge;
+mod semantics;
 mod window;
 
 include!(concat!(env!("OUT_DIR"), "/host_app.rs"));

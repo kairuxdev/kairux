@@ -413,7 +413,9 @@ impl<A: Application> Runtime<A> {
     /// widget's registered setter. Disabled nodes, stale
     /// ids (removed since the last render) and actions a
     /// node does not declare are refused (`false`).
-    /// `ScrollTo` is reported unsupported for now.
+    /// Nodes behind a modal (`blocked`) refuse everything.
+    /// Scroll actions move the containers through the same
+    /// offsets as a gesture and work on disabled nodes too.
     pub fn perform_semantics_action(
         &mut self,
         id: crate::widgets::SemanticsId,
@@ -431,10 +433,16 @@ impl<A: Application> Runtime<A> {
         else {
             return false;
         };
-        if !node.enabled || !node.actions.contains(action.flag()) {
+        use crate::widgets::SemanticsAction;
+        let scrolls = matches!(
+            action,
+            SemanticsAction::ScrollTo
+                | SemanticsAction::ScrollForward
+                | SemanticsAction::ScrollBackward
+        );
+        if node.blocked || !(node.enabled || scrolls) || !node.actions.contains(action.flag()) {
             return false;
         }
-        use crate::widgets::SemanticsAction;
         match action {
             SemanticsAction::Activate | SemanticsAction::Toggle => {
                 let Some(button_id) = node.button_id else {
@@ -448,7 +456,9 @@ impl<A: Application> Runtime<A> {
                 {
                     return false;
                 }
-                let (x, y, w, h) = node.bounds;
+                let Some((x, y, w, h)) = node.visible_bounds else {
+                    return false;
+                };
                 let cx = (x + w / 2.0).max(0.0) as usize;
                 let cy = (y + h / 2.0).max(0.0) as usize;
                 self.pointer_down_inner(cx, cy);
@@ -486,8 +496,134 @@ impl<A: Application> Runtime<A> {
             SemanticsAction::Decrement => {
                 self.perform_value_action(&node, crate::widgets::SemanticsActionCall::Decrement)
             }
-            SemanticsAction::ScrollTo => false,
+            SemanticsAction::ScrollTo => self.scroll_semantics_into_view(&node),
+            SemanticsAction::ScrollForward => self.scroll_semantics_page(&node, 1.0),
+            SemanticsAction::ScrollBackward => self.scroll_semantics_page(&node, -1.0),
         }
+    }
+
+    /// Tells the engine whether assistive technology is
+    /// listening. While active the semantics tree also holds
+    /// content scrolled out of view (`visible_bounds: None`),
+    /// which `ScrollTo` can reveal. Host bridges call this;
+    /// it is off by default because collecting culled
+    /// content costs time on every frame.
+    pub fn set_accessibility_active(&mut self, active: bool) {
+        if self.frame.set_semantics_offscreen(active) {
+            self.invalidate();
+        }
+    }
+
+    /// Marks the node that owns logical focus. Runs after
+    /// every render because focus belongs to the Runtime and
+    /// a reused frame keeps its previous nodes.
+    pub(super) fn sync_semantics_focus(&mut self) {
+        let focused = self.focus.focused().cloned();
+        let button = focused.as_ref().and_then(|key| {
+            self.focus
+                .destinations()
+                .iter()
+                .find(|destination| &destination.key == key)
+                .and_then(|destination| destination.button_id)
+        });
+        let nodes = self.frame.semantics_nodes_mut();
+        for node in nodes.iter_mut() {
+            node.focused = false;
+        }
+        let Some(key) = focused else {
+            return;
+        };
+        let owner = nodes
+            .iter()
+            .position(|node| node.widget_key.as_ref() == Some(&key))
+            .or_else(|| {
+                let button = button?;
+                nodes.iter().position(|node| node.button_id == Some(button))
+            });
+        if let Some(index) = owner {
+            nodes[index].focused = true;
+        }
+    }
+
+    fn scroll_semantics_into_view(&mut self, node: &crate::widgets::SemanticsNode) -> bool {
+        // Offset change along one axis that brings
+        // `[start, start + size)` into the viewport, preferring
+        // the start of content larger than it.
+        let needed = |start: f32, size: f32, view_start: f32, view_size: f32| {
+            let past_end = (start + size) - (view_start + view_size);
+            if start < view_start || size > view_size {
+                start - view_start
+            } else {
+                past_end.max(0.0)
+            }
+        };
+        let (mut x, mut y, width, height) = node.bounds;
+        let mut targets = Vec::new();
+        let mut parent = node.parent;
+        while let Some(id) = parent {
+            let Some(ancestor) = self.frame.semantics_nodes().iter().find(|n| n.id == id) else {
+                break;
+            };
+            parent = ancestor.parent;
+            let Some(scroll) = ancestor.scroll else {
+                continue;
+            };
+            let (vx, vy, vw, vh) = ancestor.bounds;
+            let (px, py) = scroll.position;
+            let target = (
+                (px + needed(x, width, vx, vw)).clamp(0.0, scroll.max_offset.0),
+                (py + needed(y, height, vy, vh)).clamp(0.0, scroll.max_offset.1),
+            );
+            // Outer containers see the node where this one
+            // leaves it.
+            x -= target.0 - px;
+            y -= target.1 - py;
+            targets.push((scroll, target));
+        }
+        self.apply_semantics_scroll(targets)
+    }
+
+    fn scroll_semantics_page(
+        &mut self,
+        node: &crate::widgets::SemanticsNode,
+        direction: f32,
+    ) -> bool {
+        let Some(scroll) = node.scroll else {
+            return false;
+        };
+        // Keep some context from the previous page visible.
+        const PAGE: f32 = 0.8;
+        let (x, y) = scroll.position;
+        let target = if scroll.max_offset.1 > 0.0 {
+            let y = y + direction * PAGE * scroll.viewport.1;
+            (x, y.clamp(0.0, scroll.max_offset.1))
+        } else {
+            let x = x + direction * PAGE * scroll.viewport.0;
+            (x.clamp(0.0, scroll.max_offset.0), y)
+        };
+        self.apply_semantics_scroll(vec![(scroll, target)])
+    }
+
+    fn apply_semantics_scroll(
+        &mut self,
+        targets: Vec<(crate::widgets::SemanticsScroll, (f32, f32))>,
+    ) -> bool {
+        let mut moved = false;
+        for (scroll, target) in targets {
+            if target == scroll.position {
+                continue;
+            }
+            moved = true;
+            self.scroll_activities.remove(&scroll.id);
+            self.keyboard_scroll.cancel_motion(scroll.id);
+            self.jump_scroll_position(scroll.id, target);
+            self.publish_scroll_metrics(scroll.id);
+        }
+        if moved {
+            // Virtual lists build rows for the new window.
+            self.rebuild_after_click();
+        }
+        moved
     }
 
     fn perform_value_action(

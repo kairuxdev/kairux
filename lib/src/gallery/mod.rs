@@ -468,7 +468,8 @@ impl GalleryApp {
                 .child(
                     Text::new("Kairux Widget Gallery")
                         .style(theme.typography.headline)
-                        .color(theme.colors.primary),
+                        .color(theme.colors.primary)
+                        .wrap(crate::TextWrap::Word),
                 )
                 .child(wrapped_text(
                     theme,
@@ -535,6 +536,13 @@ impl GalleryApp {
     }
 }
 
+impl GalleryApp {
+    fn return_to_overview(&mut self) {
+        self.screen.set(GalleryScreen::Overview);
+        self.note("Back (overview)");
+    }
+}
+
 impl Application for GalleryApp {
     fn config(&self) -> std::io::Result<crate::app::AppConfig> {
         // Tall enough for the full index without clipping
@@ -578,10 +586,19 @@ impl Application for GalleryApp {
         })
     }
 
+    /// System Back / Escape returns to the overview; on the
+    /// overview it stays unconsumed so the host can leave.
+    fn on_back(&mut self) -> bool {
+        if *self.screen.get() == GalleryScreen::Overview {
+            return false;
+        }
+        self.return_to_overview();
+        true
+    }
+
     fn on_click(&mut self, id: ButtonId) {
         if id == NAV_BACK_ID {
-            self.screen.set(GalleryScreen::Overview);
-            self.note("Back (overview)");
+            self.return_to_overview();
             return;
         }
         if let Some(screen) = GalleryScreen::from_nav_id(id) {

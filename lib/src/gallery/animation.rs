@@ -18,7 +18,7 @@ use crate::widgets::{
     AnimationController, AnimationSpec, BuildContext, Button, Checkbox, Column, Container, Curve,
     Custom, Navigator, OverlayEntry, OverlayId, OverlayKind, OverlayStack, OverlayView,
     RoutePreservation, Row, SizedBox, SwipeBackHandle, SwitchTransition, Text, TextField, Tween,
-    VerticalScroll, Widget, WidgetKey, bind_navigator_back, overlay_host_animated, reveal,
+    VerticalScroll, Widget, WidgetKey, Wrap, bind_navigator_back, overlay_host_animated, reveal,
     route_key, sized_box, swipe_back_detector, transition_pair,
 };
 use crate::{ButtonId, Color, CustomPaint, ScrollId, View};
@@ -789,7 +789,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     ),
                 )
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(button(1318, "Seek 50%"))
                         .child(button(1319, "Cancel")),

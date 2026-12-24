@@ -715,6 +715,9 @@ impl View {
                 style.language.hash(&mut h);
             }
             style.line_height.map(|v| v.to_bits()).hash(&mut h);
+            if !style.scales_with_system {
+                false.hash(&mut h);
+            }
             h.finish()
         }
         fn length_mix<H: Hasher>(hasher: &mut H, value: &Option<super::Length>) {
@@ -1716,6 +1719,9 @@ impl View {
                 style.language.hash(hasher);
             }
             style.line_height.map(|v| v.to_bits()).hash(hasher);
+            if !style.scales_with_system {
+                false.hash(hasher);
+            }
         }
         fn family_mix<H: Hasher>(hasher: &mut H, family: &FontFamily) {
             match family {
@@ -1947,6 +1953,19 @@ impl View {
                 mix(hasher, desc.selected);
                 mix(hasher, desc.expanded);
                 mix(hasher, desc.actions.0);
+                // Only when set: plain descriptors keep their
+                // historical fingerprint.
+                if let Some(range) = desc.range {
+                    mix(hasher, 34u8);
+                    mix(hasher, (range.min.to_bits(), range.max.to_bits()));
+                }
+                if let Some(live) = desc.live {
+                    mix(hasher, 35u8);
+                    mix(hasher, live);
+                }
+                if desc.modal {
+                    mix(hasher, 36u8);
+                }
                 match &desc.widget_key {
                     None => 0u8.hash(hasher),
                     Some(key) => {

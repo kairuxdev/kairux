@@ -594,6 +594,14 @@ pub fn run<A: Application>(config: AppConfig, application: A, scale: usize) -> i
         Ok("light") => runtime.set_system_appearance(false),
         _ => {}
     }
+    // Text scale follows the same contract. X11 only exposes it
+    // folded into `Xft.dpi`, which density resolution consumes.
+    if let Some(scale) = std::env::var("KAIRUX_TEXT_SCALE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+    {
+        runtime.set_text_scale(scale);
+    }
 
     let mut image = Image::new(display, visual_ptr, depth, actual_width, actual_height)?;
     if !runtime.frame().presents_natively() {

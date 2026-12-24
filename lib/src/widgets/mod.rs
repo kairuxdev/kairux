@@ -272,7 +272,7 @@ pub use scroll_view::{ScrollActivityState, ScrollController, ScrollMetrics, Scro
 pub(crate) use scroll_view::{ScrollCommand, ScrollControllerInner};
 pub use semantics::{
     AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
-    SemanticsNode, SemanticsValue,
+    SemanticsLive, SemanticsNode, SemanticsRange, SemanticsScroll, SemanticsValue,
 };
 pub(crate) use semantics::{SemanticsActionCall, semantics_id};
 pub use sized_box::SizedBox;

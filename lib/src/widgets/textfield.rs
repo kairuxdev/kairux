@@ -680,7 +680,10 @@ impl TextField {
         // cursor visibility (the compositor re-derives the
         // exact effective offset at paint time).
         let line_hint = {
-            let style = resolved.text_style().unwrap_or(self.style);
+            let style = resolved
+                .text_style()
+                .unwrap_or(self.style)
+                .scaled(ctx.text_scale());
             let hint = style.size * style.line_height.unwrap_or(1.25);
             if hint.is_finite() && hint > 0.0 {
                 hint.ceil() as usize
@@ -898,6 +901,7 @@ impl TextField {
                         self.style
                     })
                     .color(DANGER_BACKGROUND)
+                    .wrap(crate::TextWrap::Word)
                     .build(),
             )
         } else if let Some(supporting) = &self.supporting_text {
@@ -913,6 +917,7 @@ impl TextField {
                     } else {
                         SUPPORTING
                     })
+                    .wrap(crate::TextWrap::Word)
                     .build(),
             )
         } else {

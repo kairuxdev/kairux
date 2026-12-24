@@ -13,7 +13,7 @@ use super::{responsive_row, section, wrapped_text};
 use crate::material::MaterialTheme;
 use crate::runtime::{AsyncValue, CancellationToken, TaskHandle, TaskHub};
 use crate::widgets::{
-    BuildContext, Button, Column, ComponentVariant, Computed, Navigator, Row, Signal, WidgetKey,
+    BuildContext, Button, Column, ComponentVariant, Computed, Navigator, Signal, WidgetKey, Wrap,
 };
 use crate::{ButtonId, View};
 
@@ -403,7 +403,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     if on_detail { "Detail" } else { "Root" }
                 )))
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(button(1214, "Push Detail", ComponentVariant::Primary))
                         .child(button(1215, "Pop (or Back)", ComponentVariant::Ghost)),

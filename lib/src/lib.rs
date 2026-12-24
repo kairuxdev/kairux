@@ -105,17 +105,17 @@ pub use widgets::{
     RegionCount, Repeat, ResolvedStyle, Responsive, Row, RuntimeSnapshot, SafeArea, ScopeCount,
     SearchField, SegmentedControl, SegmentedOption, SegmentedState, Select, SelectOption,
     SelectState, SelectableChip, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
-    SemanticsNode, SemanticsValue, Signal, SignalSource, SizeClass, SizeClasses, SizedBox,
-    Skeleton, Slider, SliderState, SortDirection, Spacer, Stack, StackedButtonTemplate, StateError,
-    StateRetention, StateStore, StatefulWidget, Subscription, Surface, SurfaceTone, Switch,
-    SwitchTemplate, SwitchTransition, Text, TextField, TextFieldParts, TextFieldState,
-    TextFieldTemplate, Toast, ToggleParts, Tooltip, Tween, ValidationTiming, VerticalScroll,
-    ViewportInfo, VirtualList, VirtualListState, Widget, WidgetKey, WindowInsets, Wrap,
-    adaptive_grid_columns, aspect_contain_size, classify_container, component_gallery,
-    max_length_validator, min_length_validator, overlay_host, overlay_host_animated, pick,
-    pick_height, pick_size_class, required_validator, resolve_control_style, sanitize,
-    sanitize_for_mode, sanitize_multiline, state_style, token_style, transition_pair,
-    variant_style,
+    SemanticsLive, SemanticsNode, SemanticsRange, SemanticsScroll, SemanticsValue, Signal,
+    SignalSource, SizeClass, SizeClasses, SizedBox, Skeleton, Slider, SliderState, SortDirection,
+    Spacer, Stack, StackedButtonTemplate, StateError, StateRetention, StateStore, StatefulWidget,
+    Subscription, Surface, SurfaceTone, Switch, SwitchTemplate, SwitchTransition, Text, TextField,
+    TextFieldParts, TextFieldState, TextFieldTemplate, Toast, ToggleParts, Tooltip, Tween,
+    ValidationTiming, VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget,
+    WidgetKey, WindowInsets, Wrap, adaptive_grid_columns, aspect_contain_size, classify_container,
+    component_gallery, max_length_validator, min_length_validator, overlay_host,
+    overlay_host_animated, pick, pick_height, pick_size_class, required_validator,
+    resolve_control_style, sanitize, sanitize_for_mode, sanitize_multiline, state_style,
+    token_style, transition_pair, variant_style,
 };
 
 /// Curated application surface (Phase M01, §3): everything
@@ -225,7 +225,7 @@ pub mod navigation {
 pub mod accessibility {
     pub use crate::widgets::{
         AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
-        SemanticsNode, SemanticsValue,
+        SemanticsLive, SemanticsNode, SemanticsRange, SemanticsScroll, SemanticsValue,
     };
 }
 

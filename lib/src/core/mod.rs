@@ -40,7 +40,7 @@ pub use paint::{
 };
 pub use semantics::{
     AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
-    SemanticsNode, SemanticsValue,
+    SemanticsLive, SemanticsNode, SemanticsRange, SemanticsScroll, SemanticsValue,
 };
 pub(crate) use vector::orient2d_sign;
 pub use vector::{Bounds, Decomposed2D, Path, Point, Rect, Size, Transform2D, Vector};

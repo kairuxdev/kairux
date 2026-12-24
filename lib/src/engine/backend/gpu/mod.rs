@@ -1721,7 +1721,11 @@ impl GpuBackend {
         // probes — verified against a C reference). Resize
         // our targets to the clamped extent; the host's
         // Resize dispatch later re-drives the physical size
-        // to the real window size.
+        // to the real window size. A placed content rect
+        // (Android system bars) is smaller than the window by
+        // design and keeps its own size, exactly as on
+        // swapchain recreation: adopting the window extent
+        // here drew the first frames under the status bar.
         let desired = (self.physical.0 as u32, self.physical.1 as u32);
         let extent = self::vulkan::swapchain::clamp_extent(
             desired,
@@ -1739,6 +1743,7 @@ impl GpuBackend {
             ),
         );
         if extent != desired
+            && self.present_offset == (0, 0)
             && self
                 .create_target((extent.0 as usize, extent.1 as usize), false)
                 .is_err()

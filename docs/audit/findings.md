@@ -230,9 +230,9 @@ register as audited; resolution status lives in the table's Status column.
 | ECO-13 | Ecosystem | P3 | Confirmed | M11 | Web-generated projects carry a placeholder SDK path and fail `cargo metadata` until edited (registered at M04 baseline) |
 | ECO-14 | Ecosystem | P3 | Confirmed | M11 | Generated projects are not validated (`cargo metadata` + `cargo check`) in the generation pipeline (registered at M04 baseline) |
 | ECO-15 | Ecosystem | P3 | Confirmed | M11 | Legacy Spanish content in framework source/docs to normalize to English (registered at M04 baseline) |
-| A11Y-01 | Accessibility | P3 | Pending validation | M10 | TalkBack spoken validation never exercised (service absent on ROM) |
+| A11Y-01 | Accessibility | P3 | Fixed | M10 | TalkBack spoken validation never exercised (service absent on ROM) |
 | A11Y-02 | Accessibility | P3 | By-design absent | M10 | No AT-SPI bridge on Linux (internal tree only) |
-| A11Y-03 | Accessibility | P3 | Confirmed limitation | M10 | Flat hierarchy, no structural-change events, ScrollTo unsupported |
+| A11Y-03 | Accessibility | P3 | Fixed | M10 | Flat hierarchy, no structural-change events, ScrollTo unsupported |
 
 Historical, fixed during 07H.2 (recorded for completeness, not open):
 - H-01 Layout-cache Column/Row hash collision → fixed by mixing the flow axis in
@@ -1981,7 +1981,13 @@ Acceptance: Vulkan-less run prints explicit SKIP summary; strict env fails.
 
 ### Accessibility & ecosystem
 
-**A11Y-01 — TalkBack spoken validation pending (P3, pending validation, M10).**
+**A11Y-01 — TalkBack spoken validation pending (P3, fixed, M10).**
+Fixed 2026-12-23: with TalkBack 13.0 on Android 13, the Gallery overview
+and Interactive screens were explored by touch, traversed by swipes into
+scrolled-out content and activated by double tap, with speech synthesized
+for each stop. The Accessibility screen was exercised through
+`UiAutomation` actions. Open: no visible focus rectangle.
+Original finding:
 Internal tree + Android provider verified via `uiautomator dump` (07G);
 TalkBack service absent on test ROM (`MiuiEnhanceTBService is not
 installed`), enabling it needs device-settings authorization. Acceptance:
@@ -1994,7 +2000,11 @@ Zero AT-SPI references; semantics internal-only by documented contract
 code, zero deps) consuming the same tree. Acceptance: AT-SPI inspector
 (or accerciser-equivalent) lists gallery nodes.
 
-**A11Y-03 — Flat hierarchy, no change events, ScrollTo unsupported (P3, confirmed limitation, M10).**
+**A11Y-03 — Flat hierarchy, no change events, ScrollTo unsupported (P3, fixed, M10).**
+Fixed 2026-12-23: the tree carries parents, focus, ranges, live and modal
+state; `ScrollTo` works; the Android bridge sends change events. Evidence:
+`tests/semantics_tree.rs` and a `UiAutomation` run on a physical device.
+Original finding:
 07G design: flat nodes under root; no structural-change events; `ScrollTo`
 returns false rather than simulating. Fix: hierarchy + events in M10 if
 screen-reader UX requires; acceptance: nested list semantics with events.

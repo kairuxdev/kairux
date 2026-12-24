@@ -1,7 +1,7 @@
 use super::GalleryApp;
 use super::section;
 use crate::material::MaterialTheme;
-use crate::widgets::{BuildContext, CounterWidget, Row, Text};
+use crate::widgets::{BuildContext, CounterWidget, Text, Wrap};
 use crate::{Button, ButtonId, View};
 
 fn counter_button(name: &str) -> ButtonId {
@@ -13,7 +13,7 @@ fn counter_button(name: &str) -> ButtonId {
 }
 
 pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
-    let mut counters = Row::new().spacing(12);
+    let mut counters = Wrap::new().spacing(12);
     for key in &app.order {
         counters =
             counters.child(CounterWidget::new(key.clone(), counter_button(key.name())).build(ctx));
@@ -33,7 +33,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             theme,
             "Identity controls",
             "Reordering reverses the order without swapping counters; removing frees state; restoring reinitializes it.",
-            Row::new()
+            Wrap::new()
                 .spacing(8)
                 .child(Button::new("Reorder").id(ButtonId(71)))
                 .child(Button::new("Remove c").id(ButtonId(72)))

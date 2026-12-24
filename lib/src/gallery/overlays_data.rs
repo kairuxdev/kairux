@@ -9,7 +9,7 @@ use crate::material::MaterialTheme;
 use crate::widgets::{
     Alert, AlertSeverity, BuildContext, Button, CircularProgress, Column, DataColumn, DataTable,
     DataTableState, Dialog, DialogAction, EmptyState, IconGlyph, Row, Skeleton, Text, Toast,
-    WidgetKey, overlay_host,
+    WidgetKey, Wrap, overlay_host,
 };
 use crate::{ButtonId, ScrollId, View};
 
@@ -240,7 +240,7 @@ pub(super) fn build(
             theme,
             "Toast",
             "Non-modal snackbar panel; the application owns its lifetime.",
-            Row::new()
+            Wrap::new()
                 .spacing(8)
                 .child(button(SHOW_TOAST_ID, "Show toast"))
                 .child(button(HIDE_TOAST_ID, "Hide toast")),

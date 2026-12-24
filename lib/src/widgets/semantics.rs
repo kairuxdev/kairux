@@ -6,6 +6,6 @@
 
 pub use crate::core::{
     AccessibilityRole, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
-    SemanticsNode, SemanticsValue,
+    SemanticsLive, SemanticsNode, SemanticsRange, SemanticsScroll, SemanticsValue,
 };
 pub(crate) use crate::core::{SemanticsActionCall, semantics_id};

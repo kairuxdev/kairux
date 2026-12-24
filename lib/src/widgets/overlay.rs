@@ -307,6 +307,25 @@ fn constrained(content: View, max_width: f32, max_height: f32) -> View {
 }
 
 fn place(overlay: OverlayView, viewport: &ViewportInfo, width: usize, height: usize) -> View {
+    use crate::widgets::{AccessibilityRole, SemanticsDesc, SemanticsLive};
+    let desc = match overlay.kind {
+        OverlayKind::Dialog | OverlayKind::AlertDialog | OverlayKind::BottomSheet => {
+            SemanticsDesc::new(AccessibilityRole::Dialog)
+        }
+        OverlayKind::ContextMenu | OverlayKind::PopupMenu => {
+            SemanticsDesc::new(AccessibilityRole::Generic)
+        }
+        // Nothing moves focus to a snackbar: it must speak
+        // for itself.
+        OverlayKind::Snackbar => {
+            SemanticsDesc::new(AccessibilityRole::Generic).live(SemanticsLive::Polite)
+        }
+    }
+    .modal(overlay.modal);
+    place_panel(overlay, viewport, width, height).semantics(desc)
+}
+
+fn place_panel(overlay: OverlayView, viewport: &ViewportInfo, width: usize, height: usize) -> View {
     let avail_w = viewport.available_width();
     let avail_h = viewport.visible_height();
     let content = overlay.content;
@@ -317,9 +336,7 @@ fn place(overlay: OverlayView, viewport: &ViewportInfo, width: usize, height: us
                 (avail_w - 32.0).clamp(0.0, 560.0),
                 (avail_h - 32.0).max(0.0),
             );
-            full_wrapper(width, height, viewport, Align::center(panel).build()).semantics(
-                crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Dialog),
-            )
+            full_wrapper(width, height, viewport, Align::center(panel).build())
         }
         OverlayKind::BottomSheet => {
             let panel = constrained(content, avail_w.min(640.0), avail_h);

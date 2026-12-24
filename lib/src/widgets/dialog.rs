@@ -177,6 +177,7 @@ impl Dialog {
             if let Some(title) = &self.title {
                 header = header.child(Expanded::new(
                     Text::new(title.clone())
+                        .heading()
                         .style(theme.typography.title)
                         .color(theme.colors.on_surface)
                         .build(),

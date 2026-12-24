@@ -128,6 +128,10 @@ pub struct FontManager {
     /// Ordered cross-font fallback chain (M06.5): fonts tried
     /// per character when the primary font has no glyph.
     fallback_fonts: Vec<FontId>,
+
+    /// User text scale applied by view layout and composition.
+    /// `layout` itself takes final styles and never applies it.
+    text_scale: f32,
 }
 
 /// Exact key for shaped-layout results.
@@ -278,6 +282,7 @@ impl FontManager {
             layout_cache_misses: Cell::new(0),
             generation: Cell::new(0),
             fallback_fonts: Vec::new(),
+            text_scale: 1.0,
         }
     }
 
@@ -778,6 +783,21 @@ impl FontManager {
     /// external caches key on it.
     pub fn generation(&self) -> u64 {
         self.generation.get()
+    }
+
+    // The typography test binary includes this module without the engine.
+    #[allow(dead_code)]
+    pub(crate) fn text_scale(&self) -> f32 {
+        self.text_scale
+    }
+
+    /// Bumps the generation: engine caches hold results measured
+    /// at the previous scale.
+    // The typography test binary includes this module without the engine.
+    #[allow(dead_code)]
+    pub(crate) fn set_text_scale(&mut self, scale: f32) {
+        self.text_scale = scale;
+        self.generation.set(self.generation.get() + 1);
     }
 
     /// Layout-result cache counters (hits, misses, entries).

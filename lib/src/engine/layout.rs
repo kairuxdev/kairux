@@ -392,7 +392,8 @@ impl<'a> Layout<'a> {
                 } else {
                     LayoutConfig::new().density(density).wrap(TextWrap::None)
                 };
-                let managed = fonts.layout(family, shown, style, &config)?;
+                let style = style.scaled(fonts.text_scale());
+                let managed = fonts.layout(family, shown, &style, &config)?;
                 // Exact logical line step for glyph-line
                 // positions (paint parity); whole pixels
                 // for the field's own line-count bounds.
@@ -533,7 +534,8 @@ impl<'a> Layout<'a> {
                 {
                     config = config.max_width(inner as f32);
                 }
-                let managed = fonts.layout(family, value, style, &config)?;
+                let style = style.scaled(fonts.text_scale());
+                let managed = fonts.layout(family, value, &style, &config)?;
                 if managed.layout.ascender.is_finite() {
                     baseline =
                         view.padding + (managed.layout.ascender / density).max(0.0).ceil() as usize;

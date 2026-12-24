@@ -14,7 +14,7 @@ use crate::core::{
 };
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    BuildContext, Column, Custom, Row, Slider, SliderState, Text, Widget, WidgetKey,
+    BuildContext, Column, Custom, Slider, SliderState, Text, Widget, WidgetKey, Wrap,
 };
 use crate::{Color, CustomPaint, View};
 
@@ -556,7 +556,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child(slider(opacity_key, 961, "Group opacity (%)", 10.0, 100.0, 5.0, 85.0, ctx))
                 .child(slider(offset_key, 962, "Shadow offset", -24.0, 24.0, 2.0, 8.0, ctx))
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(theme.filled_tonal_button(
                             crate::ButtonId(963),

@@ -163,6 +163,9 @@ pub struct ViewportInfo {
     /// filled by the Runtime/BuildContext from diagnostics;
     /// plain `from_frame` constructions report `false`.
     pub reduced_motion: bool,
+    /// User text scale in effect; plain constructions report
+    /// `1.0`.
+    pub text_scale: f32,
 }
 
 impl ViewportInfo {
@@ -194,6 +197,7 @@ impl ViewportInfo {
             keyboard_visible,
             keyboard_height: clean(keyboard_height),
             reduced_motion: false,
+            text_scale: 1.0,
         }
     }
 

@@ -127,6 +127,50 @@ Work since the distributed revision
 This section is not a release; do not depend on its
 contents until the distribution pin is advanced.
 
+### Accessibility tree and Android bridge
+- `SemanticsNode` gained `parent`, `visible_bounds`, `range`, `live`,
+  `modal`, `focused`, `blocked`, `merged` and `scroll`;
+  `SemanticsDesc` gained `range`, `live` and `modal`. Exhaustive
+  literals need `..Default::default()`.
+- New roles `RadioGroup`, `Radio`, `ProgressBar` and `ScrollArea`.
+  Radio options and progress indicators, previously silent, are now
+  described; both accept `semantics_label`.
+- Pressable views without a label take their name from their text,
+  and that text is flagged `merged` so it is not read twice.
+- `SemanticsAction::ScrollTo` works, including nested containers;
+  `ScrollForward`/`ScrollBackward` page a `ScrollArea`.
+  `Runtime::set_accessibility_active` also collects content scrolled
+  out of view.
+- Virtual list rows keep their semantics identity while scrolling.
+- Android: rewritten TalkBack bridge with real hierarchy, stable
+  virtual ids, accessibility focus, explore-by-touch, change events,
+  real slider ranges and working `ACTION_SET_PROGRESS`. Bounds now
+  include the status-bar offset.
+- Fixed: on Android the first frames were drawn under the status bar
+  until the next resize.
+- Gallery: system Back returns to the overview, and button rows wrap
+  instead of being cut off at large text scales.
+
+### System text scale
+- `Runtime::set_text_scale` / `Frame::set_text_scale` scale all
+  view text, including explicit sizes, consistently in measurement
+  and painting (`0.5..=4.0`). Builders read it through
+  `BuildContext::text_scale` and `ViewportInfo::text_scale`.
+- `TextStyle::scales_with_system(false)` opts out; avatar initials
+  do. The new public field requires `..Default::default()` in
+  exhaustive `TextStyle`, `ViewportInfo` and `DiagnosticsInfo`
+  literals.
+- Android reports `Configuration.fontScale` at startup and on
+  change (the manifest now declares `fontScale`). Linux reads
+  `KAIRUX_TEXT_SCALE` once at startup.
+- Fixed: Android dropped the dark appearance and reduced-motion
+  preferences reported before the first surface existed, and did not
+  repaint when a preference changed while the app was idle.
+- Fixed: trailing spaces counted when choosing a word break but
+  not in the measured width, so painting could wrap into more lines
+  than were measured and overlap the next view. Some lines now hold
+  one more word.
+
 ### KPA-II.9H — external audit remediation
 - Toolchain pinning (`rust-toolchain.toml`, CI explicit
   versions, non-blocking rolling-stable job).

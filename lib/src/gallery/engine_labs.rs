@@ -11,7 +11,7 @@ use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
     BuildContext, Button, Card, Column, Custom, Expanded, GestureDetector, LinearProgressIndicator,
-    Row, ScrollController, Signal, Text, TextField, Widget, WidgetKey,
+    Row, ScrollController, Signal, Text, TextField, Widget, WidgetKey, Wrap,
 };
 use crate::{
     ButtonId, Color, CustomPaint, LayoutDebugConfig, Paint, PaintSink, Point, Rect, ScrollId, View,
@@ -683,7 +683,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
     }
     let mut selector = Column::new().spacing(4);
     for chunk in LABS.chunks(4) {
-        let mut r = Row::new().spacing(6);
+        let mut r = Wrap::new().spacing(6);
         for label in chunk.iter() {
             let index = LABS.iter().position(|l| l == label).unwrap_or(0);
             let suffix = if state.lab as usize == index {
@@ -957,14 +957,14 @@ fn scroll_lab(
     }
     col = col
         .child(
-            Row::new()
+            Wrap::new()
                 .spacing(6)
                 .child(Button::new(format!("Scroll +{dy}")).id(ButtonId(2201)))
                 .child(Button::new(format!("Scroll -{dy}")).id(ButtonId(2202)))
                 .build(),
         )
         .child(
-            Row::new()
+            Wrap::new()
                 .spacing(6)
                 .child(
                     Button::new(if state.fractional {
@@ -1407,7 +1407,7 @@ fn graphics_lab(
     // Owned clone: widget callbacks below need &mut ctx
     // while these rows read diagnostics.
     let d = ctx.diagnostics().clone();
-    let mut kind_row = Row::new().spacing(6);
+    let mut kind_row = Wrap::new().spacing(6);
     for (index, label) in KINDS.iter().enumerate() {
         kind_row = kind_row.child(Button::new(*label).id(ButtonId(2300 + index as u64)));
     }
@@ -1415,7 +1415,7 @@ fn graphics_lab(
     col = col
         .child(kind_row.build())
         .child(
-            Row::new()
+            Wrap::new()
                 .spacing(6)
                 .child(Button::new("100").id(ButtonId(2310)))
                 .child(Button::new("1,000").id(ButtonId(2311)))
@@ -1488,7 +1488,7 @@ fn graphics_lab(
             let pitch_s = studio.pitch.clone();
             let dist_s = studio.dist.clone();
             let ortho_s = studio.ortho.clone();
-            Row::new()
+            Wrap::new()
                 .spacing(6)
                 .child(Button::new("Orbit L").callback(ctx, "spatial-orbit-l", move || {
                     yaw_s.set((yaw_s.get() - 0.2).rem_euclid(6.283_185_5));
@@ -1550,7 +1550,7 @@ fn graphics_lab(
             Column::new()
                 .spacing(6)
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(6)
                         .child(Button::new("Indexed Mesh").callback(ctx, "spatial-sc0", {
                             let s = scenario_s.clone();
@@ -1577,7 +1577,7 @@ fn graphics_lab(
                         .build(),
                 )
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(6)
                         .child(Button::new("100 instances").callback(ctx, "spatial-n100", {
                             let s = count_s.clone();
@@ -2076,14 +2076,14 @@ fn runtime_lab(
             format!("{:.1}", d.damage_area_percent),
         ))
         .child(
-            Row::new()
+            Wrap::new()
                 .spacing(6)
                 .child(Button::new("Root update").id(ButtonId(2401)))
                 .child(Button::new("Regional update").id(ButtonId(2402)))
                 .build(),
         )
         .child(
-            Row::new()
+            Wrap::new()
                 .spacing(6)
                 .child(Button::new("Paint-only change").id(ButtonId(2403)))
                 .child(Button::new("Layout change").id(ButtonId(2404)))
@@ -2319,7 +2319,7 @@ fn typography_lab(
                 .wrap(crate::TextWrap::Word),
             )
             .child(
-                Row::new()
+                Wrap::new()
                     .spacing(6)
                     .child(Button::new("Prev sample").id(ButtonId(2602)))
                     .child(Button::new("Next sample").id(ButtonId(2603)))

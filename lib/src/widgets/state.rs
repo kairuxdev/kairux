@@ -575,6 +575,10 @@ pub struct DiagnosticsInfo {
     /// Reduced motion is in effect (Phase 07G): from the
     /// theme tokens or the host-reported preference.
     pub reduced_motion: bool,
+    /// User text scale in effect; `0.0` in manual contexts
+    /// without a frame (`BuildContext::text_scale` reads it
+    /// as `1.0`).
+    pub text_scale: f32,
     /// Layout debug inspector configuration in effect
     /// (Phase 07H.2): host/Runtime-installed, or claimed
     /// by the previous build. Displayed, never applied
@@ -898,6 +902,16 @@ pub struct DiagnosticsInfo {
     pub nested_residual_transfers: u64,
     /// Window items constructed by the last applied build (M05.3).
     pub virtualized_items_constructed: usize,
+}
+
+impl DiagnosticsInfo {
+    pub(crate) fn effective_text_scale(&self) -> f32 {
+        if self.text_scale > 0.0 {
+            self.text_scale
+        } else {
+            1.0
+        }
+    }
 }
 
 /// Captured pointer binding for controls such as `Slider`. Unlike clicks it
@@ -1485,6 +1499,13 @@ impl<'store> BuildContext<'store> {
         self.diagnostics.reduced_motion
     }
 
+    /// User text scale in effect. Text views already apply it;
+    /// use this to grow fixed boxes that hold text, such as
+    /// `VirtualList` rows.
+    pub fn text_scale(&self) -> f32 {
+        self.diagnostics.effective_text_scale()
+    }
+
     pub fn diagnostics(&self) -> &DiagnosticsInfo {
         &self.diagnostics
     }
@@ -1511,6 +1532,7 @@ impl<'store> BuildContext<'store> {
             self.diagnostics.keyboard_height,
         );
         viewport.reduced_motion = self.diagnostics.reduced_motion;
+        viewport.text_scale = self.text_scale();
         viewport
     }
 

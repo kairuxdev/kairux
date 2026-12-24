@@ -29,6 +29,7 @@ impl<A: Application> Runtime<A> {
             keyboard_visible: self.keyboard_visible || self.keyboard_height > 0.0,
             keyboard_height: self.keyboard_height,
             reduced_motion: self.reduced_motion(),
+            text_scale: self.text_scale(),
             layout_debug: self.layout_debug_config,
             overflow_reports: self.frame.overflow_reports().len(),
             interaction_warnings: self.last_interaction_warnings,

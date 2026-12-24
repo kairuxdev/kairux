@@ -12,7 +12,7 @@ use crate::core::{Brush, GradientStop, Paint, PaintSink, StrokeCap, StrokeJoin, 
 use crate::core::{Path, Point, Rect, Vector};
 use crate::material::MaterialTheme;
 use crate::widgets::{
-    BuildContext, Column, Custom, Row, Slider, SliderState, Text, Widget, WidgetKey,
+    BuildContext, Column, Custom, Slider, SliderState, Text, Widget, WidgetKey, Wrap,
 };
 use crate::{Color, CustomPaint, View};
 
@@ -412,7 +412,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child(slider(opacity_key, 953, "Opacity (%)", 10.0, 100.0, 10.0, 90.0, ctx))
                 .child(slider(bend_key, 954, "Bezier curvature", -60.0, 60.0, 10.0, 30.0, ctx))
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(theme.filled_tonal_button(
                             crate::ButtonId(955),

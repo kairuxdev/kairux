@@ -384,6 +384,39 @@ unsafe fn request_frame_with_env(activity: *mut crate::ffi::ANativeActivity, env
     }
 }
 
+/// Calls `ImeActivity.kairuxExplore(x, y)`.
+#[cfg(target_os = "android")]
+pub(super) unsafe fn notify_explore(activity: *mut crate::ffi::ANativeActivity, x: f32, y: f32) {
+    // `jvalue` is an 8-byte union; a jfloat fills its low half.
+    #[repr(C)]
+    union JValue {
+        float: f32,
+        long: i64,
+    }
+    // SAFETY: the callback runs on the main thread with the activity
+    // alive; Java only posts a task, without entering Rust in this call.
+    unsafe {
+        let env = (*activity).env as JNIEnv;
+        let fns = jni(env);
+        let object = (*activity).clazz;
+        let class = (fns.GetObjectClass)(env, object);
+        if class.is_null() {
+            clear_pending_exception(env, "explore GetObjectClass");
+            return;
+        }
+        let method =
+            (fns.GetMethodID)(env, class, c"kairuxExplore".as_ptr(), c"(FF)V".as_ptr());
+        if !method.is_null() {
+            let mut arguments = [JValue { long: 0 }, JValue { long: 0 }];
+            arguments[0].float = x;
+            arguments[1].float = y;
+            (fns.CallVoidMethodA)(env, object, method, arguments.as_ptr().cast());
+        }
+        clear_pending_exception(env, "explore kairuxExplore");
+        (fns.DeleteLocalRef)(env, class);
+    }
+}
+
 /// Wakes the UI thread from a task worker thread (Phase
 /// 07E): attaches the worker to the VM, posts a frame
 /// request and detaches. Guarded by the host lock and the
@@ -1224,9 +1257,8 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetReducedMot
     // Phase 07G: host-reported reduced-motion preference
     // (read-only query in Java; animator scale == 0).
     let _ = with_state_mut(|state| {
-        if let Some(runtime) = &mut state.runtime {
-            runtime.set_reduced_motion(reduced != JNI_FALSE);
-        }
+        state.preferences.reduced_motion = Some(reduced != JNI_FALSE);
+        state.apply_preferences();
         true
     });
 
@@ -1234,21 +1266,21 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetReducedMot
 }
 
 
-fn semantics_class_name(role: kairux::widgets::AccessibilityRole) -> &'static str {
-    use kairux::widgets::AccessibilityRole::*;
-    match role {
-        Button => "android.widget.Button",
-        Text | Heading => "android.widget.TextView",
-        TextField => "android.widget.EditText",
-        Checkbox => "android.widget.CheckBox",
-        Switch => "android.widget.Switch",
-        Slider => "android.widget.SeekBar",
-        List => "android.widget.ListView",
-        ListItem => "android.view.ViewGroup",
-        Image => "android.widget.ImageView",
-        Dialog => "android.view.ViewGroup",
-        Generic => "android.view.View",
-    }
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetAccessibility(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: JBoolean,
+    touch_exploration: JBoolean,
+) {
+    jni_guard!("nativeSetAccessibility", (), {
+        let _ = with_state_mut(|state| {
+            state.preferences.accessibility = enabled != JNI_FALSE;
+            state.preferences.touch_exploration = touch_exploration != JNI_FALSE;
+            state.apply_preferences();
+            true
+        });
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1262,9 +1294,25 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeReportSystemD
     // every other entry; no-op when no host state exists.
     jni_guard!("nativeReportSystemDark", (), {
         let _ = with_state_mut(|state| {
-            if let Some(runtime) = &mut state.runtime {
-                runtime.set_system_appearance(dark != JNI_FALSE);
-            }
+            state.preferences.dark = Some(dark != JNI_FALSE);
+            state.apply_preferences();
+            true
+        });
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeReportTextScale(
+    _env: JNIEnv,
+    _class: JClass,
+    scale: f32,
+) {
+    // `Configuration.fontScale`, forwarded by ImeActivity.
+    jni_guard!("nativeReportTextScale", (), {
+        let _ = with_state_mut(|state| {
+            state.preferences.text_scale = Some(scale);
+            state.apply_preferences();
+            log_info(&format!("system text scale: {scale}"));
             true
         });
     })
@@ -1276,45 +1324,11 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeGetSemanticsS
     _class: JClass,
 ) -> JString {
     jni_guard!("nativeGetSemanticsSnapshot", ptr::null_mut(), {
-    // Phase 07G: tab-separated snapshot consumed by the
-    // Java AccessibilityNodeProvider. Fields:
-    // id, className, label, description, l,t,r,b (physical
-    // px), actionsMask, enabled, checked(-1 none), valueText,
-    // valueNumber. Control chars in strings are flattened.
     let encoded = with_state_mut(|state| {
-        let Some(runtime) = &state.runtime else {
-            return String::new();
-        };
-        let density = runtime.viewport().density.max(0.0);
-        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for node in runtime.semantics_tree() {
-            let (l, t, r, b) = node.bounds;
-            let phys = |v: f32| (v * density).round().max(0.0) as i64;
-            let (value_text, value_number) = match &node.value {
-                Some(kairux::widgets::SemanticsValue::Text(text)) => (clean(text), String::new()),
-                Some(kairux::widgets::SemanticsValue::Number(n)) => (String::new(), n.to_string()),
-                Some(kairux::widgets::SemanticsValue::Bool(b)) => (b.to_string(), String::new()),
-                None => (String::new(), String::new()),
-            };
-            out.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{},{},{},{}\t{}\t{}\t{}\t{}\t{}\n",
-                node.id.0,
-                semantics_class_name(node.role),
-                clean(node.label.as_deref().unwrap_or_default()),
-                clean(node.description.as_deref().unwrap_or_default()),
-                phys(l),
-                phys(t),
-                phys(l + r),
-                phys(t + b),
-                node.actions.0,
-                node.enabled as i32,
-                node.checked.map(|c| c as i32).unwrap_or(-1),
-                value_text,
-                value_number,
-            ));
-        }
-        out
+        let origin = state.content_origin();
+        state.runtime.as_ref().map_or_else(String::new, |runtime| {
+            super::semantics::encode_semantics(runtime.semantics_tree(), runtime.viewport().density, origin)
+        })
     })
     .unwrap_or_default();
     unsafe { new_jstring(env, &encoded) }
@@ -1342,6 +1356,9 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativePerformSemant
         5 => SemanticsAction::Decrement,
         6 => SemanticsAction::SetValue(SemanticsValue::Text(unsafe { read_jstring(env, text) })),
         7 => SemanticsAction::SetValue(SemanticsValue::Number(f64::from(value))),
+        8 => SemanticsAction::ScrollTo,
+        9 => SemanticsAction::ScrollForward,
+        10 => SemanticsAction::ScrollBackward,
         _ => return JNI_FALSE,
     };
     let ok = with_state_mut(|state| {

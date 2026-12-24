@@ -3,7 +3,7 @@ use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
     BuildContext, Column, ExpandableTile, GestureDetector, ListTile, Row, Signal, Slider, Text,
-    VerticalScroll, WidgetKey,
+    VerticalScroll, WidgetKey, Wrap,
 };
 use crate::widgets::{ScrollController, ScrollView};
 use crate::{Button, ButtonId, ScrollDirection, ScrollId, ScrollPhysics, SizedBox, View};
@@ -217,7 +217,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     .color(theme.colors.on_surface),
                 )
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(
                             Button::new("Jump to end").callback(ctx, "scroll-jump-end", {
@@ -255,7 +255,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                     .color(theme.colors.on_surface),
                 )
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(
                             Button::new("Remove / restore").callback(ctx, "detector-toggle", {

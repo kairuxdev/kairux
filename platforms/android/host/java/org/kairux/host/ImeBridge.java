@@ -25,11 +25,13 @@ public final class ImeBridge {
     public static native boolean nativeSendKeyEvent(int action, int keyCode);
     public static native boolean nativeBackPressed();
     public static native void nativeSetReducedMotion(boolean reduced);
+    public static native void nativeSetAccessibility(boolean enabled, boolean touchExploration);
     public static native String nativeGetSemanticsSnapshot();
     public static native boolean nativePerformSemanticsAction(long id, int code, String text, float value);
     public static native boolean nativePerformEditorAction(int action);
     public static native void nativeCloseConnection();
     public static native void nativeReportSystemDark(boolean dark);
+    public static native void nativeReportTextScale(float scale);
     public static native long[] nativeGetImeSession(); // [session, generation]
 
     public boolean isTextEditorActive() { return nativeIsTextEditorActive(); }

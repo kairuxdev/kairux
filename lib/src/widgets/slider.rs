@@ -329,15 +329,16 @@ impl Slider {
         } else {
             track
         };
+        let mut value_text = Text::new(format!("{value:.2}"))
+            .color(if self.enabled { INK } else { DISABLED })
+            .build();
+        // The slider node already carries the value.
+        value_text.semantics = None;
         let row = Row::new()
             .spacing(8)
             .cross_alignment(crate::CrossAxisAlignment::Center)
             .child(Expanded::new(track_button))
-            .child(Text::new(format!("{value:.2}")).color(if self.enabled {
-                INK
-            } else {
-                DISABLED
-            }));
+            .child(value_text);
         let row = row.build();
 
         let mut column = Column::new().spacing(4).stretch();
@@ -348,6 +349,7 @@ impl Slider {
         let mut desc =
             crate::widgets::SemanticsDesc::new(crate::widgets::AccessibilityRole::Slider)
                 .value(crate::widgets::SemanticsValue::Number(f64::from(value)))
+                .range(f64::from(min), f64::from(max))
                 .enabled(self.enabled)
                 .widget_key(key.clone())
                 .actions(if self.enabled {

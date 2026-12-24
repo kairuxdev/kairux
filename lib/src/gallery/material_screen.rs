@@ -3,6 +3,7 @@ use super::section;
 use crate::material::MaterialTheme;
 use crate::widgets::{
     BuildContext, Button, Column, Icon, IconButton, IconGlyph, Row, Surface, SurfaceTone, Text,
+    Wrap,
 };
 use crate::{ButtonId, Color, SizedBox, View};
 
@@ -62,7 +63,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             Column::new()
                 .spacing(8)
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(Button::new("Light").id(ButtonId(93)))
                         .child(Button::new("Dark").id(ButtonId(94)))
@@ -136,13 +137,13 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             Column::new()
                 .spacing(8)
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(Button::new("Normal").id(ButtonId(97)))
                         .child(Button::new("Disabled").enabled(false).id(ButtonId(98))),
                 )
                 .child(
-                    Row::new()
+                    Wrap::new()
                         .spacing(8)
                         .child(Button::new("Selected").selected(true).id(ButtonId(99)))
                         .child(
@@ -177,7 +178,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             theme,
             "IconButton",
             "Stable identity and accessible label required; states from the active theme.",
-            Row::new()
+            Wrap::new()
                 .spacing(8)
                 .child_ctx(
                     ctx,

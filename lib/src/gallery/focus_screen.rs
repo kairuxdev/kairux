@@ -3,7 +3,7 @@ use super::{responsive_row, section};
 use crate::material::MaterialTheme;
 use crate::widgets::{
     BuildContext, Button, Column, Focusable, Row, Text, TextField, TextFieldState, VirtualList,
-    WidgetKey,
+    WidgetKey, Wrap,
 };
 use crate::{ButtonId, ScrollId, View};
 
@@ -229,7 +229,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .spacing(6)
                         .child(field_a)
                         .child(
-                            Row::new()
+                            Wrap::new()
                                 .spacing(8)
                                 .child(
                                     Button::new("Insert á").id(ButtonId(911)),

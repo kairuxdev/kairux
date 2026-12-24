@@ -1424,8 +1424,12 @@ impl TextLayout {
         scale_cache: &[(FontId, f32)],
         bidi: BidiCompose,
     ) -> Result<(), LayoutError> {
-        // Width of the segment before adding it.
+        // Line width up to the segment's last visible item. Trailing
+        // spaces hang: `finish_line` drops them, so letting them force
+        // a break would make re-wrapping at the measured width (what
+        // painting does) produce more lines than were measured.
         let mut width = current.width;
+        let mut visible_width = current.width;
         let mut previous = current.last_item();
 
         for item in segment {
@@ -1437,11 +1441,14 @@ impl TextLayout {
                 letter_spacing,
                 config.kerning,
             )? + item.advance;
+            if !Self::breakable_space(item.character) {
+                visible_width = width;
+            }
 
             previous = Some(*item);
         }
 
-        if max_width.is_some_and(|max| width > max) && !current.is_empty() {
+        if max_width.is_some_and(|max| visible_width > max) && !current.is_empty() {
             Self::finish_line(
                 current,
                 result,
@@ -1533,6 +1540,7 @@ impl TextLayout {
             && !current.is_empty()
             && grapheme_bounds.binary_search(&item.byte_index).is_ok()
             && !Self::is_closing_punctuation(item.character)
+            && !(config.wrap == TextWrap::Word && Self::breakable_space(item.character))
             && max_width.is_some_and(|max| projected_width > max)
         {
             Self::finish_line(
@@ -2653,6 +2661,38 @@ mod tests {
         assert!((hidpi.width - normal.width * 2.0).abs() < 0.001);
 
         assert!((hidpi.logical_width() - normal.logical_width()).abs() < 0.001);
+    }
+
+    #[test]
+    fn rewrapping_at_the_measured_width_never_adds_lines() {
+        let font = roboto();
+        let parser = FontParser::parse(&font).unwrap();
+        let texts = [
+            "Test lab · v0.0.5 · 180 registered demos",
+            "several words, and a well-known hyphen, to wrap",
+        ];
+        for text in texts {
+            for size in [10.0, 14.0, 28.0, 41.0] {
+                for available in (80..400).step_by(7) {
+                    let style = TextStyle::new(size);
+                    let config = LayoutConfig::new().max_width(available as f32);
+                    let measured = TextLayout::layout(&parser, text, &style, &config).unwrap();
+                    let painted = TextLayout::layout(
+                        &parser,
+                        text,
+                        &style,
+                        &config.max_width(measured.logical_width().ceil()),
+                    )
+                    .unwrap();
+                    // Overflowing closing punctuation may re-wrap
+                    // into fewer lines, which cannot overlap.
+                    assert!(
+                        painted.line_count() <= measured.line_count(),
+                        "{text:?} at {size}px in {available}px"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

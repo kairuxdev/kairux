@@ -39,6 +39,9 @@ pub(super) struct HostState<A: Application> {
     /// this instead of assuming a constructed Runtime.
     pub(super) runtime: Option<Runtime<A>>,
     pending: Option<PendingRuntime<A>>,
+    /// Latest system preferences. The Activity reports them
+    /// before the first surface, when no Runtime exists yet.
+    pub(super) preferences: SystemPreferences,
     pub(super) window: Option<NativeWindow>,
     pub(super) input_queue: *mut c_void,
     pub(super) density: f32,
@@ -71,11 +74,41 @@ pub(super) struct HostState<A: Application> {
     live_text_file: Option<PathBuf>,
 }
 
+/// System preferences reported by the Activity; `None` until
+/// reported.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SystemPreferences {
+    pub(super) dark: Option<bool>,
+    pub(super) reduced_motion: Option<bool>,
+    pub(super) text_scale: Option<f32>,
+    /// An accessibility service is connected.
+    pub(super) accessibility: bool,
+    /// That service explores the screen by touch: finger
+    /// hover belongs to it, not to the application.
+    pub(super) touch_exploration: bool,
+}
+
+impl SystemPreferences {
+    pub(super) fn apply<A: Application>(&self, runtime: &mut Runtime<A>) {
+        if let Some(dark) = self.dark {
+            runtime.set_system_appearance(dark);
+        }
+        if let Some(reduced) = self.reduced_motion {
+            runtime.set_reduced_motion(reduced);
+        }
+        if let Some(scale) = self.text_scale {
+            runtime.set_text_scale(scale);
+        }
+        runtime.set_accessibility_active(self.accessibility);
+    }
+}
+
 impl<A: Application> HostState<A> {
     fn new(pending: PendingRuntime<A>) -> Self {
         Self {
             runtime: None,
             pending: Some(pending),
+            preferences: SystemPreferences::default(),
             window: None,
             input_queue: std::ptr::null_mut(),
             density: 1.0,
@@ -193,6 +226,16 @@ impl<A: Application> HostState<A> {
         window_height: i32,
     ) -> (i32, i32, i32, i32) {
         coherent_content_rect(self.content_rect, window_width, window_height).0
+    }
+
+    /// Position of the content rect inside the window.
+    pub(super) fn content_origin(&self) -> (i32, i32) {
+        #[cfg(target_os = "android")]
+        if let Some(window) = &self.window {
+            let (left, top, _, _) = self.effective_rect(window.width(), window.height());
+            return (left, top);
+        }
+        (0, 0)
     }
 
     /// `Runtime::rebuild` with optional timing (same counter
@@ -418,6 +461,28 @@ impl<A: Application> HostState<A> {
             // SAFETY: this state belongs to the live activity on the main thread.
             unsafe { super::jni_bridge::request_frame(self.activity.cast()) };
         }
+    }
+
+    /// Forwards an explore-by-touch position (window px,
+    /// negative on exit) to the Java accessibility bridge.
+    pub(super) fn notify_explore(&self, x: f32, y: f32) {
+        #[cfg(target_os = "android")]
+        // SAFETY: this state belongs to the live activity on the main thread.
+        unsafe {
+            super::jni_bridge::notify_explore(self.activity.cast(), x, y)
+        };
+        #[cfg(not(target_os = "android"))]
+        let _ = (x, y);
+    }
+
+    /// Applies the reported system preferences and requests the
+    /// frame that shows them: no input event follows a change
+    /// made in system settings.
+    pub(super) fn apply_preferences(&mut self) {
+        if let Some(runtime) = &mut self.runtime {
+            self.preferences.apply(runtime);
+        }
+        self.request_frame();
     }
 
     pub(super) fn on_frame(&mut self) {
@@ -647,6 +712,7 @@ impl<A: Application> HostState<A> {
                 )),
             ));
         }
+        self.preferences.apply(&mut runtime);
         log_info("runtime constructed at first valid surface");
         self.runtime = Some(runtime);
         true

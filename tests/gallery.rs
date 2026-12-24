@@ -464,3 +464,56 @@ fn layers_opacity_slider_drag_changes_value() {
     let after = runtime.frame().pixels().to_vec();
     assert_ne!(mid, after, "dragging the opacity slider must repaint");
 }
+
+#[test]
+fn system_back_returns_to_the_overview_and_then_leaves() {
+    let mut runtime = Runtime::new(
+        "width = 393\nheight = 800\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse::<AppConfig>()
+            .unwrap(),
+        GalleryApp::with_screen(GalleryScreen::Lists),
+    )
+    .unwrap();
+    let on_overview = |runtime: &Runtime<GalleryApp>| {
+        !runtime
+            .semantics_tree()
+            .iter()
+            .any(|node| node.button_id == Some(NAV_BACK_ID))
+    };
+    assert!(!on_overview(&runtime));
+    let outcome = runtime.dispatch(kairux::runtime::Event::BackRequested);
+    assert!(outcome.unwrap().render_needed, "Back leaves the category");
+    runtime.render().unwrap();
+    assert!(on_overview(&runtime));
+    let outcome = runtime.dispatch(kairux::runtime::Event::BackRequested);
+    assert!(
+        !outcome.unwrap().render_needed,
+        "Back on the overview belongs to the host"
+    );
+}
+
+#[test]
+fn list_controls_stay_inside_a_phone_at_double_text_scale() {
+    let mut runtime = Runtime::new(
+        "width = 393\nheight = 2400\ntheme = light\nfont = roboto\nbackend = cpu"
+            .parse::<AppConfig>()
+            .unwrap(),
+        GalleryApp::with_screen(GalleryScreen::Lists),
+    )
+    .unwrap();
+    runtime.set_text_scale(2.0);
+    runtime.rebuild().unwrap();
+    runtime.render().unwrap();
+    for id in [331, 332, 333, 334, 341, 342, 343, 351, 352, 353] {
+        let node = runtime
+            .semantics_tree()
+            .iter()
+            .find(|node| node.button_id == Some(ButtonId(id)))
+            .unwrap_or_else(|| panic!("button {id} is on screen"));
+        assert!(
+            node.bounds.0 >= 0.0 && node.bounds.0 + node.bounds.2 <= 393.0,
+            "button {id} is cut off: {:?}",
+            node.bounds
+        );
+    }
+}

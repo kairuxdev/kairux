@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use super::animation::{AnimationSpec, Curve, Repeat};
 use super::state::BuildContext;
-use super::{Expanded, Row, SizedBox, Widget, WidgetKey};
+use super::{
+    AccessibilityRole, Expanded, Row, SemanticsDesc, SemanticsValue, SizedBox, Widget, WidgetKey,
+};
 use crate::core::{Path, Point};
 use crate::{Color, CustomPaint, Paint, PaintSink, View};
 
@@ -23,6 +25,7 @@ pub struct LinearProgressIndicator {
     progress_color: Color,
     radius: usize,
     padding: usize,
+    semantics_label: Option<String>,
 }
 
 impl LinearProgressIndicator {
@@ -32,6 +35,7 @@ impl LinearProgressIndicator {
             thickness: 4,
             track_color: Color(220, 220, 220),
             progress_color: Color(30, 100, 220),
+            semantics_label: None,
             radius: 2,
             padding: 0,
         }
@@ -55,6 +59,12 @@ impl LinearProgressIndicator {
     /// Thickness in logical pixels (effective minimum: 1).
     pub fn thickness(mut self, thickness: usize) -> Self {
         self.thickness = thickness.max(1);
+        self
+    }
+
+    /// Accessible name of what is progressing ("Upload").
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
         self
     }
 
@@ -96,11 +106,27 @@ impl LinearProgressIndicator {
             .child(segment(self.progress_color, fill))
             .child(segment(self.track_color, rest))
             .build();
-        if self.padding > 0 {
+        let row = if self.padding > 0 {
             row.padding(self.padding)
         } else {
             row
-        }
+        };
+        row.semantics(progress_semantics(Some(self.value), self.semantics_label))
+    }
+}
+
+/// Percent value, or none while indeterminate.
+fn progress_semantics(value: Option<f32>, label: Option<String>) -> SemanticsDesc {
+    let mut desc = SemanticsDesc::new(AccessibilityRole::ProgressBar);
+    if let Some(value) = value {
+        let percent = f64::from((value * 100.0).round());
+        desc = desc
+            .value(SemanticsValue::Number(percent))
+            .range(0.0, 100.0);
+    }
+    match label {
+        Some(label) => desc.label(label),
+        None => desc,
     }
 }
 
@@ -125,6 +151,7 @@ pub struct CircularProgress {
     thickness: f32,
     track_color: Color,
     progress_color: Color,
+    semantics_label: Option<String>,
 }
 
 impl CircularProgress {
@@ -136,6 +163,7 @@ impl CircularProgress {
             thickness: 4.0,
             track_color: Color(220, 220, 220),
             progress_color: Color(30, 100, 220),
+            semantics_label: None,
         }
     }
 
@@ -147,11 +175,18 @@ impl CircularProgress {
             thickness: 4.0,
             track_color: Color(220, 220, 220),
             progress_color: Color(30, 100, 220),
+            semantics_label: None,
         }
     }
 
     pub fn size(mut self, pixels: usize) -> Self {
         self.size = pixels.max(4);
+        self
+    }
+
+    /// Accessible name of what is progressing ("Upload").
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
         self
     }
 
@@ -183,6 +218,7 @@ impl CircularProgress {
             sweep_deg,
         })
         .build()
+        .semantics(progress_semantics(self.value, self.semantics_label.clone()))
     }
 
     pub fn build(self) -> View {

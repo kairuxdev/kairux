@@ -133,6 +133,7 @@ impl<A: Application> Runtime<A> {
                 last_focus_to: None,
                 window_focused: true,
                 reduced_motion: config.theme().tokens.motion.reduced_motion,
+                text_scale: frame.text_scale(),
                 layout_debug: crate::LayoutDebugConfig::default(),
                 overflow_reports: 0,
                 interaction_warnings: 0,

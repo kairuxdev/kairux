@@ -1,6 +1,9 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, StatefulWidget};
-use super::{Align, Button, Column, Row, SizedBox, Widget, WidgetKey};
+use super::{
+    AccessibilityRole, Align, Button, Column, Row, SemanticsActions, SemanticsDesc, SizedBox,
+    Widget, WidgetKey,
+};
 use crate::{ButtonId, Color, View};
 
 const PRIMARY: Color = Color(30, 100, 220);
@@ -39,6 +42,7 @@ pub struct RadioGroup {
     first_button_id: ButtonId,
     options: Vec<RadioOption>,
     initial: Option<String>,
+    semantics_label: Option<String>,
     modifiers: ViewModifiers,
 }
 
@@ -49,6 +53,7 @@ impl RadioGroup {
             first_button_id,
             options: Vec::new(),
             initial: None,
+            semantics_label: None,
             modifiers: ViewModifiers::default(),
         }
     }
@@ -75,6 +80,12 @@ impl RadioGroup {
     /// Initial selection by value (first build only).
     pub fn initial(mut self, value: impl Into<String>) -> Self {
         self.initial = Some(value.into());
+        self
+    }
+
+    /// Accessible name of the whole group ("Shipping").
+    pub fn semantics_label(mut self, label: impl Into<String>) -> Self {
+        self.semantics_label = Some(label.into());
         self
     }
 
@@ -113,6 +124,10 @@ impl RadioGroup {
                 .child(indicator)
                 .child(option.label)
                 .build();
+            // Named by its label content.
+            let desc = SemanticsDesc::new(AccessibilityRole::Radio)
+                .checked(is_selected)
+                .enabled(option.enabled);
             if option.enabled {
                 let button_id = ButtonId(self.first_button_id.0 + index as u64);
                 let value = option.value.clone();
@@ -124,12 +139,22 @@ impl RadioGroup {
                         true
                     }
                 });
-                column = column.child(Button::new("").id(button_id).child(row));
+                column = column.child(
+                    Button::new("")
+                        .id(button_id)
+                        .child(row)
+                        .build()
+                        .semantics(desc.actions(SemanticsActions::ACTIVATE)),
+                );
             } else {
-                column = column.child(row);
+                column = column.child(row.semantics(desc));
             }
         }
-        self.modifiers.apply(column.build())
+        let mut group = SemanticsDesc::new(AccessibilityRole::RadioGroup).widget_key(key);
+        if let Some(label) = self.semantics_label {
+            group = group.label(label);
+        }
+        self.modifiers.apply(column.build().semantics(group))
     }
 }
 

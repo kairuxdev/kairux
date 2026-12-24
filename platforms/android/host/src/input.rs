@@ -403,7 +403,21 @@ fn process_one<A: kairux::app::Application>(
     };
     // Hover-capable pointers (mouse/stylus, Phase 07G): ENTER/MOVE
     // track the hover target; EXIT clears it. Finger motion never
-    // arrives as hover. The action index is 0 for hover events.
+    // arrives as hover unless an accessibility service explores
+    // by touch. The action index is 0 for hover events.
+    let hover = matches!(
+        masked,
+        AMOTION_ACTION_HOVER_ENTER | AMOTION_ACTION_HOVER_MOVE | AMOTION_ACTION_HOVER_EXIT
+    );
+    if hover && state.preferences.touch_exploration {
+        let (x, y) = if masked == AMOTION_ACTION_HOVER_EXIT {
+            (-1.0, -1.0)
+        } else {
+            unsafe { (AMotionEvent_getX(event, 0), AMotionEvent_getY(event, 0)) }
+        };
+        state.notify_explore(x, y);
+        return (true, None);
+    }
     if masked == AMOTION_ACTION_HOVER_ENTER || masked == AMOTION_ACTION_HOVER_MOVE {
         let (cx, cy) = content_xy(event, 0, left, top, right, bottom, &in_bounds);
         let device = tool_device(unsafe { AMotionEvent_getToolType(event, 0) });

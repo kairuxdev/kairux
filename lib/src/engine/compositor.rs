@@ -15,7 +15,8 @@
 use std::collections::HashMap;
 
 use crate::core::{
-    AccessibilityRole, ImageFilter, LayerOptions, Paint, Path, Point, Rect, Transform2D,
+    AccessibilityRole, ImageFilter, LayerOptions, Paint, Path, Point, Rect, SemanticsActions,
+    SemanticsDesc, SemanticsId, SemanticsNode, SemanticsScroll, Transform2D,
 };
 use crate::{Color, Content, ScrollId};
 
@@ -35,16 +36,23 @@ use super::surface::Clip;
 pub(super) struct Compositor<'list> {
     pub(super) list: &'list mut DisplayList,
     pub(super) semantics: &'list mut Vec<crate::widgets::SemanticsNode>,
-    /// Running per-(role, label) ordinal counters (M06.6):
-    /// replaces the former rescan of every already-pushed
-    /// semantics node per node (O(S²) per composition).
-    pub(super) semantics_ordinals: HashMap<(AccessibilityRole, Option<String>), usize>,
+    /// Nodes already collected per base id: repeats take
+    /// the next ordinal, so ids stay unique in O(1).
+    pub(super) semantics_ordinals: HashMap<SemanticsId, usize>,
+    /// Collected ancestors of the view being painted.
+    pub(super) semantics_open: Vec<OpenSemantics>,
+    /// Also collect scrolled-out content (assistive
+    /// technology connected); otherwise culled subtrees
+    /// cost nothing.
+    pub(super) semantics_offscreen: bool,
     pub(super) hit_areas: &'list mut Vec<HitArea>,
     pub(super) detector_areas: &'list mut Vec<DetectorArea>,
     pub(super) scroll_areas: &'list mut Vec<ScrollArea>,
     pub(super) scroll_states: &'list mut HashMap<ScrollId, super::frame::ScrollState>,
     pub(super) text_areas: &'list mut Vec<TextHitArea>,
     pub(super) pressed: Option<crate::ButtonId>,
+    /// Same user text scale the layout pass measured with.
+    pub(super) text_scale: f32,
     /// Layout debug inspector configuration (Phase 07H.2).
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(super) debug_config: LayoutDebugConfig,
@@ -61,6 +69,253 @@ pub(super) struct Compositor<'list> {
     /// for the damage inspector overlay.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(super) damage: &'list [(i32, i32, i32, i32)],
+}
+
+/// A collected node whose subtree is still being walked.
+pub(super) struct OpenSemantics {
+    index: usize,
+    /// Pressable view without a descriptor: kept only when
+    /// its content provides a name.
+    inferred: bool,
+}
+
+type LogicalRect = (f32, f32, f32, f32);
+
+/// Semantics collection: one node per described view, linked
+/// to its closest collected ancestor.
+impl Compositor<'_> {
+    fn open_semantics(
+        &mut self,
+        view: &crate::View,
+        bounds: LogicalRect,
+        visible: Option<LogicalRect>,
+    ) {
+        if let Some(desc) = &view.semantics {
+            self.push_semantics(desc, None, view.button, bounds, visible, false);
+        } else if view.button.is_some()
+            && !self
+                .semantics_open
+                .last()
+                .is_some_and(|open| is_control(&self.semantics[open.index]))
+        {
+            let desc =
+                SemanticsDesc::new(AccessibilityRole::Button).actions(SemanticsActions::ACTIVATE);
+            self.push_semantics(&desc, None, view.button, bounds, visible, true);
+        }
+    }
+
+    fn open_scroll_semantics(
+        &mut self,
+        scroll: SemanticsScroll,
+        bounds: LogicalRect,
+        visible: Option<LogicalRect>,
+    ) {
+        if scroll.max_offset.0 <= 0.0 && scroll.max_offset.1 <= 0.0 {
+            return;
+        }
+        let mut actions = SemanticsActions::none();
+        if scroll.position.0 < scroll.max_offset.0 || scroll.position.1 < scroll.max_offset.1 {
+            actions = actions.union(SemanticsActions::SCROLL_FORWARD);
+        }
+        if scroll.position.0 > 0.0 || scroll.position.1 > 0.0 {
+            actions = actions.union(SemanticsActions::SCROLL_BACKWARD);
+        }
+        let desc = SemanticsDesc::new(AccessibilityRole::ScrollArea).actions(actions);
+        self.push_semantics(&desc, Some(scroll), None, bounds, visible, false);
+    }
+
+    fn push_semantics(
+        &mut self,
+        desc: &SemanticsDesc,
+        scroll: Option<SemanticsScroll>,
+        button_id: Option<crate::ButtonId>,
+        bounds: LogicalRect,
+        visible: Option<LogicalRect>,
+        inferred: bool,
+    ) {
+        let parent = self
+            .semantics_open
+            .last()
+            .map(|open| self.semantics[open.index].id);
+        let base = match scroll {
+            Some(scroll) => SemanticsId::for_scroll(scroll.id),
+            None => crate::widgets::semantics_id(
+                desc.widget_key.as_ref(),
+                desc.role,
+                desc.label.as_deref(),
+                parent,
+            ),
+        };
+        let ordinal = self.semantics_ordinals.entry(base).or_insert(0);
+        let id = base.with_ordinal(*ordinal);
+        *ordinal += 1;
+        let mut actions = desc.actions;
+        if self
+            .semantics_open
+            .iter()
+            .any(|open| self.semantics[open.index].scroll.is_some())
+        {
+            actions = actions.union(SemanticsActions::SCROLL_TO);
+        }
+        if desc.modal {
+            let mut ancestors = self.semantics_open.iter().map(|open| open.index).peekable();
+            for (index, node) in self.semantics.iter_mut().enumerate() {
+                if ancestors.next_if_eq(&index).is_none() {
+                    node.blocked = true;
+                }
+            }
+        }
+        self.semantics_open.push(OpenSemantics {
+            index: self.semantics.len(),
+            inferred,
+        });
+        self.semantics.push(SemanticsNode {
+            id,
+            parent,
+            role: desc.role,
+            label: desc.label.clone(),
+            description: desc.description.clone(),
+            value: desc.value.clone(),
+            bounds,
+            visible_bounds: visible,
+            button_id,
+            widget_key: desc.widget_key.clone(),
+            enabled: desc.enabled,
+            checked: desc.checked,
+            selected: desc.selected,
+            expanded: desc.expanded,
+            actions,
+            range: desc.range,
+            live: desc.live,
+            modal: desc.modal,
+            focused: false,
+            blocked: false,
+            merged: false,
+            scroll,
+        });
+    }
+
+    /// Closes every node opened above `depth`, resolving the
+    /// names that come from content.
+    fn close_semantics(&mut self, depth: usize) {
+        while self.semantics_open.len() > depth {
+            let Some(open) = self.semantics_open.pop() else {
+                return;
+            };
+            let (head, content) = self.semantics.split_at_mut(open.index + 1);
+            let node = &mut head[open.index];
+            let is_text = |child: &SemanticsNode| {
+                matches!(
+                    child.role,
+                    AccessibilityRole::Text | AccessibilityRole::Heading | AccessibilityRole::Image
+                ) && !child.merged
+            };
+            if is_control(node) {
+                let mut name: Vec<&str> = Vec::new();
+                for child in content.iter_mut().filter(|child| is_text(child)) {
+                    child.merged = true;
+                    if let Some(label) = child.label.as_deref()
+                        && !label.is_empty()
+                        && node.description.as_deref() != Some(label)
+                    {
+                        name.push(label);
+                    }
+                }
+                if node.label.is_none() && !name.is_empty() {
+                    node.label = Some(name.join(", "));
+                }
+            } else if node.label.is_none() && node.live.is_some() {
+                let text: Vec<&str> = content
+                    .iter()
+                    .filter(|child| is_text(child))
+                    .filter_map(|child| child.label.as_deref())
+                    .collect();
+                if !text.is_empty() {
+                    node.label = Some(text.join(", "));
+                }
+            } else if node.label.is_none() && node.role == AccessibilityRole::Dialog {
+                node.label = content
+                    .iter()
+                    .find(|child| child.role == AccessibilityRole::Heading)
+                    .or_else(|| content.iter().find(|child| is_text(child)))
+                    .and_then(|child| child.label.clone());
+            }
+            if open.inferred && node.label.is_none() {
+                let (id, parent) = (node.id, node.parent);
+                for child in content {
+                    if child.parent == Some(id) {
+                        child.parent = parent;
+                    }
+                }
+                self.semantics.remove(open.index);
+            }
+        }
+    }
+
+    /// Collects a subtree that paint culled, so assistive
+    /// technology can still reach content scrolled out of
+    /// view. Zero-size subtrees are collapsed on purpose and
+    /// stay hidden.
+    fn collect_offscreen_semantics(&mut self, layout: &Layout<'_>, x: i128, y: i128) {
+        if layout.width == 0 || layout.height == 0 {
+            return;
+        }
+        let depth = self.semantics_open.len();
+        let bounds = (
+            x as f32,
+            y as f32,
+            layout.width as f32,
+            layout.height as f32,
+        );
+        self.open_semantics(layout.view, bounds, None);
+        let mut content = (
+            x + layout.view.padding as i128,
+            y + layout.view.padding as i128,
+        );
+        if let Content::Scroll { id, .. } = &layout.view.content
+            && let Some((_, _, child)) = layout.children.first()
+        {
+            let inset = layout.view.padding.saturating_mul(2);
+            let viewport = (
+                layout.width.saturating_sub(inset) as f32,
+                layout.height.saturating_sub(inset) as f32,
+            );
+            let position = self
+                .scroll_states
+                .get(id)
+                .copied()
+                .unwrap_or_default()
+                .position;
+            let scroll = SemanticsScroll {
+                id: *id,
+                position,
+                max_offset: (
+                    (child.width as f32 - viewport.0).max(0.0),
+                    (child.height as f32 - viewport.1).max(0.0),
+                ),
+                viewport,
+            };
+            let bounds = (content.0 as f32, content.1 as f32, viewport.0, viewport.1);
+            self.open_scroll_semantics(scroll, bounds, None);
+            content.0 -= position.0.round() as i128;
+            content.1 -= position.1.round() as i128;
+        }
+        for (dx, dy, child) in &layout.children {
+            self.collect_offscreen_semantics(
+                child,
+                content.0 + *dx as i128,
+                content.1 + *dy as i128,
+            );
+        }
+        self.close_semantics(depth);
+    }
+}
+
+/// Announced as one unit together with its text content.
+fn is_control(node: &SemanticsNode) -> bool {
+    node.role.is_control()
+        || (node.role == AccessibilityRole::ListItem
+            && node.actions.contains(SemanticsActions::ACTIVATE))
 }
 
 impl<'list> Compositor<'list> {
@@ -219,6 +474,22 @@ impl<'list> Compositor<'list> {
         suppress_overflow: bool,
         path: &mut Vec<usize>,
     ) {
+        let depth = self.semantics_open.len();
+        self.paint_node(layout, x, y, clip, to_device, suppress_overflow, path);
+        self.close_semantics(depth);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_node(
+        &mut self,
+        layout: &Layout<'_>,
+        x: i128,
+        y: i128,
+        clip: Clip,
+        to_device: Transform2D,
+        suppress_overflow: bool,
+        path: &mut Vec<usize>,
+    ) {
         // Render transformation accumulated for this subtree
         // (M06.2): `to_device` maps layout space to device
         // space. A Transform node composes its local matrix
@@ -268,6 +539,14 @@ impl<'list> Compositor<'list> {
                 bottom: 0,
             },
             None => {
+                if self.semantics_offscreen
+                    && self
+                        .semantics_open
+                        .iter()
+                        .any(|open| self.semantics[open.index].scroll.is_some())
+                {
+                    self.collect_offscreen_semantics(layout, x, y);
+                }
                 // LAY-07 (Phase M03): zero-size nodes intersect
                 // nothing and would otherwise escape the
                 // inspector entirely (a zero-height Scroll with
@@ -337,45 +616,16 @@ impl<'list> Compositor<'list> {
                 to_device.map_rect(rect)
             }
         };
-        // Semantics collection (Phase 07G): nodes are
-        // recorded in paint order with logical bounds;
-        // keyless ids derive from role+label+ordinal so
-        // the same tree shape yields stable ids.
-        if let Some(desc) = &layout.view.semantics {
-            let ordinal = {
-                let entry = self
-                    .semantics_ordinals
-                    .entry((desc.role, desc.label.clone()))
-                    .or_insert(0);
-                let ordinal = *entry;
-                *entry += 1;
-                ordinal
-            };
-            let id = crate::widgets::semantics_id(
-                desc.widget_key.as_ref(),
-                desc.role,
-                desc.label.as_deref(),
-                ordinal,
-            );
-            self.semantics.push(crate::widgets::SemanticsNode {
-                id,
-                role: desc.role,
-                label: desc.label.clone(),
-                description: desc.description.clone(),
-                value: desc.value.clone(),
-                bounds: {
-                    let b = device_bounds(node_rect);
-                    (b.x, b.y, b.width, b.height)
-                },
-                button_id: layout.view.button,
-                widget_key: desc.widget_key.clone(),
-                enabled: desc.enabled,
-                checked: desc.checked,
-                selected: desc.selected,
-                expanded: desc.expanded,
-                actions: desc.actions,
-            });
-        }
+        // Semantics collection (Phase 07G): nodes are recorded
+        // in paint order with logical bounds and stay open
+        // until this subtree finishes (see `paint`).
+        let logical = |rect: Rect| (rect.x, rect.y, rect.width, rect.height);
+        let visible = logical(device_bounds(clip_rect));
+        self.open_semantics(
+            layout.view,
+            logical(device_bounds(node_rect)),
+            Some(visible),
+        );
         if let Some(sigma) = layout
             .view
             .backdrop_blur
@@ -519,7 +769,7 @@ impl<'list> Compositor<'list> {
                     value: value.clone(),
                     color: *color,
                     family: family.clone(),
-                    style: *style,
+                    style: style.scaled(self.text_scale),
                     wrap: *wrap,
                     align: *align,
                     max_width: Some(inner_width as f32),
@@ -579,6 +829,28 @@ impl<'list> Compositor<'list> {
                         viewport: (width, height),
                         content_extent: (child.width, child.height),
                     });
+                    let area = Rect::new(
+                        content_x as f32,
+                        content_y as f32,
+                        width as f32,
+                        height as f32,
+                    );
+                    let visible_area = Rect::new(
+                        viewport.left as f32,
+                        viewport.top as f32,
+                        (viewport.right - viewport.left) as f32,
+                        (viewport.bottom - viewport.top) as f32,
+                    );
+                    self.open_scroll_semantics(
+                        SemanticsScroll {
+                            id: *id,
+                            position: state.position,
+                            max_offset,
+                            viewport: (width as f32, height as f32),
+                        },
+                        logical(device_bounds(area)),
+                        Some(logical(device_bounds(visible_area))),
+                    );
                     let effective = state.effective();
                     let child_x =
                         content_x + *offset_x as i128 - effective.0.max(-1.0e9).round() as i128;
@@ -791,7 +1063,7 @@ impl<'list> Compositor<'list> {
                         *color
                     },
                     family: family.clone(),
-                    style: *style,
+                    style: style.scaled(self.text_scale),
                     // Paint wraps at the measured width (the
                     // same bound measure used), never wider.
                     wrap: if *multiline {

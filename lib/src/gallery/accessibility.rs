@@ -14,7 +14,8 @@ use crate::material::MaterialTheme;
 use crate::runtime::{CursorKind, KeyChord, KeyCode, KeyModifiers};
 use crate::widgets::{
     AnimatedContainer, AnimationSpec, BuildContext, Button, Checkbox, Column, Container, Focusable,
-    PointerPhase, Slider, Switch, Text, TextField, Tooltip, Widget, WidgetKey,
+    LinearProgressIndicator, PointerPhase, RadioGroup, Slider, Switch, Text, TextField, Tooltip,
+    Widget, WidgetKey,
 };
 use crate::{ButtonId, Color, Frame, View};
 
@@ -175,15 +176,21 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .build();
             let mut frame = Frame::new(360, 300, theme.colors.surface).unwrap();
             frame.render(&sample).unwrap();
-            let lines = frame
-                .semantics_nodes()
+            let nodes = frame.semantics_nodes();
+            let lines = nodes
                 .iter()
                 .map(|node| {
+                    let parent = node
+                        .parent
+                        .and_then(|id| nodes.iter().find(|other| other.id == id))
+                        .map(|parent| format!(" · in {:?}", parent.role))
+                        .unwrap_or_default();
                     format!(
-                        "{:?} · {} · actions:{}",
+                        "{:?} · {} · actions:{}{parent}{}",
                         node.role,
                         node.label.as_deref().unwrap_or("—"),
-                        node.actions.0
+                        node.actions.0,
+                        if node.merged { " · merged" } else { "" }
                     )
                 })
                 .collect::<Vec<_>>();
@@ -276,8 +283,25 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
         ))
         .child(section(
             theme,
+            "Groups, names from content, and progress",
+            "Options belong to a named group and take their name from their label; progress reports its value and range.",
+            Column::new()
+                .spacing(8)
+                .stretch()
+                .child_ctx(
+                    ctx,
+                    RadioGroup::new(WidgetKey::new(DEMO_KEY, "shipping"), ButtonId(1420))
+                        .semantics_label("Shipping")
+                        .option("air", Text::new("By air").color(theme.colors.on_surface))
+                        .option("sea", Text::new("By sea").color(theme.colors.on_surface))
+                        .initial("air"),
+                )
+                .child(LinearProgressIndicator::new(0.4).semantics_label("Upload")),
+        ))
+        .child(section(
+            theme,
             "Inspectable semantics tree",
-            "Nodes collected while composing a sample: role · label · actions mask.",
+            "Nodes collected while composing a sample: role · label · actions mask · parent. Merged text is already spoken by its control.",
             Column::new()
                 .spacing(2)
                 .children(
@@ -285,6 +309,22 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                         .into_iter()
                         .map(|line| wrapped_text(theme, line).build())
                         .collect::<Vec<_>>(),
+                ),
+        ))
+        .child(section(
+            theme,
+            "System text scale",
+            format!(
+                "Current scale: {:.2}. Text follows the system setting, including explicit sizes; styles can opt out when glyphs must fit a fixed box.",
+                ctx.text_scale()
+            ),
+            Column::new()
+                .spacing(8)
+                .child(Text::new("Follows the scale").size(18.0).color(theme.colors.on_surface))
+                .child(
+                    Text::new("Opted out")
+                        .style(crate::TextStyle::new(18.0).scales_with_system(false))
+                        .color(theme.colors.on_surface),
                 ),
         ))
         .child(section(

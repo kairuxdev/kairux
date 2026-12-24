@@ -1254,6 +1254,7 @@ impl<A: Application> Runtime<A> {
         self.frame
             .render_revealing(&self.root, target)
             .map_err(io::Error::other)?;
+        self.sync_semantics_focus();
         self.frames_executed += 1;
         // A completed render reached presentation: native
         // present in finish_frame, or the CPU mirror ready.
@@ -1716,6 +1717,7 @@ impl<A: Application> Runtime<A> {
             self.keyboard_height,
         );
         viewport.reduced_motion = self.reduced_motion();
+        viewport.text_scale = self.text_scale();
         viewport
     }
 
@@ -1946,6 +1948,21 @@ impl<A: Application> Runtime<A> {
         }
     }
 
+    /// User text scale in effect (1.0 when never reported).
+    pub fn text_scale(&self) -> f32 {
+        self.frame.text_scale()
+    }
+
+    /// Installs the host-reported text scale and schedules a
+    /// rebuild so builders can adapt to it. It multiplies any
+    /// `MaterialTheme::with_font_scale` chosen by the app. See
+    /// `Frame::set_text_scale` for the accepted range.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        if self.frame.set_text_scale(scale) {
+            self.invalidate();
+        }
+    }
+
     /// Current hover target button (Phase 07G), if any.
     pub fn hovered_button(&self) -> Option<ButtonId> {
         self.hovered_button
@@ -2085,6 +2102,7 @@ impl<A: Application> Runtime<A> {
             diagnostics.keyboard_height,
         );
         viewport.reduced_motion = diagnostics.reduced_motion;
+        viewport.text_scale = diagnostics.effective_text_scale();
         let mut composed = root;
         for entry in overlays {
             composed = crate::widgets::overlay_host(

@@ -10,7 +10,7 @@
 //! AT-SPI support: host bridges consume it (see the
 //! phase docs for the per-platform contract).
 
-use super::view::{ButtonId, WidgetKey};
+use super::view::{ButtonId, ScrollId, WidgetKey};
 
 /// Stable identity of a semantics node within a build,
 /// derived deterministically (FNV-1a) from the widget
@@ -29,12 +29,16 @@ fn fnv1a(bytes: impl Iterator<Item = u8>, seed: u64) -> u64 {
     hash
 }
 
-/// Computes the stable id for a node being collected.
+/// Computes the base id for a node being collected; the
+/// compositor separates repeats with
+/// [`SemanticsId::with_ordinal`]. Keyless nodes mix in
+/// their parent, so equal labels in different containers
+/// never trade identities.
 pub(crate) fn semantics_id(
     key: Option<&WidgetKey>,
     role: AccessibilityRole,
     label: Option<&str>,
-    ordinal: usize,
+    parent: Option<SemanticsId>,
 ) -> SemanticsId {
     let role_tag = role as u64;
     let id = if let Some(key) = key {
@@ -45,11 +49,29 @@ pub(crate) fn semantics_id(
     } else {
         let mut hash = fnv1a(label.unwrap_or_default().bytes(), 0xcbf2_9ce4_8422_2325);
         hash ^= role_tag.wrapping_mul(0x100_0000_01b3);
-        hash ^= (ordinal as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        if let Some(parent) = parent {
+            hash = fnv1a(parent.0.to_le_bytes().into_iter(), hash);
+        }
         SemanticsId(hash)
     };
-    // Zero is reserved as "no id" for convenience.
-    if id.0 == 0 { SemanticsId(1) } else { id }
+    id.or_reserved()
+}
+
+impl SemanticsId {
+    /// Zero is reserved as "no id" for convenience.
+    fn or_reserved(self) -> Self {
+        if self.0 == 0 { SemanticsId(1) } else { self }
+    }
+
+    /// Identity of the `ordinal`-th node sharing this base.
+    pub(crate) fn with_ordinal(self, ordinal: usize) -> Self {
+        SemanticsId(self.0 ^ (ordinal as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)).or_reserved()
+    }
+
+    /// Identity of a scroll container's own node.
+    pub(crate) fn for_scroll(id: ScrollId) -> Self {
+        SemanticsId(fnv1a(id.0.to_le_bytes().into_iter(), 0x8422_2325_cbf2_9ce4)).or_reserved()
+    }
 }
 
 /// Semantic role of a node.
@@ -67,6 +89,56 @@ pub enum AccessibilityRole {
     ListItem,
     Image,
     Dialog,
+    /// Container of mutually exclusive `Radio` options.
+    RadioGroup,
+    Radio,
+    /// Read-only progress; no value means indeterminate.
+    ProgressBar,
+    /// Scroll container with content beyond its viewport.
+    /// Collected automatically, never declared by widgets.
+    ScrollArea,
+}
+
+impl AccessibilityRole {
+    /// Controls announced as one unit: their text children
+    /// are part of the control, not separate stops.
+    pub(crate) const fn is_control(self) -> bool {
+        matches!(
+            self,
+            AccessibilityRole::Button
+                | AccessibilityRole::TextField
+                | AccessibilityRole::Checkbox
+                | AccessibilityRole::Switch
+                | AccessibilityRole::Slider
+                | AccessibilityRole::Radio
+                | AccessibilityRole::ProgressBar
+        )
+    }
+}
+
+/// Numeric bounds of a `SemanticsValue::Number`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SemanticsRange {
+    pub min: f64,
+    pub max: f64,
+}
+
+/// How a content change is announced without moving focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SemanticsLive {
+    /// Announce when the reader is idle.
+    Polite,
+    /// Interrupt: errors and other urgent changes.
+    Assertive,
+}
+
+/// Scroll state of a `ScrollArea` node, in logical px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SemanticsScroll {
+    pub id: ScrollId,
+    pub position: (f32, f32),
+    pub max_offset: (f32, f32),
+    pub viewport: (f32, f32),
 }
 
 /// Observable value of a node.
@@ -89,6 +161,8 @@ impl SemanticsActions {
     pub const INCREMENT: SemanticsActions = SemanticsActions(1 << 4);
     pub const DECREMENT: SemanticsActions = SemanticsActions(1 << 5);
     pub const SCROLL_TO: SemanticsActions = SemanticsActions(1 << 6);
+    pub const SCROLL_FORWARD: SemanticsActions = SemanticsActions(1 << 7);
+    pub const SCROLL_BACKWARD: SemanticsActions = SemanticsActions(1 << 8);
 
     pub const fn none() -> Self {
         SemanticsActions(0)
@@ -127,6 +201,12 @@ pub struct SemanticsDesc {
     /// Owning widget identity when the node belongs to a
     /// stateful/focusable widget (focus + value actions).
     pub widget_key: Option<WidgetKey>,
+    /// Bounds of a numeric value.
+    pub range: Option<SemanticsRange>,
+    /// Announces changes of this node (`None`: silent).
+    pub live: Option<SemanticsLive>,
+    /// Blocks everything outside this subtree.
+    pub modal: bool,
 }
 
 impl Default for SemanticsDesc {
@@ -142,6 +222,9 @@ impl Default for SemanticsDesc {
             expanded: None,
             actions: SemanticsActions::none(),
             widget_key: None,
+            range: None,
+            live: None,
+            modal: false,
         }
     }
 }
@@ -207,6 +290,25 @@ impl SemanticsDesc {
         self.widget_key = Some(key);
         self
     }
+
+    /// Bounds of a numeric value.
+    pub fn range(mut self, min: f64, max: f64) -> Self {
+        self.range = Some(SemanticsRange { min, max });
+        self
+    }
+
+    /// Announces changes of this node to screen readers.
+    pub fn live(mut self, live: SemanticsLive) -> Self {
+        self.live = Some(live);
+        self
+    }
+
+    /// Marks this subtree as modal: nodes outside it are
+    /// reported as `blocked`.
+    pub fn modal(mut self, modal: bool) -> Self {
+        self.modal = modal;
+        self
+    }
 }
 
 /// One node of the collected semantics tree (Phase
@@ -215,12 +317,20 @@ impl SemanticsDesc {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SemanticsNode {
     pub id: SemanticsId,
+    /// Closest collected ancestor; always earlier in the
+    /// tree slice. `None` for top-level nodes.
+    pub parent: Option<SemanticsId>,
     pub role: AccessibilityRole,
+    /// Declared label or, for controls, dialogs and live
+    /// nodes without one, the name read from their content.
     pub label: Option<String>,
     pub description: Option<String>,
     pub value: Option<SemanticsValue>,
     /// `(x, y, width, height)` in logical px.
     pub bounds: (f32, f32, f32, f32),
+    /// Part of `bounds` inside every ancestor clip; `None`
+    /// when scrolled or clipped out of sight.
+    pub visible_bounds: Option<(f32, f32, f32, f32)>,
     pub button_id: Option<ButtonId>,
     pub widget_key: Option<WidgetKey>,
     pub enabled: bool,
@@ -228,6 +338,18 @@ pub struct SemanticsNode {
     pub selected: Option<bool>,
     pub expanded: Option<bool>,
     pub actions: SemanticsActions,
+    pub range: Option<SemanticsRange>,
+    pub live: Option<SemanticsLive>,
+    pub modal: bool,
+    /// Holds logical keyboard focus.
+    pub focused: bool,
+    /// Outside the topmost modal: bridges must hide it.
+    pub blocked: bool,
+    /// Already spoken through an ancestor control's label:
+    /// bridges must not expose it as a separate stop.
+    pub merged: bool,
+    /// Scroll state (`ScrollArea` nodes only).
+    pub scroll: Option<SemanticsScroll>,
 }
 
 /// An accessibility action request (Phase 07G).
@@ -243,11 +365,12 @@ pub enum SemanticsAction {
     SetValue(SemanticsValue),
     Increment,
     Decrement,
-    /// Scroll the node into view. Present in the
-    /// vocabulary; the Runtime currently reports it as
-    /// unsupported (returns `false`) rather than faking a
-    /// scroll with unrelated deltas.
+    /// Scroll every ancestor container until the node is
+    /// visible. `false` when nothing had to move.
     ScrollTo,
+    /// Advance a `ScrollArea` by most of its viewport.
+    ScrollForward,
+    ScrollBackward,
 }
 
 impl SemanticsAction {
@@ -260,6 +383,8 @@ impl SemanticsAction {
             SemanticsAction::Increment => SemanticsActions::INCREMENT,
             SemanticsAction::Decrement => SemanticsActions::DECREMENT,
             SemanticsAction::ScrollTo => SemanticsActions::SCROLL_TO,
+            SemanticsAction::ScrollForward => SemanticsActions::SCROLL_FORWARD,
+            SemanticsAction::ScrollBackward => SemanticsActions::SCROLL_BACKWARD,
         }
     }
 }

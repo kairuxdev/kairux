@@ -67,7 +67,7 @@ expected before that evidence.
 | Predictive Back | **Deferred** (no `OnBackPressedCallback` progress) | comment at `ImeActivity.java:135` |
 | System appearance (dark uiMode) | Implemented (host-reported) | `nativeReportSystemDark` |
 | Clipboard provider | Implemented (M10.2): `ClipboardService` over the activity ClipboardManager via `ImeActivity` JNI methods (main-thread hop, bounded); **physical device validation pending** | `jni_bridge.rs` AndroidClipboard; cross-compiled `aarch64-linux-android` + javac clean |
-| Accessibility (TalkBack) | Bridge implemented (`AccessibilityNodeProvider`); spoken validation **pending** (A11Y-01, device service absent on test ROM) | `ImeActivity.java` SemanticsProvider |
+| Accessibility (TalkBack) | Bridge implemented (`AccessibilityNodeProvider`); validated with TalkBack on a device (A11Y-01) | `SemanticsBridge.java`, `src/semantics.rs` |
 | Manifest security contracts | Implemented in host manifest (no-title-bar theme, extraction rules) | `platforms/android/` |
 
 No APK was installed or replaced for M10.0, and the CLI repository
@@ -103,7 +103,7 @@ translate. No duplicate input systems exist or are needed:
 - Lifecycle: `Suspended`/`Resumed`/`CloseRequested` events; window insets (`WindowInsets` → SafeArea) reported by Android.
 - Preferences: system appearance (`set_system_appearance`) and reduced motion (single Runtime predicate: explicit override > theme token, M08.2).
 - Back: Runtime precedence IME → overlay → Navigator → `on_back` (M08); Android legacy Back enters the same path.
-- Accessibility actions: `SemanticsAction` (Activate/Focus/Toggle/SetValue/Increment/Decrement/ScrollTo-unsupported).
+- Accessibility actions: `SemanticsAction` (Activate/Focus/Toggle/SetValue/Increment/Decrement/ScrollTo/ScrollForward/ScrollBackward).
 
 Minimum new contract work identified: **none functional**.
 Missing pieces are host *providers/feeders* (Linux/Android
@@ -114,29 +114,33 @@ not new events.
 
 Authoritative source: the applied semantics tree
 (`lib/src/core/semantics.rs`, `lib/src/widgets/semantics.rs`) —
-12 roles, values, action bitsets, focus/overlay/transform joins
+16 roles, values and ranges, action bitsets, focus/overlay/transform joins
 (M09.2 inspector proves the joins). There is no second semantic
 tree and none should be introduced; native bridges consume this
 one.
 
 | Area | Status |
 |---|---|
-| Hierarchy | Flat under root; no structural-change events (A11Y-03, confirmed limitation) |
-| Roles/actions | Implemented vocabulary; `ScrollTo` returns false (unsupported) |
+| Hierarchy | Implemented: `parent` links each node to its closest collected ancestor; scroll containers with overflow add a `ScrollArea` node |
+| Names | Declared label, else read from content for controls, dialogs and live nodes; absorbed text is flagged `merged` |
+| Identity | Keyed by widget key or parent + role + label; virtual rows are keyed by item, so ids survive scrolling |
+| Roles/actions | Implemented; `ScrollTo` moves every ancestor container |
+| Off-screen content | Collected only while `Runtime::set_accessibility_active(true)` (hosts call it), with `visible_bounds: None` |
 | Focus | Implemented (destinations, focus actions, inspector joins) |
 | Text editing/selection | Implemented in core; bridge-dependent on host (Android provider exists) |
 | Disabled state | Implemented in semantics/widgets |
-| Live regions | **Absent** from the applied semantics contract |
-| Modal ownership | Implemented (overlay depth joins, M09.2) |
+| Live nodes | Implemented (`SemanticsDesc::live`); snackbars are polite by default |
+| Modal ownership | Implemented: nodes outside the top modal are flagged `blocked` and refuse actions |
 | Transformed bounds | Implemented (presented AABB; inspector-verified) |
 | Offstage route exclusion | Implemented via Navigator wiring (M08) |
 
-Bridges: Android TalkBack bridge implemented, spoken validation
-pending (A11Y-01). Linux AT-SPI absent by design (A11Y-02).
+Bridges: Android TalkBack bridge implemented (hierarchy, stable ids,
+accessibility focus, change events, explore-by-touch), validated with
+TalkBack on a device (A11Y-01). Limitation: Android does not draw the
+focus rectangle, because `NativeActivity` owns the window surface. Linux AT-SPI absent by design (A11Y-02).
 Windows UI Automation absent. macOS AX absent. Any bridge must
 project the existing tree (the Android provider is the reference
-shape); A11Y-03 hierarchy/events is a prerequisite decision for
-screen-reader-grade UX on every platform.
+shape) and must skip `blocked` and `merged` nodes.
 
 ## 4. International text: input vs typography
 
@@ -177,7 +181,7 @@ Windows: no hardware/MSVC absent; macOS: no hardware.
 | Scrolling / gestures | ✅ | 🟡 | 🟡 swipe-back touch pending | ⛔ |
 | Resize / orientation / density | 🟡 fractional via scale | 🟡 DPI code-only | 🟡 M07.3.1 done, combos pending | ⛔ fixed size |
 | System preferences (dark/reduced motion) | 🟡 reduced-motion core | 🟡 core | 🟡 dark reported | ⛔ |
-| Accessibility | — AT-SPI deferred | — UIA absent | 🟡 bridge done, spoken pending | — AX absent |
+| Accessibility | — AT-SPI deferred | — UIA absent | ✅ TalkBack bridge | — AX absent |
 | Closure/lifecycle | ✅ | 🟡 | 🟡 | 🟡 stub loop exit |
 
 Owner-assisted procedures (existing apps only, no new apps):

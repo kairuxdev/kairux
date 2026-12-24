@@ -327,7 +327,7 @@ impl<A: Application> Runtime<A> {
         )
     }
 
-    fn jump_scroll_position(&mut self, scroll_id: crate::ScrollId, target: (f32, f32)) {
+    pub(super) fn jump_scroll_position(&mut self, scroll_id: crate::ScrollId, target: (f32, f32)) {
         let before = self.frame.scroll_state(scroll_id).position;
         self.frame.set_scroll_position(scroll_id, target);
         if before != target {

@@ -307,14 +307,29 @@ impl VirtualList {
             for index in first..end {
                 let before: HashSet<WidgetKey> = ctx.claimed_keys().into_iter().collect();
                 let row = builder(index, ctx);
-                let row = if row.semantics.is_none() {
-                    row.semantics(crate::widgets::SemanticsDesc::new(
-                        crate::widgets::AccessibilityRole::ListItem,
-                    ))
-                } else {
-                    row
+                // The slot is keyed by item so nodes keep their
+                // identity while rows enter and leave the window;
+                // a row that describes itself keeps its role.
+                let name = match self.item_key_fn.as_ref() {
+                    Some(item_key) => item_key(index),
+                    None => index.to_string(),
                 };
-                rows.push(SizedBox::new().height(row_height).child(row).build());
+                let slot = crate::widgets::SemanticsDesc::new(if row.semantics.is_none() {
+                    crate::widgets::AccessibilityRole::ListItem
+                } else {
+                    crate::widgets::AccessibilityRole::Generic
+                })
+                .widget_key(WidgetKey::new(
+                    self.key.scope().to_string(),
+                    format!("{}#row-{name}", self.key.name()),
+                ));
+                rows.push(
+                    SizedBox::new()
+                        .height(row_height)
+                        .child(row)
+                        .build()
+                        .semantics(slot),
+                );
                 let fresh: Vec<WidgetKey> = ctx
                     .claimed_keys()
                     .into_iter()

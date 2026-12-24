@@ -52,6 +52,10 @@ pub struct TextStyle {
     pub width: FontWidth,
     pub letter_spacing: f32,
     pub line_height: Option<f32>,
+    /// Whether the user's system text scale applies (default
+    /// `true`). Disable it only for glyphs that must fit a
+    /// fixed-size box, such as avatar initials.
+    pub scales_with_system: bool,
 }
 
 impl Default for TextStyle {
@@ -64,6 +68,7 @@ impl Default for TextStyle {
             width: FontWidth::Normal,
             letter_spacing: 0.0,
             line_height: None,
+            scales_with_system: true,
         }
     }
 }
@@ -98,6 +103,24 @@ impl TextStyle {
 
     pub fn line_height(mut self, height: f32) -> Self {
         self.line_height = Some(height);
+        self
+    }
+
+    /// Opts in or out of the system text scale.
+    pub fn scales_with_system(mut self, scales: bool) -> Self {
+        self.scales_with_system = scales;
+        self
+    }
+
+    /// Style with the system text scale applied. `line_height`
+    /// is a multiplier over the size, so it scales by itself.
+    // The typography test binary includes this module without the engine.
+    #[allow(dead_code)]
+    pub(crate) fn scaled(mut self, scale: f32) -> Self {
+        if self.scales_with_system {
+            self.size *= scale;
+            self.letter_spacing *= scale;
+        }
         self
     }
 }
