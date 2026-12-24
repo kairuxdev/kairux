@@ -6374,7 +6374,10 @@ impl GpuBackend {
                                 });
                                 if !in_text || over_text {
                                     segment_text.clear();
-                                    if started {
+                                    // The snapshot is a copy, so no
+                                    // pass may be open, not even the
+                                    // one of the text it goes over.
+                                    if started || in_text {
                                         end_pass!();
                                     } else if first_instance {
                                         begin_a!();

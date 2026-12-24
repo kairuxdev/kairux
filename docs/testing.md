@@ -103,6 +103,10 @@ GPU-preference creation goes through
 KAIRUX_STRICT_GPU=1 cargo test --features vulkan --test gpu
 ```
 
+  With `KAIRUX_VULKAN_VALIDATE=1` as well, and the Khronos
+  validation layer installed, a test whose Vulkan calls are
+  invalid also fails.
+
 - Creation failure without the variable — prints
   `SKIP <name>: Vulkan unavailable (...)` and the caller
   returns. The skip is explicit in the output; a skipped

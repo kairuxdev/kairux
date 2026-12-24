@@ -71,6 +71,13 @@ impl DeviceInfo {
     }
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    /// Validation errors raised by calls of this thread, for
+    /// the check when the context is dropped.
+    static VALIDATION_ERRORS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Structured validation callback (Phase 05E.0): prints
 /// severity, type, VUID/message id, message and involved
 /// objects to stderr. Never aborts the failing call
@@ -101,6 +108,10 @@ unsafe extern "system" fn validation_callback(
         } else {
             "general"
         };
+        #[cfg(debug_assertions)]
+        if severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT != 0 {
+            VALIDATION_ERRORS.set(VALIDATION_ERRORS.get() + 1);
+        }
         if data.is_null() {
             eprintln!("[kairux-vulkan] {severity_name} ({type_name})");
             return 0;
@@ -772,6 +783,15 @@ impl VulkanContext {
 impl Drop for VulkanContext {
     fn drop(&mut self) {
         self.destroy();
+        // Strict runs fail the test that caused the error; a
+        // printed line in a passing test goes unnoticed.
+        #[cfg(debug_assertions)]
+        if VALIDATION_ERRORS.take() > 0
+            && !std::thread::panicking()
+            && std::env::var("KAIRUX_STRICT_GPU").is_ok_and(|v| v != "0")
+        {
+            panic!("the Vulkan validation layer reported errors (printed above)");
+        }
     }
 }
 

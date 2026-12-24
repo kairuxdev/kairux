@@ -22,6 +22,8 @@ in `release.toml`.
   `SpatialInstance`, `PreparedInstance` and `SceneGenerations`
   have a new field.
 - The GPU frees the meshes of a dropped `SpatialResources`.
+- Text over other text no longer issues invalid Vulkan calls,
+  which some drivers may draw wrong.
 - CFF (`OTTO`) fonts and collections: Korean now renders
   with the Noto CJK fonts that Android and Linux ship.
   System discovery also reads `.otf` and `.otc` files.
