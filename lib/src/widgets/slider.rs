@@ -8,6 +8,42 @@ const TRACK: Color = Color(200, 200, 205);
 const DISABLED: Color = Color(170, 170, 175);
 const INK: Color = Color(40, 40, 40);
 
+/// Colors of the parts of a slider.
+struct Palette {
+    fill: Color,
+    track: Color,
+    value: Color,
+    focus: Color,
+}
+
+impl Palette {
+    /// Without a theme, the legacy fixed colors.
+    fn resolve(theme: Option<&crate::MaterialTheme>, enabled: bool) -> Self {
+        let (fill, track, value, focus) = match (theme.map(|theme| &theme.colors), enabled) {
+            (None, true) => (PRIMARY, TRACK, INK, PRIMARY),
+            (None, false) => (DISABLED, Color(215, 215, 220), DISABLED, PRIMARY),
+            (Some(colors), true) => (
+                colors.primary,
+                colors.primary_container,
+                colors.on_surface,
+                colors.primary,
+            ),
+            (Some(colors), false) => (
+                colors.on_surface_variant,
+                colors.primary_container,
+                colors.on_surface_variant,
+                colors.primary,
+            ),
+        };
+        Self {
+            fill,
+            track,
+            value,
+            focus,
+        }
+    }
+}
+
 /// Local state of a `Slider`.
 #[derive(Debug, Clone, Copy)]
 pub struct SliderState {
@@ -82,6 +118,8 @@ pub struct Slider {
     enabled: bool,
     label: Option<View>,
     semantics_label: Option<String>,
+    themed: bool,
+    theme_override: Option<crate::MaterialTheme>,
     modifiers: ViewModifiers,
 }
 
@@ -97,6 +135,8 @@ impl Slider {
             enabled: true,
             label: None,
             semantics_label: None,
+            themed: false,
+            theme_override: None,
             modifiers: ViewModifiers::default(),
         }
     }
@@ -140,6 +180,20 @@ impl Slider {
 
     pub fn label(mut self, label: impl Widget) -> Self {
         self.label = Some(label.build());
+        self
+    }
+
+    /// Resolves the colors from the theme in scope in the
+    /// `BuildContext`. Without it, legacy fixed colors are
+    /// kept.
+    pub fn themed(mut self) -> Self {
+        self.themed = true;
+        self
+    }
+
+    /// Explicit theme override: wins over the theme in scope.
+    pub fn themed_with(mut self, theme: &crate::MaterialTheme) -> Self {
+        self.theme_override = Some(theme.clone());
         self
     }
 
@@ -289,33 +343,43 @@ impl Slider {
             });
         }
 
+        let theme = match self.theme_override {
+            Some(theme) => Some(theme),
+            None => self.themed.then(|| ctx.theme().clone()),
+        };
+        let palette = Palette::resolve(theme.as_ref(), self.enabled);
         let fraction = if max > min {
             ((value - min) / (max - min)).clamp(0.0, 1.0)
         } else {
             0.0
         };
         let fill_weight = (fraction * 1000.0).round() as u32;
-        let (fill_color, track_color) = if self.enabled {
-            (PRIMARY, TRACK)
-        } else {
-            (DISABLED, Color(215, 215, 220))
-        };
         let track = Row::new()
             .spacing(2)
             .cross_alignment(crate::CrossAxisAlignment::Center)
             .child(
-                Expanded::new(SizedBox::new().height(4).rounded(2).background(fill_color))
-                    .flex(fill_weight),
+                Expanded::new(
+                    SizedBox::new()
+                        .height(4)
+                        .rounded(2)
+                        .background(palette.fill),
+                )
+                .flex(fill_weight),
             )
             .child(
                 SizedBox::new()
                     .size(16, 16)
                     .rounded(8)
-                    .background(fill_color),
+                    .background(palette.fill),
             )
             .child(
-                Expanded::new(SizedBox::new().height(4).rounded(2).background(track_color))
-                    .flex(1000 - fill_weight),
+                Expanded::new(
+                    SizedBox::new()
+                        .height(4)
+                        .rounded(2)
+                        .background(palette.track),
+                )
+                .flex(1000 - fill_weight),
             )
             .build();
         // The capture area is the stretched `Container` with
@@ -330,7 +394,7 @@ impl Slider {
             track
         };
         let mut value_text = Text::new(format!("{value:.2}"))
-            .color(if self.enabled { INK } else { DISABLED })
+            .color(palette.value)
             .build();
         // The slider node already carries the value.
         value_text.semantics = None;
@@ -365,7 +429,7 @@ impl Slider {
         }
         let mut view = column.build().semantics(desc);
         if self.enabled && ctx.is_focused(&key) {
-            view = view.outline(PRIMARY);
+            view = view.outline(palette.focus);
         }
         self.modifiers.apply(view)
     }

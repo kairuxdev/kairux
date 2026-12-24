@@ -310,3 +310,30 @@ fn select_inside_dialog_orders_barriers_and_restores_focus() {
         "focus restored to the base field after dismissal"
     );
 }
+
+struct DarkSelectApp;
+
+impl Application for DarkSelectApp {
+    fn build(&self, _theme: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        ctx.set_theme(MaterialTheme::dark());
+        select_app(WidgetKey::new("select-dark", "sel")).build(ctx)
+    }
+}
+
+#[test]
+fn open_options_have_the_elevated_background_of_the_theme() {
+    let elevated = MaterialTheme::dark().colors.elevated;
+    let mut rt = Runtime::new(config(400, 400), DarkSelectApp).unwrap();
+    let count = |rt: &Runtime<DarkSelectApp>| {
+        let pixels = rt.frame().pixels();
+        pixels.iter().filter(|pixel| **pixel == elevated).count()
+    };
+    let closed = count(&rt);
+    assert!(activate(&mut rt, "Choice"));
+    rt.rebuild().unwrap();
+    assert!(count(&rt) > closed + 1000);
+}

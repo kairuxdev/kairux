@@ -22,6 +22,8 @@ pub struct ColorScheme {
     pub on_secondary_container: Color,
     pub tertiary_container: Color,
     pub on_tertiary_container: Color,
+    /// Text that reports a problem, over `surface` or `elevated`.
+    pub error: Color,
 }
 
 /// Spacing scale (logical pixels). Defaults match the
@@ -269,6 +271,7 @@ impl MaterialTheme {
                 on_secondary_container: Color(219, 241, 227),
                 tertiary_container: Color(248, 235, 208),
                 on_tertiary_container: Color(125, 79, 27),
+                error: Color(198, 40, 40),
             },
         }
     }
@@ -290,6 +293,7 @@ impl MaterialTheme {
                 on_secondary_container: Color(224, 244, 230),
                 tertiary_container: Color(81, 61, 33),
                 on_tertiary_container: Color(255, 222, 173),
+                error: Color(255, 180, 171),
             },
         }
     }

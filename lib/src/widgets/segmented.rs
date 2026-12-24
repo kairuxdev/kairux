@@ -14,7 +14,7 @@
 
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, StatefulWidget};
-use super::style::{ComponentVariant, ControlState, DANGER_BACKGROUND};
+use super::style::{ComponentVariant, ControlState};
 use super::{Button, Column, Expanded, Row, Surface, Text, Widget, WidgetKey};
 use crate::runtime::{KeyChord, KeyCode};
 use crate::{ButtonId, View};
@@ -293,7 +293,7 @@ impl<V: Clone + PartialEq + Send + 'static> SegmentedControl<V> {
             column = column.child(
                 Text::new(error.clone())
                     .style(theme.typography.body)
-                    .color(DANGER_BACKGROUND)
+                    .color(page_theme.colors.error)
                     .build(),
             );
         } else if let Some(supporting) = &self.supporting_text {

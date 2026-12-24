@@ -244,7 +244,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 .child_ctx(
                     ctx,
                     Slider::new(WidgetKey::new(DEMO_KEY, "slider"), ButtonId(1402))
-                        .range(0.0, 100.0)
+                        .themed()
+.range(0.0, 100.0)
                         .initial(50.0)
                         .step(5.0)
                         .semantics_label("Volume"),

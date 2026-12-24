@@ -28,7 +28,7 @@
 
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::state::{BuildContext, PointerPhase, StatefulWidget};
-use super::style::{ComponentVariant, ControlState, DANGER_BACKGROUND};
+use super::style::{ComponentVariant, ControlState};
 use super::{
     Button, Column, Expanded, Icon, IconGlyph, OverlayKind, OverlayView, Row, Surface, SurfaceTone,
     Text, VerticalScroll, Widget, WidgetKey,
@@ -602,7 +602,7 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             column = column.child(
                 Text::new(error.clone())
                     .style(theme.typography.body)
-                    .color(DANGER_BACKGROUND)
+                    .color(page_theme.colors.error)
                     .build(),
             );
         } else if let Some(supporting) = &self.supporting_text {
@@ -660,8 +660,9 @@ impl<V: Clone + PartialEq + Send + 'static> Select<V> {
             .tone(SurfaceTone::Elevated)
             .padding(4)
             .elevation(2)
+            .themed_with(&theme)
             .child(panel_inner)
-            .build();
+            .build_with_context(ctx);
         let mut overlay = OverlayView::new(OverlayKind::PopupMenu, panel).modal(true);
         if let Some((x, y, w, h)) = anchor {
             overlay = overlay.anchor(x, y, w, h);

@@ -426,6 +426,7 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
                 p("enabled"),
                 p("label"),
                 p("semantics_label"),
+                flag("themed"),
             ],
         ),
         "Image" => CompSpec {

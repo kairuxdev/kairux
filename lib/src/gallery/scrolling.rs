@@ -174,7 +174,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                                 WidgetKey::new("gallery-scrolling", "arena-slider"),
                                 ButtonId(68),
                             )
-                            .range(0.0, 100.0)
+                            .themed()
+.range(0.0, 100.0)
                             .initial(40.0)
                             .build(ctx),
                         )

@@ -71,6 +71,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 WidgetKey::new("gallery-lists-sliders", format!("item-{index}")),
                 ButtonId(700_000 + index as u64),
             )
+            .themed()
             .range(0.0, 100.0)
             .initial(((index * 37) % 101) as f32)
             .label(Text::new(format!("Level {index}")).color(ink))

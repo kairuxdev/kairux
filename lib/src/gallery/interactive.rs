@@ -197,6 +197,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
 fn slider_with_progress(theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let key = WidgetKey::new("gallery-interactive", "slider");
     let slider = Slider::new(key.clone(), ButtonId(240))
+        .themed()
         .range(0.0, 100.0)
         .step(5.0)
         .initial(25.0)

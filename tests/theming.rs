@@ -102,3 +102,135 @@ fn theme_change_repaints_and_back_restores_exactly() {
     let restored = render_card(&light);
     assert_eq!(restored, first);
 }
+
+fn dark_frame(build: impl FnOnce(&mut kairux::widgets::BuildContext) -> kairux::View) -> Frame {
+    let mut store = kairux::widgets::StateStore::default();
+    let mut ctx = kairux::widgets::BuildContext::new(&mut store);
+    ctx.set_theme(MaterialTheme::dark());
+    let view = build(&mut ctx);
+    let mut frame = Frame::new(300, 200, Color(0, 0, 0)).unwrap();
+    frame.render(&view).unwrap();
+    frame
+}
+
+fn count(frame: &Frame, color: Color) -> usize {
+    frame
+        .pixels()
+        .iter()
+        .filter(|pixel| **pixel == color)
+        .count()
+}
+
+#[test]
+fn slider_takes_its_colors_from_the_theme_when_asked() {
+    use kairux::ButtonId;
+    use kairux::widgets::{Slider, WidgetKey};
+
+    let slider = || {
+        Slider::new(WidgetKey::new("theming", "slider"), ButtonId(1))
+            .range(0.0, 10.0)
+            .initial(5.0)
+    };
+    let colors = MaterialTheme::dark().colors;
+    let legacy_track = Color(200, 200, 205);
+
+    let themed = dark_frame(|ctx| slider().themed().build(ctx));
+    assert!(count(&themed, colors.primary) > 100, "filled part");
+    assert!(count(&themed, colors.primary_container) > 100, "track");
+    assert!(count(&themed, colors.on_surface) > 0, "value text");
+    assert_eq!(count(&themed, legacy_track), 0);
+
+    let disabled = dark_frame(|ctx| slider().enabled(false).themed().build(ctx));
+    assert_eq!(count(&disabled, colors.primary), 0);
+    assert!(count(&disabled, colors.on_surface_variant) > 100);
+
+    // The explicit theme wins over the one in scope.
+    let custom = MaterialTheme::dark().with_accent(Color(250, 10, 90));
+    let overridden = dark_frame(|ctx| slider().themed().themed_with(&custom).build(ctx));
+    assert!(count(&overridden, Color(250, 10, 90)) > 100);
+
+    // Without asking, the fixed palette stays.
+    let legacy = dark_frame(|ctx| slider().build(ctx));
+    assert!(count(&legacy, legacy_track) > 100);
+    assert_eq!(count(&legacy, colors.primary), 0);
+}
+
+#[test]
+fn dialog_panel_paints_the_elevated_color_of_its_theme() {
+    use kairux::widgets::{Dialog, Text};
+
+    let dialog = || Dialog::new().title("Title").content(Text::new("Body"));
+    let in_scope = dark_frame(|ctx| dialog().build(ctx));
+    assert!(count(&in_scope, MaterialTheme::dark().colors.elevated) > 1000);
+
+    let mut custom = MaterialTheme::dark();
+    custom.colors.elevated = Color(70, 20, 90);
+    let overridden = dark_frame(|ctx| dialog().themed_with(&custom).build(ctx));
+    assert!(count(&overridden, Color(70, 20, 90)) > 1000);
+}
+
+fn contrast(a: Color, b: Color) -> f32 {
+    let luminance = |color: Color| {
+        let linear = |channel: u8| {
+            let value = f32::from(channel) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.0) + 0.7152 * linear(color.1) + 0.0722 * linear(color.2)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[test]
+fn error_color_is_readable_in_both_themes() {
+    for theme in [MaterialTheme::light(), MaterialTheme::dark()] {
+        let colors = theme.colors;
+        for background in [colors.surface, colors.elevated] {
+            // WCAG AA for normal text.
+            assert!(contrast(colors.error, background) >= 4.5, "{background:?}");
+        }
+    }
+}
+
+#[test]
+fn field_errors_use_the_error_color_of_the_theme() {
+    use kairux::widgets::{SegmentedControl, Select, TextField, WidgetKey};
+    use kairux::{ButtonId, DANGER_BACKGROUND, ScrollId};
+
+    let error = MaterialTheme::dark().colors.error;
+    let message = || Some("Wrong value".to_string());
+    let field = || TextField::new(WidgetKey::new("theming", "field"), ButtonId(1)).error(message());
+    let themed = [
+        dark_frame(|ctx| field().themed().build(ctx)),
+        dark_frame(|ctx| {
+            Select::<u8>::new(
+                WidgetKey::new("theming", "select"),
+                ButtonId(1),
+                ButtonId(2),
+                ButtonId(3),
+                ScrollId(1),
+            )
+            .option(1, "One")
+            .error(message())
+            .build(ctx)
+        }),
+        dark_frame(|ctx| {
+            SegmentedControl::new(WidgetKey::new("theming", "segmented"), ButtonId(1))
+                .option(1_u8, "One")
+                .error(message())
+                .build(ctx)
+        }),
+    ];
+    for frame in &themed {
+        assert!(count(frame, error) > 0);
+        assert_eq!(count(frame, DANGER_BACKGROUND), 0);
+    }
+
+    // A field without a theme keeps its fixed palette.
+    let legacy = dark_frame(|ctx| field().build(ctx));
+    assert!(count(&legacy, DANGER_BACKGROUND) > 0);
+}

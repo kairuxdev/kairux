@@ -7,6 +7,16 @@ in `release.toml`.
 
 ## [Unreleased]
 
+- `Slider` can follow the theme with `themed()` or
+  `themed_with(..)`, and `themed: true` in `ui!`. Without them it
+  keeps its fixed colors, made for light backgrounds.
+- The panels of `Dialog` and `Select` paint the `elevated` color
+  of their theme. They had no background, so what was under them
+  showed through.
+- Error texts of `TextField`, `Select` and `SegmentedControl` use
+  the new `error` color of the theme, light on dark themes. It
+  was one dark red for all.
+- Breaking: `ColorScheme` has the new field `error`.
 - `ui!` no longer causes `clippy::unnecessary_cast` warnings in
   apps when a size is already a `usize` or an `f32`.
 - `SpatialView` draws a 3D scene as a widget of the interface.

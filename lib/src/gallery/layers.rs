@@ -529,6 +529,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                   initial: f32,
                   ctx: &mut BuildContext| {
         Slider::new(key, crate::ButtonId(id))
+            .themed()
             .range(min, max)
             .step(step)
             .initial(initial)

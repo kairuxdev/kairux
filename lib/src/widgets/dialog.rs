@@ -216,8 +216,9 @@ impl Dialog {
             .padding(padding)
             .radius(crate::widgets::logical_px(theme.tokens.shape.medium))
             .elevation(3)
+            .themed_with(&theme)
             .child(column.build())
-            .build()
+            .build_with_context(ctx)
     }
 
     /// Wraps the panel as a modal `OverlayView` for

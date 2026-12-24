@@ -828,8 +828,6 @@ impl TextField {
         }
         // Validation resolution (M07.3): controlled error
         // wins; otherwise the validator shows per timing.
-        // The scheme has no error role yet, so errors use
-        // the shared danger color in every theme.
         let validator_error = self
             .validator
             .as_ref()
@@ -855,12 +853,18 @@ impl TextField {
         }
         let field = modifiers.apply(view).semantics(field_desc);
 
+        // Error texts sit on the page, like the label.
+        let error_color = if styled {
+            page_theme.colors.error
+        } else {
+            DANGER_BACKGROUND
+        };
         let label_view = match (self.label_view, &self.label_text) {
             (Some(view), _) => Some(if self.required {
                 super::Row::new()
                     .spacing(2)
                     .child(view)
-                    .child(Text::new("*").color(DANGER_BACKGROUND).build())
+                    .child(Text::new("*").color(error_color).build())
                     .build()
             } else {
                 view
@@ -909,7 +913,7 @@ impl TextField {
                     } else {
                         self.style
                     })
-                    .color(DANGER_BACKGROUND)
+                    .color(error_color)
                     .wrap(crate::TextWrap::Word)
                     .build(),
             )

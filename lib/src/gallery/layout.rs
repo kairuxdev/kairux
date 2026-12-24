@@ -620,6 +620,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
                 range: (0.0, 100.0),
                 initial: 40.0,
                 step: 5.0,
+                themed: true,
             }
             Button(if inspector_on {
                 "Inspector ON (tap to turn off)"
