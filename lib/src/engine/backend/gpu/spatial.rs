@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::ptr;
 
 use crate::core::mesh::MeshData;
-use crate::core::spatial::Mat4;
+use crate::core::spatial::{Mat4, Vec3};
 use crate::core::{MeshId, SpatialResources};
 
 use super::GpuBackend;
@@ -25,16 +25,14 @@ use super::vulkan::loader::{GpuError, GpuResult, check};
 use super::vulkan::memory::{GpuBuffer, GpuImage};
 use super::vulkan::pipeline::{create_framebuffer, shader_module};
 
-/// Position-only vertex stride: one `Vec3` (12 B) at
-/// offset 0, format `R32G32B32_SFLOAT` (KGA.2 §8). The CPU
-/// `Vec3` array is serialized explicitly, never aliased as
-/// a shader ABI.
-pub(crate) const SPATIAL_VERTEX_STRIDE: usize = 12;
-/// Push-constant block: Mat4 (64 B, column-major) + color
-/// (16 B) = 80 B, within the 128 B guaranteed minimum.
-/// Offsets verified in the compiled SPIR-V (ColMajor,
-/// MatrixStride 16, color at 64).
-pub(crate) const SPATIAL_PUSH_BYTES: usize = 80;
+/// Vertex: position and normal, three `f32` each. The CPU
+/// arrays are serialized explicitly, never aliased as a
+/// shader ABI.
+pub(crate) const SPATIAL_VERTEX_STRIDE: usize = 24;
+/// Instance: the rows of its transform and its color.
+const SPATIAL_INSTANCE_FLOATS: usize = 16;
+/// Push constants: the camera matrix, column-major.
+pub(crate) const SPATIAL_PUSH_BYTES: usize = 64;
 /// Aggregate live vertex-buffer budget (requested bytes).
 pub(crate) const MAX_SPATIAL_VERTEX_BYTES: usize = 384 * 1024 * 1024;
 /// Aggregate live index-buffer budget (requested bytes).
@@ -157,13 +155,13 @@ struct SpatialViewKey {
     physical: (u32, u32),
 }
 
-/// One indexed draw with everything resolved.
+/// The instances of one mesh, drawn by one command.
 struct SpatialDraw {
     vertex: VkBuffer,
     index: VkBuffer,
     index_count: u32,
-    mvp: Mat4,
-    color: [f32; 4],
+    first_instance: u32,
+    instances: u32,
     reflected: bool,
 }
 
@@ -171,6 +169,7 @@ struct SpatialDraw {
 struct SpatialPass {
     target: u64,
     key: SpatialViewKey,
+    view_proj: Mat4,
     draws: Vec<SpatialDraw>,
 }
 
@@ -259,6 +258,11 @@ pub(crate) struct SpatialGpuState {
     next_target: u64,
     /// Views of this frame whose picture changed.
     passes: Vec<SpatialPass>,
+    /// Instances of those views, `SPATIAL_INSTANCE_FLOATS` each.
+    instances: Vec<f32>,
+    /// Where the GPU reads them. Every frame slot has been
+    /// waited when it is written.
+    instance_buffer: Option<GpuBuffer>,
     retired_targets: Vec<(u64, SpatialTargetGpu)>,
     device_token: usize,
     live_vertex_bytes: usize,
@@ -515,10 +519,11 @@ impl GpuBackend {
         }
         // Serialize explicitly (native-endian f32/u32 byte
         // streams, as everywhere in the staging path);
-        // positions first, then indices.
+        // vertices first, then indices.
         self.staging_scratch.clear();
-        for p in &mesh.positions {
-            for v in [p.x, p.y, p.z] {
+        for (i, p) in mesh.positions.iter().enumerate() {
+            let n = mesh.normals.as_ref().map_or(Vec3::ZERO, |n| n[i]);
+            for v in [p.x, p.y, p.z, n.x, n.y, n.z] {
                 self.staging_scratch.extend_from_slice(&v.to_ne_bytes());
             }
         }
@@ -1129,25 +1134,41 @@ impl GpuBackend {
                     p_specialization_info: ptr::null(),
                 },
             ];
-            let binding = VkVertexInputBindingDescription {
-                binding: 0,
-                stride: SPATIAL_VERTEX_STRIDE as u32,
-                input_rate: VK_VERTEX_INPUT_RATE_VERTEX,
-            };
-            let attribute = VkVertexInputAttributeDescription {
-                location: 0,
+            let bindings = [
+                VkVertexInputBindingDescription {
+                    binding: 0,
+                    stride: SPATIAL_VERTEX_STRIDE as u32,
+                    input_rate: VK_VERTEX_INPUT_RATE_VERTEX,
+                },
+                VkVertexInputBindingDescription {
+                    binding: 1,
+                    stride: (SPATIAL_INSTANCE_FLOATS * 4) as u32,
+                    input_rate: VK_VERTEX_INPUT_RATE_INSTANCE,
+                },
+            ];
+            let per_vertex = (0..2).map(|i| VkVertexInputAttributeDescription {
+                location: i,
                 binding: 0,
                 format: VK_FORMAT_R32G32B32_SFLOAT,
-                offset: 0,
-            };
+                offset: i * 12,
+            });
+            let per_instance = (0..SPATIAL_INSTANCE_FLOATS as u32 / 4).map(|i| {
+                VkVertexInputAttributeDescription {
+                    location: 2 + i,
+                    binding: 1,
+                    format: VK_FORMAT_R32G32B32A32_SFLOAT,
+                    offset: i * 16,
+                }
+            });
+            let attributes: Vec<_> = per_vertex.chain(per_instance).collect();
             let vertex_input = VkPipelineVertexInputStateCreateInfo {
                 s_type: VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
                 p_next: ptr::null(),
                 flags: 0,
-                vertex_binding_description_count: 1,
-                p_vertex_binding_descriptions: &binding,
-                vertex_attribute_description_count: 1,
-                p_vertex_attribute_descriptions: &attribute,
+                vertex_binding_description_count: bindings.len() as u32,
+                p_vertex_binding_descriptions: bindings.as_ptr(),
+                vertex_attribute_description_count: attributes.len() as u32,
+                p_vertex_attribute_descriptions: attributes.as_ptr(),
             };
             let input_assembly = VkPipelineInputAssemblyStateCreateInfo {
                 s_type: VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
@@ -1290,45 +1311,94 @@ impl GpuBackend {
         }
     }
 
-    /// Resolves the eligible instances of a packet into
-    /// draws, uploading the meshes the cache lacks.
+    /// Resolves the eligible instances of a packet into one
+    /// draw for each mesh, uploading the meshes the cache
+    /// lacks. Among surfaces at the same depth, the mesh that
+    /// comes first in the scene wins.
     fn spatial_draws(
         &mut self,
         resources: &SpatialResources,
         packet: &crate::PreparedScene,
-        camera: &crate::CameraDerived,
+        eye: Vec3,
     ) -> GpuResult<Vec<SpatialDraw>> {
-        let mut items: Vec<SpatialDraw> = Vec::new();
+        let mut groups: Vec<(MeshId, bool, Vec<&crate::PreparedInstance>)> = Vec::new();
+        let mut found: HashMap<(MeshId, bool), usize> = HashMap::new();
         for entry in packet.eligible() {
             let det = entry.transform.determinant();
             if det == 0.0 || !det.is_finite() {
                 continue;
             }
-            if self.spatial_ensure_mesh(resources, entry.mesh)?.is_none() {
+            let key = (entry.mesh, det < 0.0);
+            let group = *found.entry(key).or_insert_with(|| {
+                groups.push((key.0, key.1, Vec::new()));
+                groups.len() - 1
+            });
+            groups[group].2.push(entry);
+        }
+        let mut draws = Vec::with_capacity(groups.len());
+        for (mesh, reflected, entries) in groups {
+            if self.spatial_ensure_mesh(resources, mesh)?.is_none() {
                 continue; // Empty mesh: nothing to draw.
             }
-            let key = SpatialMeshKey::new(resources.store_id(), entry.mesh);
+            let key = SpatialMeshKey::new(resources.store_id(), mesh);
             let Some(gpu) = self.spatial.meshes.get(&key) else {
                 continue;
             };
-            items.push(SpatialDraw {
+            let data = &mut self.spatial.instances;
+            draws.push(SpatialDraw {
                 vertex: gpu.vertex.buffer,
                 index: gpu.index.buffer,
                 index_count: gpu.index_count,
-                mvp: camera.view_proj * entry.transform.to_mat4(),
-                color: super::color_to_f32(entry.color),
-                reflected: det < 0.0,
+                first_instance: (data.len() / SPATIAL_INSTANCE_FLOATS) as u32,
+                instances: entries.len() as u32,
+                reflected,
             });
+            for entry in entries {
+                let [x, y, z] = [0, 1, 2].map(|i| entry.transform.linear.col(i));
+                let place = entry.transform.translation - eye;
+                data.extend_from_slice(&[x.x, y.x, z.x, place.x]);
+                data.extend_from_slice(&[x.y, y.y, z.y, place.y]);
+                data.extend_from_slice(&[x.z, y.z, z.z, place.z]);
+                data.extend_from_slice(&super::color_to_f32(entry.color));
+            }
         }
-        Ok(items)
+        Ok(draws)
     }
 
-    /// Records the render pass of one target. The caller
-    /// began `cmd` and is outside any other pass.
+    /// Copies the instances of this frame to the GPU.
+    fn spatial_upload_instances(&mut self) -> GpuResult<()> {
+        let data = &self.spatial.instances;
+        if data.is_empty() {
+            return Ok(());
+        }
+        let bytes = size_of_val(data.as_slice());
+        let held = self.spatial.instance_buffer.as_ref();
+        if held.is_none_or(|b| (b.size as usize) < bytes) {
+            self.spatial.instance_buffer = None;
+            self.spatial.instance_buffer = Some(GpuBuffer::create(
+                &self.ctx,
+                bytes.next_power_of_two() as u64,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            )?);
+        }
+        let buffer = self.spatial.instance_buffer.as_mut().expect("just ensured");
+        let mapped = buffer.map(&self.ctx)?;
+        // SAFETY: the buffer holds at least `bytes` and no
+        // frame in flight reads it (see `instance_buffer`).
+        unsafe {
+            ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), mapped, bytes);
+        }
+        buffer.unmap(&self.ctx);
+        Ok(())
+    }
+
+    /// Records one color+depth pass over an acquired target.
     fn spatial_record_pass(
         &self,
         cmd: VkCommandBuffer,
         target_id: u64,
+        view_proj: Mat4,
         items: &[SpatialDraw],
     ) -> GpuResult<()> {
         // SAFETY: the draws reference cache-owned buffers that
@@ -1388,6 +1458,22 @@ impl GpuBackend {
             let bind_vertex = lib.dev(&lib.cmd_bind_vertex_buffers, "vkCmdBindVertexBuffers")?;
             let bind_index = lib.dev(&lib.cmd_bind_index_buffer, "vkCmdBindIndexBuffer")?;
             let draw_indexed = lib.dev(&lib.cmd_draw_indexed, "vkCmdDrawIndexed")?;
+            let mut push = [0f32; SPATIAL_PUSH_BYTES / 4];
+            for (c, column) in push.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let col = view_proj.col(c);
+                *column = [col.x, col.y, col.z, col.w];
+            }
+            push_constants(
+                cmd,
+                pipelines.layout,
+                VK_SHADER_STAGE_VERTEX_BIT,
+                0,
+                SPATIAL_PUSH_BYTES as u32,
+                push.as_ptr() as *const std::ffi::c_void,
+            );
+            if let Some(instances) = &self.spatial.instance_buffer {
+                bind_vertex(cmd, 1, 1, &instances.buffer, &0);
+            }
             let mut current: Option<VkPipeline> = None;
             for item in items {
                 let pipeline = if item.reflected {
@@ -1399,27 +1485,16 @@ impl GpuBackend {
                     bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
                     current = Some(pipeline);
                 }
-                let mut push = [0f32; 20];
-                for c in 0..4 {
-                    let col = item.mvp.col(c);
-                    push[c * 4] = col.x;
-                    push[c * 4 + 1] = col.y;
-                    push[c * 4 + 2] = col.z;
-                    push[c * 4 + 3] = col.w;
-                }
-                push[16..20].copy_from_slice(&item.color);
-                push_constants(
-                    cmd,
-                    pipelines.layout,
-                    VK_SHADER_STAGE_VERTEX_BIT,
-                    0,
-                    SPATIAL_PUSH_BYTES as u32,
-                    push.as_ptr() as *const std::ffi::c_void,
-                );
-                let offsets: [u64; 1] = [0];
-                bind_vertex(cmd, 0, 1, &item.vertex, offsets.as_ptr());
+                bind_vertex(cmd, 0, 1, &item.vertex, &0);
                 bind_index(cmd, item.index, 0, VK_INDEX_TYPE_UINT32);
-                draw_indexed(cmd, item.index_count, 1, 0, 0, 0);
+                draw_indexed(
+                    cmd,
+                    item.index_count,
+                    item.instances,
+                    0,
+                    0,
+                    item.first_instance,
+                );
             }
             lib.dev(&lib.cmd_end_render_pass, "vkCmdEndRenderPass")?(cmd);
         }
@@ -1463,6 +1538,7 @@ impl GpuBackend {
         commands: &[super::DrawCommand],
     ) -> GpuResult<()> {
         self.spatial.passes.clear();
+        self.spatial.instances.clear();
         // Pictures that are still good are claimed first, so that
         // a changed view never takes the target of one after it.
         let mut changed = Vec::new();
@@ -1513,7 +1589,7 @@ impl GpuBackend {
                 Err(error) => return Err(error),
             }
         }
-        Ok(())
+        self.spatial_upload_instances()
     }
 
     fn spatial_prepare_view(
@@ -1528,7 +1604,7 @@ impl GpuBackend {
         let packet = content
             .scene
             .prepare(&content.resources, Some(&camera.frustum));
-        let draws = self.spatial_draws(&content.resources, &packet, &camera)?;
+        let draws = self.spatial_draws(&content.resources, &packet, camera.position)?;
         let id = self.spatial_acquire_target(key.physical.0, key.physical.1)?;
         let view = {
             let target = self.spatial_target(id).expect("acquired above");
@@ -1559,6 +1635,7 @@ impl GpuBackend {
         self.spatial.passes.push(SpatialPass {
             target: id,
             key,
+            view_proj: camera.view_proj_from_eye(),
             draws,
         });
         Ok(())
@@ -1567,7 +1644,8 @@ impl GpuBackend {
     /// Draws the changed views into their targets.
     pub(crate) fn spatial_record_views(&mut self, cmd: VkCommandBuffer) -> GpuResult<()> {
         for pass in std::mem::take(&mut self.spatial.passes) {
-            self.spatial_record_pass(cmd, pass.target, &pass.draws)?;
+            self.spatial_record_pass(cmd, pass.target, pass.view_proj, &pass.draws)?;
+            self.stats.draw_calls += pass.draws.len();
             self.spatial.views_drawn += 1;
             // Only now: a frame that was never recorded leaves
             // the previous picture in the target.

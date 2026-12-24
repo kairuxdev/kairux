@@ -382,6 +382,15 @@ impl CameraDerived {
         self.inv_view_proj.transform_point(ndc)
     }
 
+    /// `view_proj` for positions already relative to the
+    /// camera, which keeps scenes far from the origin exact.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+    pub(crate) fn view_proj_from_eye(&self) -> Mat4 {
+        let [x, y, z] = [0, 1, 2].map(|i| self.view.col(i));
+        self.projection
+            * Mat4::from_cols([x, y, z, crate::core::spatial::Vec4::new(0.0, 0.0, 0.0, 1.0)])
+    }
+
     /// World → (logical point, NDC depth) for a viewport.
     pub fn project_to_viewport(&self, viewport: &Viewport, world: Vec3) -> Option<(Point, f32)> {
         let ndc = self.project_point(world)?;

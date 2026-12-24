@@ -345,6 +345,32 @@ fn depth_mirrors_and_distance_are_right() {
 }
 
 #[test]
+fn scenes_far_from_the_origin_do_not_shake() {
+    let Some(mut gpu) = common::gpu_frame(100, 100, BACK, "3D far away") else {
+        return;
+    };
+    let mut show = |far: f32| {
+        let mut meshes = SpatialResources::new();
+        let quad = meshes.insert(fixtures::quad()).unwrap();
+        let mut scene = SpatialScene::new();
+        let place = Affine3D::from_translation(Vec3::new(far, 0.0, far));
+        scene.add_instance(&meshes, quad, place, true).unwrap();
+        let camera = Camera::look_at(
+            Vec3::new(far, 0.0, far + 4.0),
+            Vec3::new(far, 0.0, far),
+            CameraProjection::Perspective { fov_y_radians: 1.0 },
+            0.1,
+            100.0,
+        )
+        .unwrap();
+        let view = SpatialView::new(meshes, scene, camera).size(100, 100);
+        gpu.render(&view.build()).unwrap();
+        gpu.pixels().to_vec()
+    };
+    assert_eq!(show(0.0), show(1_000_000.0));
+}
+
+#[test]
 fn instances_share_one_upload() {
     let Some(mut gpu) = common::gpu_frame(100, 100, BACK, "3D instances") else {
         return;
@@ -364,6 +390,8 @@ fn instances_share_one_upload() {
     gpu.render(&view.build()).unwrap();
     let info = gpu.gpu_info();
     assert_eq!((info.spatial_uploads, info.spatial_meshes), (1, 1));
+    // One for the thousand cubes, one for the view.
+    assert_eq!(info.draw_calls, 2);
     assert!(!close(at(&gpu, 50, 50), BACK));
 }
 

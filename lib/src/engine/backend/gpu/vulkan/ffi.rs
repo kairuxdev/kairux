@@ -236,6 +236,7 @@ pub(crate) const VK_SHADER_STAGE_FRAGMENT_BIT: VkFlags = 0x0000_0010;
 pub(crate) const VK_DYNAMIC_STATE_VIEWPORT: u32 = 0;
 pub(crate) const VK_DYNAMIC_STATE_SCISSOR: u32 = 1;
 pub(crate) const VK_VERTEX_INPUT_RATE_VERTEX: u32 = 0;
+pub(crate) const VK_VERTEX_INPUT_RATE_INSTANCE: u32 = 1;
 pub(crate) const VK_INDEX_TYPE_UINT32: u32 = 1;
 pub(crate) const VK_PIPELINE_BIND_POINT_GRAPHICS: u32 = 0;
 pub(crate) const VK_PIPELINE_BIND_POINT_COMPUTE: u32 = 1;
