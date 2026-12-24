@@ -450,7 +450,7 @@ impl<A: Application> HostState<A> {
         }
     }
 
-    fn request_frame(&self) {
+    pub(super) fn request_frame(&self) {
         #[cfg(target_os = "android")]
         if self.window.is_some()
             && self

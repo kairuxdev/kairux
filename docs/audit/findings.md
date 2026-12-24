@@ -1986,7 +1986,8 @@ Fixed 2026-12-23: with TalkBack 13.0 on Android 13, the Gallery overview
 and Interactive screens were explored by touch, traversed by swipes into
 scrolled-out content and activated by double tap, with speech synthesized
 for each stop. The Accessibility screen was exercised through
-`UiAutomation` actions. Open: no visible focus rectangle.
+`UiAutomation` actions. The engine draws the focus outline, checked on
+the same device by touch exploration, swipes and double tap.
 Original finding:
 Internal tree + Android provider verified via `uiautomator dump` (07G);
 TalkBack service absent on test ROM (`MiuiEnhanceTBService is not

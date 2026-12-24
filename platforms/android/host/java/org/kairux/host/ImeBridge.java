@@ -26,6 +26,8 @@ public final class ImeBridge {
     public static native boolean nativeBackPressed();
     public static native void nativeSetReducedMotion(boolean reduced);
     public static native void nativeSetAccessibility(boolean enabled, boolean touchExploration);
+    /** Node to outline; zero for none. */
+    public static native void nativeSetAccessibilityFocus(long id);
     public static native String nativeGetSemanticsSnapshot();
     public static native boolean nativePerformSemanticsAction(long id, int code, String text, float value);
     public static native boolean nativePerformEditorAction(int action);

@@ -352,3 +352,95 @@ fn virtual_rows_keep_their_identity_while_the_window_moves() {
     assert_eq!(id(&runtime), before);
     labelled(&runtime, AccessibilityRole::Text, "Item 7");
 }
+
+#[test]
+fn accessibility_focus_outline_moves_cleanly_at_fractional_density() {
+    let outlined = |row: usize, start: Option<usize>| {
+        let mut runtime = runtime(long_page);
+        runtime.set_accessibility_active(true);
+        runtime
+            .frame_mut()
+            .resize_with_density_f32(320, 400, 2.75)
+            .unwrap();
+        runtime.rebuild().unwrap();
+        for row in start.into_iter().chain([row]) {
+            let label = format!("Row {row}");
+            let id = labelled(&runtime, AccessibilityRole::Button, &label).id;
+            runtime.set_accessibility_focus(Some(id));
+            runtime.render().unwrap();
+        }
+        pixels(&runtime)
+    };
+    for row in 0..7 {
+        assert!(outlined(row, None) == outlined(row, Some((row + 3) % 7)));
+    }
+}
+
+fn pixels(runtime: &Runtime<App>) -> Vec<kairux::Color> {
+    runtime.frame().pixels().to_vec()
+}
+
+/// Pixels of a runtime that never drew anything else.
+fn fresh(screen: Screen, scroll_pages: usize, focus: Option<&str>) -> Vec<kairux::Color> {
+    let mut runtime = runtime(screen);
+    runtime.set_accessibility_active(true);
+    runtime.rebuild().unwrap();
+    for _ in 0..scroll_pages {
+        let area = by_role(&runtime, AccessibilityRole::ScrollArea).clone();
+        assert!(act(&mut runtime, &area, SemanticsAction::ScrollForward));
+    }
+    if let Some(label) = focus {
+        let id = labelled(&runtime, AccessibilityRole::Button, label).id;
+        runtime.set_accessibility_focus(Some(id));
+    }
+    // A full repaint, whatever the incremental path did.
+    runtime.frame_mut().invalidate_incremental_caches();
+    runtime.render().unwrap();
+    pixels(&runtime)
+}
+
+#[test]
+fn accessibility_focus_outline_follows_its_node_and_leaves_no_trace() {
+    let mut runtime = runtime(long_page);
+    runtime.set_accessibility_active(true);
+    runtime.rebuild().unwrap();
+    runtime.render().unwrap();
+    let plain = pixels(&runtime);
+    let row = |runtime: &Runtime<App>, label: &str| {
+        labelled(runtime, AccessibilityRole::Button, label).clone()
+    };
+    let second = row(&runtime, "Row 2");
+    let fourth = row(&runtime, "Row 4");
+
+    runtime.set_accessibility_focus(Some(second.id));
+    runtime.render().unwrap();
+    assert!(runtime.frame().frame_stats().partial_raster);
+    let (width, _) = runtime.frame().pixel_dimensions();
+    let (x, y, ..) = second.bounds;
+    let core = pixels(&runtime)[(y as usize - 2) * width + x as usize + 10];
+    assert_eq!(core, kairux::Color(255, 255, 255));
+    assert!(pixels(&runtime) == fresh(long_page, 0, Some("Row 2")));
+
+    // An unchanged outline costs nothing.
+    runtime.render().unwrap();
+    assert!(runtime.frame().frame_stats().reused_frame);
+
+    runtime.set_accessibility_focus(Some(fourth.id));
+    runtime.render().unwrap();
+    assert!(pixels(&runtime) == fresh(long_page, 0, Some("Row 4")));
+
+    // Scrolled out: no outline. Back in view: drawn again.
+    let area = by_role(&runtime, AccessibilityRole::ScrollArea).clone();
+    assert!(act(&mut runtime, &area, SemanticsAction::ScrollForward));
+    runtime.render().unwrap();
+    assert!(pixels(&runtime) == fresh(long_page, 1, None));
+    assert!(act(&mut runtime, &area, SemanticsAction::ScrollBackward));
+    runtime.render().unwrap();
+    assert!(pixels(&runtime) == fresh(long_page, 0, Some("Row 4")));
+
+    // The service disconnected.
+    runtime.set_accessibility_active(false);
+    runtime.rebuild().unwrap();
+    runtime.render().unwrap();
+    assert!(pixels(&runtime) == plain);
+}

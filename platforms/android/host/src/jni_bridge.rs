@@ -1284,6 +1284,24 @@ pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetAccessibil
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeSetAccessibilityFocus(
+    _env: JNIEnv,
+    _class: JClass,
+    id: i64,
+) {
+    jni_guard!("nativeSetAccessibilityFocus", (), {
+        let _ = with_state_mut(|state| {
+            if let Some(runtime) = &mut state.runtime {
+                let id = (id != 0).then_some(kairux::widgets::SemanticsId(id as u64));
+                runtime.set_accessibility_focus(id);
+                state.request_frame();
+            }
+            true
+        });
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_org_kairux_host_ImeBridge_nativeReportSystemDark(
     _env: JNIEnv,
     _class: JClass,

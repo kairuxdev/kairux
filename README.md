@@ -557,9 +557,8 @@ shown on the [official website](https://kairux.dev).
 Android exposes the semantics tree through its accessibility provider.
 It was validated with TalkBack on a physical Android 13 device:
 explore by touch, swipe navigation (which scrolls to off-screen
-content), double-tap activation and speech. TalkBack's focus rectangle
-is not visible yet, and Linux, Windows and macOS have no screen-reader
-bridge. Text follows the system text size on Android; on Linux set
+content), double-tap activation and speech. Kairux outlines the item
+being read. Linux, Windows and macOS have no screen-reader bridge. Text follows the system text size on Android; on Linux set
 `KAIRUX_TEXT_SCALE` (for example `1.5`). Applications provide their own form validation, spell
 checking and persistent storage. Use `Navigator` for an in-memory
 screen stack and `Scaffold` to lay out each screen.
@@ -1107,7 +1106,7 @@ done
   packaging pipeline uses Cargo, aapt2, zipalign, d8 and apksigner.
 - **Accessibility and editing:** screen-reader exposure
   exists on Android (validated with TalkBack on a physical
-  device; its focus rectangle is not drawn) but not yet on
+  device) but not yet on
   Linux (AT-SPI deferred), Windows or macOS; editing is grapheme-cluster aware (UAX #29);
   form validation is the app's job.
 - **Fonts:** only Roboto with 5 embedded variants by default;

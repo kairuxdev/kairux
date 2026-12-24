@@ -123,8 +123,15 @@ final class SemanticsBridge extends AccessibilityNodeProvider {
     }
 
     private void reportState() {
+        if (!manager.isTouchExplorationEnabled()) focusOn(null);
         ImeBridge.nativeSetAccessibility(
                 manager.isEnabled(), manager.isTouchExplorationEnabled());
+    }
+
+    /** Moves accessibility focus; Rust draws the outline Android cannot. */
+    private void focusOn(Node n) {
+        accessibilityFocus = n == null ? NONE : n.id;
+        ImeBridge.nativeSetAccessibilityFocus(n == null ? 0 : n.nativeId);
     }
 
     // --- Snapshot -------------------------------------------------------
@@ -229,7 +236,7 @@ final class SemanticsBridge extends AccessibilityNodeProvider {
             }
         }
         if (accessibilityFocus != NONE && !nodes.containsKey(accessibilityFocus)) {
-            accessibilityFocus = NONE;
+            focusOn(null);
         }
         if (hovered != NONE && !nodes.containsKey(hovered)) hovered = NONE;
         if (moved) {
@@ -499,7 +506,7 @@ final class SemanticsBridge extends AccessibilityNodeProvider {
         }
         if (action == AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS) {
             if (n.id != accessibilityFocus) return false;
-            accessibilityFocus = NONE;
+            focusOn(null);
             send(event(AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED, n));
             return true;
         }
@@ -516,7 +523,7 @@ final class SemanticsBridge extends AccessibilityNodeProvider {
     private boolean takeAccessibilityFocus(Node n) {
         if (n.id == accessibilityFocus) return false;
         Node previous = nodes.get(accessibilityFocus);
-        accessibilityFocus = n.id;
+        focusOn(n);
         if (previous != null) {
             send(event(AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED, previous));
         }

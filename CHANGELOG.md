@@ -142,10 +142,17 @@ contents until the distribution pin is advanced.
 - `AppBar::simple` and `AppBar::custom` constructors.
 
 ### Rendering
+- Fixed (GPU, since 0.0.3): when two separate areas changed in one
+  frame, content between them was erased until the next full repaint.
+- Fixed (CPU): scrolling at densities other than 1 could leave stale
+  rows, because the repainted area mixed physical and logical pixels.
 - The CPU path-mask cache evicts in constant time and never evicts
   masks used in the current frame.
 
 ### Accessibility tree and Android bridge
+- The node TalkBack is reading is outlined on Android, where the system
+  cannot draw over the window. Other hosts can request it with
+  `Runtime::set_accessibility_focus`.
 - `SemanticsNode` gained `parent`, `visible_bounds`, `range`, `live`,
   `modal`, `focused`, `blocked`, `merged` and `scroll`;
   `SemanticsDesc` gained `range`, `live` and `modal`. Exhaustive

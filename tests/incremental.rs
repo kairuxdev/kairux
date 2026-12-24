@@ -334,3 +334,46 @@ fn gpu_offscreen_reuse_previous() {
     );
     assert_eq!(gpu.pixels(), first.as_slice());
 }
+
+/// A bar whose position and size vary on an opaque background.
+fn bar(y: usize, height: usize) -> kairux::View {
+    use kairux::widgets::{Column, Container, SizedBox, Text};
+    Column::new()
+        .child(SizedBox::new().height(y))
+        .child(
+            Container::new()
+                .background(Color(20, 40, 200))
+                .child(SizedBox::new().width(33).height(height)),
+        )
+        .child(Text::new("Trace"))
+        .build()
+}
+
+#[test]
+fn partial_repaint_leaves_no_trace_at_any_density() {
+    use kairux::Frame;
+    for density in [1.0, 1.25, 1.5, 2.0, 2.75] {
+        let new_frame = || {
+            let mut frame = Frame::new(1, 1, Color(240, 240, 240)).unwrap();
+            frame.resize_with_density_f32(90, 200, density).unwrap();
+            frame
+        };
+        let mut frame = new_frame();
+        let mut partial = 0;
+        for step in 0..60usize {
+            let view = bar(3 + step * 7 % 41, 5 + step * 5 % 13);
+            frame.render(&view).unwrap();
+            partial += usize::from(frame.frame_stats().partial_raster);
+            let mut full = new_frame();
+            full.render(&view).unwrap();
+            assert!(
+                frame.pixels() == full.pixels(),
+                "density {density}, step {step}"
+            );
+        }
+        assert!(
+            partial > 30,
+            "density {density}: only {partial} partial frames"
+        );
+    }
+}

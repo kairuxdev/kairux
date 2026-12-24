@@ -560,6 +560,10 @@ pub struct Frame {
     /// Collect scrolled-out content too (assistive
     /// technology connected).
     semantics_offscreen: bool,
+    /// Node outlined for assistive technology, and the
+    /// outline drawn by the last composition.
+    semantics_highlight: Option<crate::widgets::SemanticsId>,
+    prev_highlight: Option<DamageRect>,
     scroll_areas: Vec<ScrollArea>,
     scroll_states: HashMap<ScrollId, ScrollState>,
     text_areas: Vec<TextHitArea>,
@@ -601,7 +605,7 @@ pub struct Frame {
     /// only duplicated payloads every executed frame.
     prev_retained_commands: usize,
     prev_retained_bytes: usize,
-    prev_paint_key: Option<(u64, u64, u64, u64, u64, u8)>,
+    prev_paint_key: Option<PaintKey>,
     /// Previous executed frame's command list, retained for
     /// scroll-blit equivalence checks (KPA-II.4B). Moved (not
     /// cloned) after successful execution under the same
@@ -782,6 +786,8 @@ impl Frame {
             detector_areas: Vec::new(),
             semantics_nodes: Vec::new(),
             semantics_offscreen: false,
+            semantics_highlight: None,
+            prev_highlight: None,
             scroll_areas: Vec::new(),
             scroll_states: HashMap::new(),
             text_areas: Vec::new(),
@@ -1267,6 +1273,7 @@ impl Frame {
                     self.pressed.map(|b| b.0).unwrap_or(0),
                     scroll_hasher.finish(),
                     debug_key,
+                    self.semantics_highlight.map(|id| id.0),
                 ),
                 has_custom,
             )
@@ -1405,6 +1412,33 @@ impl Frame {
         } else {
             self.inspector_raw = None;
         }
+        let highlight = self.highlight_rect(width, height);
+        if let Some(rect) = highlight {
+            push_highlight(&mut list, rect);
+        }
+        if highlight != self.prev_highlight && !damage_full {
+            let mut rects: Vec<_> = damage_rects
+                .iter()
+                .map(|r| (r.0.into(), r.1.into(), r.2.into(), r.3.into()))
+                .collect();
+            // One extra pixel: edges and sizes round apart at
+            // fractional densities.
+            rects.extend(self.prev_highlight.iter().chain(&highlight).map(|r| {
+                (
+                    i64::from(r.0 - 1).max(0),
+                    i64::from(r.1 - 1).max(0),
+                    i64::from(r.2 + 1).min(width as i64),
+                    i64::from(r.3 + 1).min(height as i64),
+                )
+            }));
+            (
+                damage_regions,
+                damage_area_percent,
+                damage_full,
+                damage_rects,
+            ) = finish_damage(rects, width as i64, height as i64);
+        }
+        self.prev_highlight = highlight;
         list.push(DrawCommand::PopClip);
         let composition_duration = composition_started.elapsed();
         // Log each *new* overflow report once (Phase
@@ -1499,24 +1533,30 @@ impl Frame {
                         && self.backend.scroll_blit(0, dy_device)
                     {
                         scroll_blit_applied = true;
-                        let (w_i, h_i) = (
-                            i32::try_from(width).unwrap_or(i32::MAX),
-                            i32::try_from(height).unwrap_or(i32::MAX),
-                        );
-                        let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
-                        if dy_device > 0 {
-                            rects.push((0, 0, w_i, dy_device as i32));
+                        let mut rects: Vec<DamageRect> = Vec::new();
+                        // Damage is logical, like every other
+                        // plan; one extra pixel covers the
+                        // rounding of fractional densities.
+                        let clamp = |v: f64, max: usize| v.clamp(0.0, max as f64) as i32;
+                        let mut push = |x0: f64, y0: f64, x1: f64, y1: f64| {
+                            let rect = (
+                                clamp(x0.floor(), width),
+                                clamp(y0.floor(), height),
+                                clamp(x1.ceil(), width),
+                                clamp(y1.ceil(), height),
+                            );
+                            if rect.2 > rect.0 && rect.3 > rect.1 {
+                                rects.push(rect);
+                            }
+                        };
+                        let (w, h, shift) = (width as f64, height as f64, dy as f64);
+                        if dy > 0 {
+                            push(0.0, 0.0, w, shift + 1.0);
                         } else {
-                            rects.push((0, h_i + dy_device as i32, w_i, h_i));
+                            push(0.0, h + shift - 1.0, w, h);
                         }
                         for (x0, y0, x1, y1) in extra {
-                            let rx0 = ((x0 * density).floor() as i64).clamp(0, width as i64);
-                            let ry0 = ((y0 * density).floor() as i64).clamp(0, height as i64);
-                            let rx1 = ((x1 * density).ceil() as i64).clamp(0, width as i64);
-                            let ry1 = ((y1 * density).ceil() as i64).clamp(0, height as i64);
-                            if rx1 > rx0 && ry1 > ry0 {
-                                rects.push((rx0 as i32, ry0 as i32, rx1 as i32, ry1 as i32));
-                            }
+                            push(x0, y0, x1, y1);
                         }
                         damage_area_percent = rects
                             .iter()
@@ -1883,6 +1923,31 @@ impl Frame {
         self.semantics_offscreen = enabled;
         self.invalidate_incremental_caches();
         true
+    }
+
+    /// Outlines one semantics node above all content; returns
+    /// whether the target changed.
+    pub(crate) fn set_semantics_highlight(
+        &mut self,
+        id: Option<crate::widgets::SemanticsId>,
+    ) -> bool {
+        std::mem::replace(&mut self.semantics_highlight, id) != id
+    }
+
+    /// Outer edge of the outline around the visible part of
+    /// the highlighted node, kept inside the viewport.
+    fn highlight_rect(&self, width: usize, height: usize) -> Option<DamageRect> {
+        let id = self.semantics_highlight?;
+        let node = self.semantics_nodes.iter().find(|node| node.id == id)?;
+        let (x, y, w, h) = node.visible_bounds?;
+        let gap = HIGHLIGHT_WIDTH as f32;
+        let rect = (
+            ((x - gap).floor() as i32).max(0),
+            ((y - gap).floor() as i32).max(0),
+            ((x + w + gap).ceil() as i32).min(i32::try_from(width).unwrap_or(i32::MAX)),
+            ((y + h + gap).ceil() as i32).min(i32::try_from(height).unwrap_or(i32::MAX)),
+        );
+        (rect.2 > rect.0 && rect.3 > rect.1).then_some(rect)
     }
 
     /// Logical `(x, y, w, h)` area of the pressed button, if one is
@@ -2624,46 +2689,97 @@ impl Frame {
         }
         self.prev_bounds = new_bounds;
         self.prev_scroll_offsets = self.scroll_states.clone();
-        // Merge overlapping/touching regions (bounded
-        // passes): ancestors and descendants of a changed
-        // node otherwise inflate the count past the
-        // full-damage threshold for purely local changes.
-        let mut merged: Vec<(i64, i64, i64, i64)> = Vec::new();
-        for rect in rects {
-            let mut cur = rect;
-            let mut rest: Vec<(i64, i64, i64, i64)> = Vec::new();
-            for other in merged {
-                if cur.0 <= other.2 && other.0 <= cur.2 && cur.1 <= other.3 && other.1 <= cur.3 {
-                    cur = (
-                        cur.0.min(other.0),
-                        cur.1.min(other.1),
-                        cur.2.max(other.2),
-                        cur.3.max(other.3),
-                    );
-                } else {
-                    rest.push(other);
-                }
+        finish_damage(rects, vw, vh)
+    }
+}
+
+/// Everything besides damage that decides whether the previous
+/// frame's pixels are still exact.
+type PaintKey = (u64, u64, u64, u64, u64, u8, Option<u64>);
+
+const HIGHLIGHT_WIDTH: i32 = 4;
+
+/// Black band with a white core, visible on any background.
+fn push_highlight(list: &mut DisplayList, outer: DamageRect) {
+    for (inset, thickness, color) in [
+        (0, HIGHLIGHT_WIDTH, Color(0, 0, 0)),
+        (1, HIGHLIGHT_WIDTH - 2, Color(255, 255, 255)),
+    ] {
+        let (x0, y0) = (outer.0 + inset, outer.1 + inset);
+        let (x1, y1) = (outer.2 - inset, outer.3 - inset);
+        for (left, top, right, bottom) in [
+            (x0, y0, x1, y0 + thickness),
+            (x0, y1 - thickness, x1, y1),
+            (x0, y0 + thickness, x0 + thickness, y1 - thickness),
+            (x1 - thickness, y0 + thickness, x1, y1 - thickness),
+        ] {
+            // Opposite bands of a tiny node may meet.
+            let (left, top) = (left.max(x0), top.max(y0));
+            let (right, bottom) = (right.min(x1), bottom.min(y1));
+            if right <= left || bottom <= top {
+                continue;
             }
-            rest.push(cur);
-            merged = rest;
+            list.push(DrawCommand::FillRoundedRect {
+                rect: super::painter::RoundedRect {
+                    x: left.into(),
+                    y: top.into(),
+                    width: (right - left) as usize,
+                    height: (bottom - top) as usize,
+                    radius: 0,
+                },
+                top: color,
+                bottom: color,
+            });
         }
-        let rects = merged;
-        let viewport_area = (vw * vh).max(1) as f64;
-        let area: f64 = rects
+    }
+}
+
+/// Merges damage rects already clipped to the viewport into
+/// `(regions, percent, full, rects)`.
+fn finish_damage(
+    rects: Vec<(i64, i64, i64, i64)>,
+    vw: i64,
+    vh: i64,
+) -> (usize, f64, bool, Vec<DamageRect>) {
+    // Merge overlapping/touching regions (bounded
+    // passes): ancestors and descendants of a changed
+    // node otherwise inflate the count past the
+    // full-damage threshold for purely local changes.
+    let mut merged: Vec<(i64, i64, i64, i64)> = Vec::new();
+    for rect in rects {
+        let mut cur = rect;
+        let mut rest: Vec<(i64, i64, i64, i64)> = Vec::new();
+        for other in merged {
+            if cur.0 <= other.2 && other.0 <= cur.2 && cur.1 <= other.3 && other.1 <= cur.3 {
+                cur = (
+                    cur.0.min(other.0),
+                    cur.1.min(other.1),
+                    cur.2.max(other.2),
+                    cur.3.max(other.3),
+                );
+            } else {
+                rest.push(other);
+            }
+        }
+        rest.push(cur);
+        merged = rest;
+    }
+    let rects = merged;
+    let viewport_area = (vw * vh).max(1) as f64;
+    let area: f64 = rects
+        .iter()
+        .map(|r| ((r.2 - r.0) * (r.3 - r.1)).max(0) as f64)
+        .sum();
+    let percent = (area / viewport_area * 100.0).min(100.0);
+    if rects.len() > 8 || percent > 50.0 {
+        (1, 100.0, true, Vec::new())
+    } else {
+        let regions = rects.len();
+        let clipped: Vec<DamageRect> = rects
             .iter()
-            .map(|r| ((r.2 - r.0) * (r.3 - r.1)).max(0) as f64)
-            .sum();
-        let percent = (area / viewport_area * 100.0).min(100.0);
-        if rects.len() > 8 || percent > 50.0 {
-            (1, 100.0, true, Vec::new())
-        } else {
-            let regions = rects.len();
-            let clipped: Vec<DamageRect> = rects
-                .iter()
-                .map(|r| (r.0 as i32, r.1 as i32, r.2 as i32, r.3 as i32))
-                .collect();
-            (regions, percent, false, clipped)
-        }
+            .map(|r| (r.0 as i32, r.1 as i32, r.2 as i32, r.3 as i32))
+            .collect();
+        (regions, percent, false, clipped)
     }
 }
 

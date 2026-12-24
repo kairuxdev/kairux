@@ -2420,4 +2420,4 @@ blocks the preview; P2s carry explicit waivers).
 - ECO-02: two repos have no remote; until that is resolved (requires
   user action), M11 coordination relies on local state only.
 - A11Y-01 was closed on 2026-12-23 with TalkBack on a physical Android
-  13 device. Its focus rectangle is still not visible.
+  13 device. The engine draws its focus outline.

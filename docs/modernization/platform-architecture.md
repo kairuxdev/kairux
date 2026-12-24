@@ -136,8 +136,9 @@ one.
 
 Bridges: Android TalkBack bridge implemented (hierarchy, stable ids,
 accessibility focus, change events, explore-by-touch), validated with
-TalkBack on a device (A11Y-01). Limitation: Android does not draw the
-focus rectangle, because `NativeActivity` owns the window surface. Linux AT-SPI absent by design (A11Y-02).
+TalkBack on a device (A11Y-01). Android cannot draw its
+focus rectangle because `NativeActivity` owns the window surface, so the
+engine draws it (`Runtime::set_accessibility_focus`). Linux AT-SPI absent by design (A11Y-02).
 Windows UI Automation absent. macOS AX absent. Any bridge must
 project the existing tree (the Android provider is the reference
 shape) and must skip `blocked` and `merged` nodes.

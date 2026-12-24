@@ -512,6 +512,20 @@ impl<A: Application> Runtime<A> {
         if self.frame.set_semantics_offscreen(active) {
             self.invalidate();
         }
+        if !active {
+            self.set_accessibility_focus(None);
+        }
+    }
+
+    /// Outlines the node where assistive technology is
+    /// reading. Only for hosts whose system cannot draw its
+    /// own indicator over the window (Android native
+    /// surfaces); it does not move logical focus. Nothing is
+    /// drawn while the node is missing or scrolled out.
+    pub fn set_accessibility_focus(&mut self, id: Option<crate::widgets::SemanticsId>) {
+        if self.frame.set_semantics_highlight(id) {
+            self.merge_pending(super::Invalidation::Paint);
+        }
     }
 
     /// Marks the node that owns logical focus. Runs after
