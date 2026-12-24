@@ -961,4 +961,8 @@ pub(crate) struct PointerSequence {
     /// Innermost scroll container that accepted this contact's
     /// drag (M05.3 fling target), once known.
     pub(crate) scroll_target: Option<crate::ScrollId>,
+    /// Focus destination of a touch that may still become a
+    /// scroll: requested once the contact is a tap or a drag of
+    /// the control, never when the scroll wins.
+    pub(crate) deferred_focus: Option<crate::WidgetKey>,
 }

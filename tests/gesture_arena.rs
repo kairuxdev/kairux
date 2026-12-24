@@ -8,7 +8,7 @@ mod common;
 use common::{center, touch::down, touch::move_to, touch::up};
 use kairux::prelude::*;
 use kairux::runtime::{Event, PointerDevice, PointerId};
-use kairux::widgets::{Slider, SliderState, VerticalScroll};
+use kairux::widgets::{Slider, SliderState, TextField, VerticalScroll};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -494,4 +494,74 @@ fn duplicate_detector_keys_still_error() {
         result.is_err(),
         "duplicate detector keys must reject the build"
     );
+}
+
+struct FieldScrollApp;
+
+impl Application for FieldScrollApp {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let field = TextField::new(field_key(), ButtonId(20))
+            .initial("Hello, Kairux")
+            .build(ctx);
+        VerticalScroll::new(ScrollId(1))
+            .child(
+                Column::new()
+                    .child(tall_rows(10))
+                    .child(field)
+                    .child(tall_rows(60)),
+            )
+            .build()
+    }
+}
+
+fn field_key() -> WidgetKey {
+    WidgetKey::new("arena", "field")
+}
+
+fn field_center() -> (usize, usize) {
+    // A throwaway runtime: probing presses move the focus.
+    let mut rt = Runtime::new(config(), FieldScrollApp).unwrap();
+    for y in 0..rt.dimensions().1 {
+        rt.pointer_down(20, y);
+        if rt.pressed_button() == Some(ButtonId(20)) {
+            let (_, rect) = rt.frame().pressed_area().unwrap();
+            return (rect.0 + rect.2 / 2, rect.1 + rect.3 / 2);
+        }
+        rt.pointer_cancel();
+    }
+    panic!("field not found");
+}
+
+/// A finger that scrolls over a text field must not focus it: on
+/// Android that opens the keyboard, which then takes the Back key.
+#[test]
+fn touch_scroll_over_a_field_does_not_focus_it() {
+    let mut rt = Runtime::new(config(), FieldScrollApp).unwrap();
+    let (x, y) = field_center();
+    down(&mut rt, 1, x, y, 1_000_000);
+    assert_eq!(rt.focused_widget(), None, "the press decides nothing");
+    move_to(&mut rt, 1, x, y.saturating_sub(80), 1_050_000);
+    up(&mut rt, 1, x, y.saturating_sub(80), 1_100_000);
+    assert!(rt.frame().scroll_offset(ScrollId(1)) > 0);
+    assert_eq!(rt.focused_widget(), None);
+}
+
+#[test]
+fn touch_tap_and_selection_drag_focus_the_field() {
+    let mut rt = Runtime::new(config(), FieldScrollApp).unwrap();
+    let (x, y) = field_center();
+    down(&mut rt, 1, x, y, 1_000_000);
+    up(&mut rt, 1, x, y, 1_100_000);
+    assert_eq!(rt.focused_widget(), Some(&field_key()));
+
+    let mut rt = Runtime::new(config(), FieldScrollApp).unwrap();
+    down(&mut rt, 1, x, y, 1_000_000);
+    move_to(&mut rt, 1, x - 60, y, 1_050_000);
+    assert_eq!(rt.focused_widget(), Some(&field_key()), "drag selects");
+    up(&mut rt, 1, x - 60, y, 1_100_000);
+    assert_eq!(rt.focused_widget(), Some(&field_key()));
 }

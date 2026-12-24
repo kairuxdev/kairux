@@ -1143,6 +1143,7 @@ impl<A: Application> Runtime<A> {
                 detectors: detector_keys,
                 velocity,
                 scroll_target: None,
+                deferred_focus: None,
             },
         );
         // Collective formation (ADR-017): a second pending contact
@@ -1189,10 +1190,19 @@ impl<A: Application> Runtime<A> {
         if !is_primary {
             return (false, false);
         }
-        self.pointer_down_primary(x, y)
+        // A finger scrolls from wherever it lands: focusing on the
+        // press would open the keyboard on every scroll that starts
+        // over a text field. A mouse press focuses at once.
+        let defer_focus = device == PointerDevice::Touch && (has_scroll_v || has_scroll_h);
+        self.pointer_down_primary(x, y, defer_focus.then_some(pointer))
     }
 
-    fn pointer_down_primary(&mut self, x: usize, y: usize) -> (bool, bool) {
+    fn pointer_down_primary(
+        &mut self,
+        x: usize,
+        y: usize,
+        defer_focus: Option<PointerId>,
+    ) -> (bool, bool) {
         let changed = self.frame.pointer_down(x, y);
         // Hover snapshot follows the press silently
         // (Phase 07G): no Enter/Leave events fire for a
@@ -1235,9 +1245,14 @@ impl<A: Application> Runtime<A> {
             // position its cursor together.
             if let Some(destination) = self.focus.destination_for_button(id).cloned()
                 && !self.focus.is_focused(&destination.key)
-                && let Ok(true) = self.request_focus(&destination.key)
             {
-                needs_rebuild = true;
+                if let Some(sequence) =
+                    defer_focus.and_then(|pointer| self.sequences.get_mut(&pointer))
+                {
+                    sequence.deferred_focus = Some(destination.key);
+                } else if let Ok(true) = self.request_focus(&destination.key) {
+                    needs_rebuild = true;
+                }
             }
             if needs_rebuild {
                 rebuilt = self.rebuild_after_click();
@@ -1245,6 +1260,15 @@ impl<A: Application> Runtime<A> {
             }
         }
         (render_needed, rebuilt)
+    }
+
+    /// Requests the focus a touch left pending. Returns whether
+    /// it changed and the rebuild that followed.
+    fn apply_deferred_focus(&mut self, key: Option<WidgetKey>) -> (bool, bool) {
+        match key.map(|key| self.request_focus(&key)) {
+            Some(Ok(true)) => (true, self.rebuild_after_click()),
+            _ => (false, false),
+        }
     }
 
     /// Moves a captured control and reports whether the value changed and
@@ -1442,11 +1466,20 @@ impl<A: Application> Runtime<A> {
                 (changed, rebuilt)
             }
             Action::Drag | Action::ProvisionalDrag => {
-                if is_primary {
-                    self.pointer_move_captured(x, y)
-                } else {
-                    (false, false)
+                if !is_primary {
+                    return (false, false);
                 }
+                // The control owns the contact: no scroll can win now.
+                let focus = if matches!(action, Action::Drag) {
+                    self.sequences
+                        .get_mut(&pointer)
+                        .and_then(|sequence| sequence.deferred_focus.take())
+                } else {
+                    None
+                };
+                let focused = self.apply_deferred_focus(focus);
+                let moved = self.pointer_move_captured(x, y);
+                (focused.0 || moved.0, focused.1 || moved.1)
             }
             Action::DetectorFire {
                 detector,
@@ -1615,6 +1648,7 @@ impl<A: Application> Runtime<A> {
         let velocity = sequence.velocity.estimate();
         let device = sequence.device;
         let mut sequence = sequence;
+        let deferred_focus = sequence.deferred_focus.take();
         if let Some(index) = sequence.arena.on_up() {
             self.accepted_gestures += 1;
             if let Some(gesture::TapTarget::Detector(detector)) =
@@ -1632,7 +1666,9 @@ impl<A: Application> Runtime<A> {
                     host_now,
                 );
             }
-            return self.pointer_up_legacy(x, y);
+            let focused = self.apply_deferred_focus(deferred_focus);
+            let released = self.pointer_up_legacy(x, y);
+            return (focused.0 || released.0, focused.1 || released.1);
         }
         match sequence.arena.winner_kind() {
             Some(
@@ -1697,7 +1733,9 @@ impl<A: Application> Runtime<A> {
                 // the release (M05.4 §6). Without a capture session
                 // this is the plain press-clearing path.
                 if self.capture_session.is_some() {
-                    self.pointer_up_captured(x, y)
+                    let focused = self.apply_deferred_focus(deferred_focus);
+                    let released = self.pointer_up_captured(x, y);
+                    (focused.0 || released.0, focused.1 || released.1)
                 } else {
                     let was_pressed = self.frame.pressed_button().is_some();
                     self.frame.pointer_up(x, y);
