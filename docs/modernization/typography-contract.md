@@ -4,6 +4,13 @@ Status: **implemented subset** — the capabilities below are what
 the engine actually does today. Anything not listed here is not
 claimed.
 
+## Status
+
+The typography engine is on hold since 2026-12-24 (owner
+decision). It is complete for the scope described here, and
+work resumes only when users request a feature, such as a new
+writing system, or report an error.
+
 ## Unicode segmentation
 
 - Extended grapheme clusters follow UAX #29 against pinned

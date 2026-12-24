@@ -181,6 +181,16 @@ or rendering; fractional dimensions do not imply full subpixel
 layout. Do not claim performance improvements without
 measurements.
 
+## Typography engine on hold (permanent, 2026-12-24)
+
+- The typography engine is complete for its current scope. Work on
+  it resumes only when users request a feature or report an error.
+  Do not start or propose typography work on your own: development
+  time goes to new areas and to the graphics engines.
+- This includes new languages and writing systems.
+- `docs/modernization/typography-contract.md` lists what is
+  supported and the known limits.
+
 ## Architectural integrity (permanent)
 
 Keep a single implementation per fundamental responsibility: no

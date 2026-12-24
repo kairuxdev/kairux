@@ -85,6 +85,7 @@ per codepoint). **Out:** variable fonts and CFF/TTC
 Android physical devices; shaping audit published.
 **Status (2026-12-24):** (b) and (c) are implemented, for
 `COLR` and `CBDT` fonts; see typography-contract.md.
+Further typography work is on hold until users request it.
 
 ## IMP-4 — Layout contract completion (KCP.02)
 
