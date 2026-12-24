@@ -4,7 +4,7 @@ use crate::material::MaterialTheme;
 use crate::widgets::{
     Avatar, Badge, BuildContext, Card, Chip, Column, Divider, Row, Text, component_gallery,
 };
-use crate::{Button, ButtonId, Color, View};
+use crate::{ButtonId, Color, View};
 
 pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
     let _ = app;
@@ -37,9 +37,9 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme, ctx: &mut BuildCont
             "Real leading and trailing: identified button in trailing. Declared with ui!.",
             crate::ui!(ctx;
                 AppBar {
-                    leading: Some(Button::new("Menu").id(ButtonId(65)).build()),
-                    title: Some(Text::new("App bar").color(theme.colors.on_surface).build()),
-                    trailing: Some(Badge::count(5).build()),
+                    leading: Button("Menu") { id: ButtonId(65) },
+                    title: Text("App bar") { color: theme.colors.on_surface },
+                    trailing: Badge::count(5),
                     height: 44,
                     background: theme.colors.elevated,
                 }

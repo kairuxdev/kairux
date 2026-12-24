@@ -1,24 +1,30 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
+use super::text::DEFAULT_TEXT_COLOR;
 use super::{Align, Container, Expanded, Icon, Row, SizedBox, Text, Widget};
+use crate::core::Content;
 use crate::{Color, IconGlyph, VerticalAlignment, View, colors::Colors};
 
 /// Top bar of the scaffold.
 ///
-/// Declarative API — pick one style and stick with it:
+/// Inside `ui!`/`app!` only the wanted properties are written:
 ///
-/// * Struct literal (use `..Default::default()` to omit fields):
-///   ```rust
-///   AppBar {
-///       background: Colors::RED,
-///       title: Some(Text::new("hola").build()),
-///       ..Default::default()
-///   }
-///   ```
-/// * `AppBar::simple(background, title, icons)` — background, title text,
-///   trailing icons. Ready out of the box.
-/// * `AppBar::custom(container)` — any `Widget` you want (typically a
-///   `Container` with your own layout).
-/// * Builder: `AppBar::new().title("hola").bg(Colors::surface)`.
+/// ```rust,ignore
+/// Scaffold {
+///     appbar: AppBar {
+///         background: Colors::RED,
+///         title: Text("hola") { color: Colors::WHITE },
+///     },
+///     body: Center(Text("Hola")),
+/// }
+/// ```
+///
+/// Outside the macros:
+///
+/// * Builder: `AppBar::new().title("hola").background(Colors::RED)`.
+/// * `AppBar::simple(background, title, icons)`: background, title
+///   text and trailing icons, ready out of the box.
+/// * `AppBar::custom(container)`: any `Widget` replaces the content.
+/// * Struct literal, completed with `..Default::default()`.
 ///
 /// The bar always reserves a fixed height (56 logical px by default) so it
 /// never stretches and steals the body's space inside a `Scaffold`.
@@ -29,7 +35,8 @@ pub struct AppBar {
     pub title: Option<View>,
     /// Trailing action icons / buttons.
     pub trailing: Option<View>,
-    /// Background color.
+    /// Background color. The default (`Colors::SURFACE`) follows the
+    /// theme: the bar shows the surface it is placed on.
     pub background: Color,
     /// Fixed height in logical pixels (default 56).
     pub height: Option<usize>,
@@ -137,12 +144,56 @@ impl AppBar {
 
     /// Background color.
     pub fn bg(mut self, color: Color) -> Self {
-        self.background = color;
         self.custom = None;
-        self
+        self.background(color)
     }
 
     box_modifiers!();
+
+    /// Whether nothing was declared, so a `Scaffold` shows no bar.
+    fn is_unset(&self) -> bool {
+        self.leading.is_none()
+            && self.title.is_none()
+            && self.trailing.is_none()
+            && self.custom.is_none()
+            && self.height.is_none()
+            && self.background == Colors::SURFACE
+            && !self.modifiers.has_background()
+    }
+
+    /// The bar as the top strip of a `Scaffold`: its background and
+    /// modifiers cover the whole strip. `None` when it is empty.
+    pub(crate) fn into_strip(mut self, theme: &crate::material::MaterialTheme) -> Option<View> {
+        if self.is_unset() {
+            return None;
+        }
+        let strip = |content| theme.surface(content).padding(14).elevation(2);
+        if self.custom.is_some() {
+            // Custom content keeps its own look on the theme's strip.
+            return Some(strip(self.build()));
+        }
+        if self.background != Colors::SURFACE && !self.modifiers.has_background() {
+            self.modifiers.set_background(self.background.into());
+        }
+        if !self.modifiers.has_background() {
+            // On the theme's surface, content that chose no color
+            // follows the theme, or it would vanish in dark mode.
+            let ink = theme.colors.on_surface;
+            if let Some(View {
+                content: Content::Typography { color, .. },
+                ..
+            }) = &mut self.title
+                && *color == DEFAULT_TEXT_COLOR
+            {
+                *color = ink;
+            }
+            self.leading
+                .get_or_insert_with(|| Icon::new(IconGlyph::Menu).color(ink).build());
+        }
+        let modifiers = std::mem::take(&mut self.modifiers);
+        self.background = Colors::SURFACE;
+        Some(modifiers.apply(strip(self.build())))
+    }
 
     pub fn build(self) -> View {
         let AppBar {
@@ -198,9 +249,20 @@ impl AppBar {
             .child(Align::new(bar).vertical(VerticalAlignment::Center))
             .build();
 
-        let bar = Container::new().child(bar).background(background).build();
+        let mut bar = Container::new().child(bar);
+        if background != Colors::SURFACE {
+            bar = bar.background(background);
+        }
+        let bar = bar.build();
 
         modifiers.apply(bar)
+    }
+}
+
+/// Any built view can be a bar: it becomes its custom content.
+impl From<View> for AppBar {
+    fn from(content: View) -> Self {
+        Self::custom(content)
     }
 }
 

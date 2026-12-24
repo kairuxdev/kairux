@@ -275,6 +275,97 @@ fn scaffold_appbar_and_integer_numbers_expand_like_builders() {
     );
 }
 
+/// Slots take components as written in a children block and
+/// need only the wanted properties, in both macro forms.
+#[test]
+fn declarative_appbar_slots_match_the_builder_form() {
+    let pixels = |view: &kairux::View| {
+        let mut frame = Frame::new(240, 200, Color(0, 0, 0)).unwrap();
+        frame.render(view).unwrap();
+        frame.pixels().to_vec()
+    };
+    let expected = kairux::material::Scaffold::new(Center::new(Text::new("Body")))
+        .background(Colors::BLACK)
+        .appbar(
+            AppBar::new()
+                .background(Colors::RED)
+                .title(Text::new("hola").size(20.0))
+                .trailing(kairux::Badge::count(5)),
+        );
+    let declared = ui! {
+        Scaffold {
+            background: Colors::BLACK,
+            appbar: AppBar {
+                background: Colors::RED,
+                title: Text("hola") { size: 20 },
+                trailing: kairux::Badge::count(5),
+            },
+            body: Center(
+                Text("Body")
+            )
+        }
+    };
+    let expected = pixels(&expected.build(&MaterialTheme::light()));
+    assert_eq!(pixels(&declared), expected);
+    // The background reaches every edge of the strip.
+    for at in [0, 239, 40 * 240, 40 * 240 + 239] {
+        assert_eq!(expected[at], Colors::RED, "pixel {at}");
+    }
+    assert_eq!(expected[199 * 240], Colors::BLACK);
+
+    // Stateful builds resolve the context inside a slot.
+    let mut store = kairux::widgets::StateStore::default();
+    let mut owned = BuildContext::new(&mut store);
+    owned.set_theme(MaterialTheme::dark());
+    let ctx = &mut owned;
+    let themed = ui!(ctx;
+        Scaffold {
+            appbar: AppBar {
+                title: "Dark",
+                trailing: Button("Go") { on_click: move || {} },
+            }
+            Text("body")
+        }
+    );
+    let themed = pixels(&themed);
+    let theme = MaterialTheme::dark();
+    assert_eq!(themed[0], theme.colors.elevated);
+    assert!(!themed.contains(&Colors::WHITE), "no light fill in dark");
+    assert!(
+        themed[..240 * 80].contains(&theme.colors.on_surface),
+        "plain title and icon follow the dark theme"
+    );
+
+    // A full Rust struct literal keeps working.
+    let literal = ui! {
+        Scaffold {
+            appbar: AppBar {
+                title: Some(Text::new("x").build()),
+                background: Colors::RED,
+                ..Default::default()
+            },
+            body: Text("Body"),
+        }
+    };
+    assert_eq!(pixels(&literal)[0], Colors::RED);
+}
+
+#[test]
+fn scaffold_bar_is_optional_and_accepts_any_view() {
+    let theme = MaterialTheme::light();
+    let first = |scaffold: kairux::material::Scaffold| {
+        let mut frame = Frame::new(120, 120, Color(0, 0, 0)).unwrap();
+        frame.render(&scaffold.build(&theme)).unwrap();
+        frame.pixels()[0]
+    };
+    let scaffold = || kairux::material::Scaffold::new(Text::new("x")).background(Colors::BLACK);
+    assert_eq!(first(scaffold()), Colors::BLACK, "no bar declared");
+    assert_eq!(
+        first(scaffold().appbar(theme.text("Bar"))),
+        theme.colors.elevated
+    );
+}
+
 /// Flutter-style app declaration: one `app!` block carries the
 /// startup settings (`title`, `theme`), build state and the
 /// `home` screen, and `main` only calls `run_app(app::app())`.

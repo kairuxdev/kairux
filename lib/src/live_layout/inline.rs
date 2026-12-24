@@ -188,7 +188,7 @@ fn scaffold_body_builder(source: &str) -> Result<Option<(String, String)>, Strin
 
 /// Declarative counterpart of the builder path: finds the
 /// single `Scaffold { ... }` node of a `ui!`/`app!` source,
-/// treats `title:`/`app_bar:`/`background:` props as header
+/// treats `title:`/`appbar:`/`background:` props as header
 /// (skipped) and its single child node as the body, then
 /// translates that child with the same `RustWidget` subset
 /// and contract as the builder path (placeholder source

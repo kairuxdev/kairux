@@ -27,7 +27,7 @@ impl<'a> MaterialApp<'a> {
 /// Frame of a Material screen. The top bar is optional and the body
 /// receives the remaining space. A scroll inside the body keeps the bar fixed.
 ///
-/// Declarative struct literal:
+/// Declared in `ui!`/`app!`, every property is optional:
 ///
 /// ```rust,ignore
 /// Scaffold {
@@ -35,16 +35,14 @@ impl<'a> MaterialApp<'a> {
 ///     appbar: AppBar {
 ///         background: Colors::RED,
 ///         title: "hola",
-///         ..Default::default()
 ///     },
-///     body: Center::new(Text::new("hola")).build(),
-///     ..Default::default()
+///     body: Center(Text("hola") { color: Colors::WHITE }),
 /// }
 /// ```
 pub struct Scaffold {
     /// Main body content.
     pub body: View,
-    /// Top app bar.
+    /// Top app bar. An empty `AppBar` shows no bar.
     pub appbar: AppBar,
     /// Background color. `None` falls back to `theme.colors.surface` at build time.
     pub background: Option<Color>,
@@ -94,9 +92,9 @@ impl Scaffold {
         self
     }
 
-    /// Sets the app bar directly.
-    pub fn appbar(mut self, bar: AppBar) -> Self {
-        self.appbar = bar;
+    /// Sets the app bar: an `AppBar`, or any built view as custom content.
+    pub fn appbar(mut self, bar: impl Into<AppBar>) -> Self {
+        self.appbar = bar.into();
         self
     }
 
@@ -116,11 +114,9 @@ impl Scaffold {
         let content = self.body.default_live_region(SCAFFOLD_BODY_REGION);
         let body = expanded(sized_box(None, Some(0), Some(content)));
 
-        // Build the app bar view (always has a default 56 px height).
-        let bar = self.appbar.build();
-        let bar = theme.surface(bar).padding(14).elevation(2);
+        let bar = self.appbar.into_strip(theme);
 
-        column([bar, body])
+        column(bar.into_iter().chain([body]))
             .stretch()
             .background(self.background.unwrap_or(theme.colors.surface))
     }

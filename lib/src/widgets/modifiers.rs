@@ -118,6 +118,10 @@ impl ViewModifiers {
         self.min_height = Some(pixels);
     }
 
+    pub(crate) fn has_background(&self) -> bool {
+        self.background.is_some()
+    }
+
     fn has_gradient(&self) -> bool {
         matches!(self.background, Some(Background::Gradient(..)))
     }

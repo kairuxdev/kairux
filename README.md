@@ -488,7 +488,7 @@ use kairux::{material::{MaterialApp, MaterialTheme, Scaffold}, widgets::center};
 let theme = MaterialTheme::light();
 let view = MaterialApp::new(&theme).build(|theme| {
     Scaffold::new(center(theme.text("Welcome")))
-        .app_bar(theme.text("My application"))
+        .appbar(theme.text("My application"))
 });
 ```
 

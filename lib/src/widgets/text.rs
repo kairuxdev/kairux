@@ -4,6 +4,9 @@ use crate::{
     View,
 };
 
+/// Color of a `Text` that sets none.
+pub(crate) const DEFAULT_TEXT_COLOR: Color = Color(22, 47, 43);
+
 /// Proportional text. Starts with Roboto and the default
 /// body style of the typographic engine (14 px, regular).
 pub struct Text {
@@ -21,7 +24,7 @@ impl Text {
         Self {
             value: value.into(),
             style: TextStyle::default(),
-            color: Color(22, 47, 43),
+            color: DEFAULT_TEXT_COLOR,
             family: FontFamily::default(),
             wrap: TextWrap::None,
             align: TextAlign::Start,

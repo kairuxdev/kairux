@@ -20,7 +20,13 @@ the primary app-authoring surface. Highlights since 0.0.4:
   `RouterHost`, `Get` handle (`to_named`/`back`),
   page-scoped bindings executed once per stack entry.
 - Declarative widgets: `Scaffold`/`AppBar` reusable in
-  `ui!` (`title:` shorthand or custom `app_bar:`),
+  `ui!` (`title:` shorthand or `appbar:`). Slots take
+  components as written in a children block, with only the
+  wanted properties: `appbar: AppBar { background:
+  Colors::RED, title: Text("hi") }`, `body: Center(Text("hi"))`.
+  `Scaffold::appbar` accepts an `AppBar` or any built view;
+  without one no bar is shown. The bar background covers the
+  whole strip and defaults to the theme's.
   `Button::cursor` setter, `AppBar` in the prelude.
 - Mathematical foundations (IMP-1): `Transform2D`
   decomposition (`T·R·SkewX·S`) with rigid,

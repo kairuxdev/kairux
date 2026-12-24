@@ -92,7 +92,7 @@ arity/kind, children kind, statefulness. Initially registered:
 `Spacer`, `Divider`, `Text`, `Button`, `Padding`, `Align`,
 `Center`, `SafeArea`, `Expanded`, `Flexible`, `Positioned`,
 `VerticalScroll`, `TextField`, `Checkbox`, `Switch`, `Slider`,
-`Image`. No setter is invented: where a widget only exposes e.g.
+`Image`, `Transform`, `ScrollView`, `Scaffold`, `AppBar`. No setter is invented: where a widget only exposes e.g.
 `min_width(usize)` (whole px) or `Container::width(impl Into<Length>)`,
 the registry says so and rustc enforces the rest.
 
@@ -114,6 +114,14 @@ children and missing identity are likewise diagnosed by the macro.
 - Whole-pixel properties (`spacing`, `padding`, `SizedBox`
   dimensions, `min_width`, …): the value expands to
   `(value as usize)`; negative literals are a macro error.
+- Slot properties (`Scaffold` `title`/`body`/`appbar`, `AppBar`
+  `leading`/`title`/`trailing`) and the single positional child of
+  `Center`, `Align`, `Expanded`, …: a value that is, as a whole, one
+  registered component (or `Icon`, `IconButton`, `Badge`, `Avatar`,
+  `Chip`) expands exactly like a child: `title: Text("Hi") { size: 20 }`.
+  Any other value stays a Rust expression (`Badge::count(5)`,
+  `Some(view)`, application types), and so does a full Rust struct
+  literal (`..base` tail or `modifiers:` field).
 - Flag properties (argless setters: `stretch`, `heading`,
   `loose`, `tight`, `themed` on some widgets): value must be a
   `true`/`false` literal; `true` emits the call, `false` emits

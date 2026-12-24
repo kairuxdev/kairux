@@ -231,6 +231,52 @@ fn parse_component(cur: &mut Cursor) -> PResult<Node> {
     })
 }
 
+/// Parses a value that is, as a whole, one framework
+/// component (`Text("hi")`, `AppBar { title: "hi" }`).
+///
+/// `None` means the value is an ordinary Rust expression. That
+/// includes complete Rust struct literals, recognized by a
+/// `..base` tail or a `modifiers:` field, neither of which
+/// exists in the declarative grammar.
+pub fn parse_value_component(value: &TokenStream) -> Option<PResult<Node>> {
+    let trees: Vec<TokenTree> = value.clone().into_iter().collect();
+    let mut end = 0;
+    let mut name = trees.first().and_then(ident_str)?;
+    end += 1;
+    while trees.get(end).is_some_and(|t| is_punct(t, ':'))
+        && trees.get(end + 1).is_some_and(|t| is_punct(t, ':'))
+    {
+        name = trees.get(end + 2).and_then(ident_str)?;
+        end += 3;
+    }
+    if !registry::is_value_component(&name) {
+        return None;
+    }
+    let groups_from = end;
+    if let Some((Delimiter::Parenthesis, _)) = trees.get(end).and_then(group) {
+        end += 1;
+    }
+    if let Some((Delimiter::Brace, inner)) = trees.get(end).and_then(group) {
+        let inner: Vec<TokenTree> = inner.into_iter().collect();
+        let rust_literal = inner.windows(2).enumerate().any(|(i, pair)| {
+            let base = is_punct(&pair[0], '.')
+                && is_punct(&pair[1], '.')
+                && (i == 0 || is_punct(&inner[i - 1], ','));
+            let field =
+                ident_str(&pair[0]).as_deref() == Some("modifiers") && is_single_colon(&pair[1]);
+            base || field
+        });
+        if rust_literal {
+            return None;
+        }
+        end += 1;
+    }
+    if end == groups_from || end != trees.len() {
+        return None;
+    }
+    Some(parse_component(&mut Cursor::new(&trees)))
+}
+
 fn dummy() -> TokenTree {
     TokenTree::Punct(proc_macro::Punct::new(',', proc_macro::Spacing::Alone))
 }

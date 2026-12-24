@@ -51,6 +51,10 @@ pub enum PropKind {
     /// Whole logical px: emits `(value as usize)`;
     /// negative literals are a macro diagnostic.
     WholePx,
+    /// Content slot: a component written as in a children
+    /// block (`Text("hi")`, `AppBar { ... }`) expands to its
+    /// builder; any other value passes through verbatim.
+    Slot,
     /// Argless setter; the value must be a `true`/`false`
     /// literal (`true` emits the call, `false` emits nothing).
     Flag,
@@ -73,6 +77,14 @@ const fn p(name: &'static str) -> PropSpec {
         name,
         setter: name,
         kind: PropKind::Plain,
+        arity: 1,
+    }
+}
+const fn slot(name: &'static str) -> PropSpec {
+    PropSpec {
+        name,
+        setter: name,
+        kind: PropKind::Slot,
         arity: 1,
     }
 }
@@ -434,17 +446,30 @@ pub fn spec_for(name: &str) -> Option<CompSpec> {
             ctor: CtorKind::MaterialZero,
             stateful: false,
             children: ChildrenKind::SingleSetter,
-            props: vec![p("title"), p("body"), p("appbar"), p("background")],
+            props: vec![slot("title"), slot("body"), slot("appbar"), p("background")],
         },
         "AppBar" => spec(
             CtorKind::Zero,
             false,
             ChildrenKind::None,
-            vec![p("leading"), p("title"), p("trailing"), p("height")],
+            vec![
+                slot("leading"),
+                slot("title"),
+                slot("trailing"),
+                p("height"),
+            ],
         ),
         _ => return None,
     };
     Some(s)
+}
+
+/// Whether `name(...)`/`name { ... }` in value position is a
+/// component. Restricted to framework names, so Rust tuple
+/// structs and struct literals of the application keep their
+/// meaning (`Icon::new(..)` style calls always work).
+pub fn is_value_component(name: &str) -> bool {
+    matches!(name, "Icon" | "IconButton" | "Badge" | "Avatar" | "Chip") || spec_for(name).is_some()
 }
 
 /// Arity of a property for parser lookahead (1 for unknown).

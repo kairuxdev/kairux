@@ -177,8 +177,33 @@ fn ctx_borrow(ctx: &TokenStream) -> TokenStream {
 
 fn expand_node(node: &Node, ctx: Option<&TokenStream>, errors: &mut Vec<Diag>) -> TokenStream {
     match registry::spec_for(&node.name) {
-        Some(spec) => expand_known(node, &spec, ctx, errors),
+        Some(spec) => expand_known(node, &spec, ctx, errors, false),
         None => expand_generic(node, ctx, errors),
+    }
+}
+
+/// Expands a slot value: a component goes through the same
+/// path as a child, anything else is the Rust expression as
+/// written. `keep_builder` names the component whose builder is
+/// passed unbuilt, for setters that need its configuration.
+fn expand_slot(
+    value: &TokenStream,
+    ctx: Option<&TokenStream>,
+    errors: &mut Vec<Diag>,
+    keep_builder: Option<&str>,
+) -> TokenStream {
+    match parser::parse_value_component(value) {
+        None => value.clone(),
+        Some(Err(d)) => {
+            errors.push(d);
+            empty_block()
+        }
+        Some(Ok(node)) => match registry::spec_for(&node.name) {
+            Some(spec) if keep_builder == Some(node.name.as_str()) => {
+                expand_known(&node, &spec, ctx, errors, true)
+            }
+            _ => expand_node(&node, ctx, errors),
+        },
     }
 }
 
@@ -232,6 +257,7 @@ fn expand_known(
     spec: &CompSpec,
     ctx: Option<&TokenStream>,
     errors: &mut Vec<Diag>,
+    keep_builder: bool,
 ) -> TokenStream {
     // Context requirement for stateful components.
     if spec.stateful && ctx.is_none() {
@@ -381,6 +407,16 @@ fn expand_known(
                     ),
                 );
             }
+            PropKind::Slot => {
+                // `Scaffold::appbar` places the bar itself, so it
+                // receives the configured `AppBar`, not its view.
+                let keep = (pspec.name == "appbar").then_some("AppBar");
+                let arg = expand_slot(&prop.values[0], ctx, errors, keep);
+                push_stmt(
+                    &mut statements,
+                    call_chain(builder.clone(), vec![(pspec.setter, arg)], prop.value_span),
+                );
+            }
             PropKind::Plain => {
                 if node.name == "Button"
                     && (prop.name == "callback"
@@ -469,10 +505,12 @@ fn expand_known(
         }
     }
 
-    block(
-        stream(statements),
-        finish(builder, ctx, node.name == "Scaffold"),
-    )
+    let result = if keep_builder {
+        stream(vec![TokenTree::Ident(builder)])
+    } else {
+        finish(builder, ctx, node.name == "Scaffold")
+    };
+    block(stream(statements), result)
 }
 
 /// Whether a prop was consumed as a constructor argument.
@@ -697,7 +735,7 @@ fn single_ctor_child(
     errors: &mut Vec<Diag>,
 ) -> TokenStream {
     match (node.args.len(), node.children.len()) {
-        (1, 0) => node.args[0].clone(),
+        (1, 0) => expand_slot(&node.args[0], ctx, errors, None),
         (0, 1) => match &node.children[0] {
             Child::Node(child) => expand_node(child, ctx, errors),
             _ => {
