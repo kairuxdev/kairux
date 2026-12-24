@@ -407,7 +407,6 @@ as the audit probes.
 
 ```
 cargo test --test <probe> -- --nocapture   # throwaway probes (deleted)
-python3 scripts/gen_unicode_props.py        # KTE.1 tables (unchanged)
 cargo test --lib -- unicode_props           # KTE.1 preservation
 ```
 
@@ -1122,8 +1121,7 @@ barriers, and fenced synchronously under the existing
 staging contract — no per-mesh or per-frame device idle.
 Cache: backend-owned `HashMap<MeshId, buffers>` keyed by
 revision with a device-token guard; replacements retire
-old buffers at frame+3 exactly like textures; owners may
-`spatial_prune` after CPU removals.
+old buffers at frame+3 exactly like textures.
 
 Budgets (§15): 384 MiB live vertex / 128 MiB live index
 (requested), 256 MiB retirement backlog gate (new uploads
@@ -1137,7 +1135,7 @@ then D16_UNORM, falling back to the backend's existing
 depth+stencil format. On the RADV hardware used here,
 D32_SFLOAT (VkFormat 126) was selected. The spatial
 target (R8G8B8A8 color + depth, render pass, framebuffer,
-probe pipeline) is created lazily on first spatial use,
+pipelines) is created lazily on first spatial use,
 reused at matching extent, and retired frame+3 on resize;
 ordinary 2D frames allocate nothing. Viewport/scissor are
 dynamic; culling is disabled in the probe (winding policy

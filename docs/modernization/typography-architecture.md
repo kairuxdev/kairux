@@ -415,8 +415,8 @@ space/hyphen wrapping, GSUB liga + kern).
   from `ucd/extracted/` in the official 15.0.0 tree; the
   rest from `ucd/` root. Generated-table header records
   every source checksum.
-- **Generator**: `python3 scripts/gen_unicode_props.py`
-  (stdlib only, no network). Verifies checksums, validates
+- **Generator** (`scripts/gen_unicode_props.py`, removed on
+  2026-12-24; in the git history): verified checksums, validates
   ranges/values/duplicates, cross-checks Bidi_Class against
   `UnicodeData.txt` field 5 for assigned records, joining
   types against `ArabicShaping.txt`, bracket-pair symmetry,
@@ -639,7 +639,7 @@ Stage by lookup type with cluster propagation defined
 unchanged), Type 2 (Multiple) next (one-to-many:
 cluster byte_end shared by produced glyphs), Type 4
 (Ligature) generalized from today's subset with
-script-aware selection via `selected_feature_lookups`,
+script-aware selection via `select_script`,
 Type 7 (Extension) as a transparent wrapper, then
 Type 5 (Contextual) and Type 6 (Chained) only with
 `LookupGuard` budgets enforced, Type 8 (Reverse chained)
@@ -845,7 +845,8 @@ parsing support is not execution support for those.
 
 ### Differential validation (HarfBuzz)
 
-Dev-only harness: `tests/differential.rs` (ignored dump) +
+Historical record; the harness was removed on 2026-12-24 and
+is in the git history. It was: `tests/differential.rs` (ignored dump) +
 `scripts/differential_hb.py` (finds hb-shape via PATH,
 $HB_SHAPE, or flatpak runtime; libharfbuzz 15.2.0 in this
 environment). Corpus: ligatures/kern/combining/Greek/
@@ -897,7 +898,7 @@ HarfBuzz composed it). Two distinct contracts:
 
 **Canonical normalization (UAX #15, Unicode 15.0.0)** —
 `typography/normalize.rs` over generated tables
-(`unicode_norm_tables.rs`, `scripts/gen_unicode_norm.py`;
+(`unicode_norm_tables.rs`;
 vendored `DerivedNormalizationProps.txt`,
 `CompositionExclusions.txt`, `NormalizationTest.txt` added
 with SHA-256 provenance): 388 CCC ranges, 2061 canonical

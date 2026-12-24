@@ -1,7 +1,7 @@
 //! International Unicode property lookup (KTE.1 foundation).
 //!
 //! Data-only layer over the generated Unicode 15.0.0 tables in
-//! `unicode_props_tables` (see `scripts/gen_unicode_props.py`).
+//! `unicode_props_tables`.
 //! This module answers *property* questions — bidirectional
 //! class, script, joining, line-break class, East Asian Width,
 //! bracket mirroring — for any Unicode scalar value. It does
