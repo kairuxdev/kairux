@@ -794,6 +794,39 @@ fn prop_values_method_calls_and_if_expressions() {
     assert_eq!(a.pixels(), b.pixels());
 }
 
+/// Values that already have the target type go through the same
+/// numeric properties. Clippy runs on this file in CI: it must not
+/// report the cast that the macro adds.
+#[test]
+fn numeric_props_accept_typed_values_without_lints() {
+    let (gap, side): (usize, usize) = (6, 40);
+    let size: f32 = 18.0;
+    let image = kairux::widgets::RgbImage::new(&[9, 90, 200], 1, 1).unwrap();
+    let via_ui = ui! {
+        Column {
+            spacing: gap
+            SizedBox { size: (side, side) background: Color(200, 0, 0) }
+            Text("typed") { size: size }
+            Image(image.clone()) { width: side height: side }
+        }
+    };
+    let via_builders = Column::new()
+        .spacing(gap)
+        .child(
+            SizedBox::new()
+                .size(side, side)
+                .background(Color(200, 0, 0)),
+        )
+        .child(Text::new("typed").size(size))
+        .child(image.cover(side, side))
+        .build();
+    let mut a = Frame::new(200, 160, Color(0, 0, 0)).unwrap();
+    let mut b = Frame::new(200, 160, Color(0, 0, 0)).unwrap();
+    a.render(&via_ui).unwrap();
+    b.render(&via_builders).unwrap();
+    assert_eq!(a.pixels(), b.pixels());
+}
+
 /// Compile-failure diagnostics (nested cargo check on a
 /// temp crate depending on kairux by path; std only).
 #[test]

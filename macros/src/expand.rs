@@ -384,28 +384,22 @@ fn expand_known(
                         Err(d) => errors.push(d),
                     }
                 }
-                push_stmt(
-                    &mut statements,
-                    call_chain(
-                        builder.clone(),
-                        vec![(pspec.setter, join_commas(&args, prop.value_span))],
-                        prop.value_span,
-                    ),
-                );
+                statements.extend(casting_call(call_chain(
+                    builder.clone(),
+                    vec![(pspec.setter, join_commas(&args, prop.value_span))],
+                    prop.value_span,
+                )));
             }
             PropKind::AsF32 => {
                 let mut args = Vec::new();
                 for value in &prop.values {
                     args.push(transform_as_f32(value, prop.value_span));
                 }
-                push_stmt(
-                    &mut statements,
-                    call_chain(
-                        builder.clone(),
-                        vec![(pspec.setter, join_commas(&args, prop.value_span))],
-                        prop.value_span,
-                    ),
-                );
+                statements.extend(casting_call(call_chain(
+                    builder.clone(),
+                    vec![(pspec.setter, join_commas(&args, prop.value_span))],
+                    prop.value_span,
+                )));
             }
             PropKind::Slot => {
                 // `Scaffold::appbar` places the bar itself, so it
@@ -653,12 +647,16 @@ fn construct(
         }
     }
 
-    let mut stmt: Vec<TokenTree> = vec![
+    let mut stmt = match spec.ctor {
+        CtorKind::ImageCover => allow_cast(),
+        _ => Vec::new(),
+    };
+    stmt.extend([
         ident("let", Span::mixed_site()),
         ident("mut", Span::mixed_site()),
         TokenTree::Ident(builder.clone()),
         punct('=', Span::mixed_site()),
-    ];
+    ]);
     stmt.extend(ctor);
     stmt.push(punct(';', Span::mixed_site()));
     statements.extend(stmt);
@@ -942,6 +940,36 @@ fn call_chain(builder: Ident, calls: Vec<(&str, TokenStream)>, span: Span) -> To
         out.push(ident(setter, span));
         out.push(group(Delimiter::Parenthesis, args));
     }
+    stream(out)
+}
+
+/// `#[allow(clippy::unnecessary_cast)]` for a statement. The macro cannot see types: the cast is needless wherever the
+/// value already has the target type, and clippy would report it
+/// in the code of the app.
+fn allow_cast() -> Vec<TokenTree> {
+    let span = Span::mixed_site();
+    let mut lint = vec![ident("clippy", span)];
+    lint.extend(colon2(span));
+    lint.push(ident("unnecessary_cast", span));
+    vec![
+        punct('#', span),
+        group(
+            Delimiter::Bracket,
+            stream(vec![
+                ident("allow", span),
+                group(Delimiter::Parenthesis, stream(lint)),
+            ]),
+        ),
+    ]
+}
+
+/// A setter call whose arguments may carry a numeric cast.
+fn casting_call(call: TokenStream) -> TokenStream {
+    let span = Span::mixed_site();
+    let mut body: Vec<TokenTree> = call.into_iter().collect();
+    body.push(punct(';', span));
+    let mut out = allow_cast();
+    out.push(group(Delimiter::Brace, stream(body)));
     stream(out)
 }
 

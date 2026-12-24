@@ -7,6 +7,8 @@ in `release.toml`.
 
 ## [Unreleased]
 
+- `ui!` no longer causes `clippy::unnecessary_cast` warnings in
+  apps when a size is already a `usize` or an `f32`.
 - `SpatialView` draws a 3D scene as a widget of the interface.
   It takes its size from the layout, is drawn at the density of
   the window with smooth edges, and clips, scrolls, fades and
