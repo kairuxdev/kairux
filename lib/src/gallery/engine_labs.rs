@@ -500,7 +500,9 @@ impl FontMetricsDemo {
                         x_offset: 0.0,
                         y_offset: 0.0,
                         y_advance: 0.0,
+                        joined: false,
                         uid: byte_index as u32,
+                        indic: Default::default(),
                     };
                 let gid_of = |ch: char| plain.glyph_id(ch).ok().flatten().map(|g| g.0).unwrap_or(0);
                 // Kerning pair trace.
@@ -541,6 +543,14 @@ impl FontMetricsDemo {
                     gdef_table.as_ref(),
                     true,
                 );
+                crate::typography::gpos::finish_positions(
+                    &mut comb,
+                    0,
+                    2,
+                    &mut state2,
+                    gdef_table.as_ref(),
+                    true,
+                );
                 lines.push(format!(
                     "GPOS exec 'e+acute': mark offset=({:.3}, {:.3}) ops={}",
                     comb[1].x_offset,
@@ -568,7 +578,9 @@ impl FontMetricsDemo {
                         x_offset: 0.0,
                         y_offset: 0.0,
                         y_advance: 0.0,
+                        joined: false,
                         uid: 0,
+                        indic: Default::default(),
                     },
                     GlyphItem {
                         id: crate::typography::GlyphId(i_gid),
@@ -581,7 +593,9 @@ impl FontMetricsDemo {
                         x_offset: 0.0,
                         y_offset: 0.0,
                         y_advance: 0.0,
+                        joined: false,
                         uid: 1,
+                        indic: Default::default(),
                     },
                 ];
                 let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
@@ -2261,10 +2275,6 @@ fn typography_lab(
         .child(hint(
             theme,
             "Fallback sample (CJK): \u{4f60}\u{597d}\u{4e16}\u{754c} — needs a CJK fallback face; embedded Roboto shows .notdef.",
-        ))
-        .child(hint(
-            theme,
-            "Arabic/Indic/bidi shaping: not implemented yet (KTE program) — samples would render without joining or reordering.",
         ))
         .child(field)
         .child(row(

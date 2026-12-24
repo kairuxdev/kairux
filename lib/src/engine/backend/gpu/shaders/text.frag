@@ -23,7 +23,17 @@ vec3 linear_to_srgb(vec3 c) {
 }
 void main() {
     vec4 dst = subpassLoad(dst_color);
-    float cov = texture(atlas, v_uv).r;
+    vec4 texel = texture(atlas, v_uv);
+    // Glyph boxes overlap; empty pixels must not bring back what
+    // was there before the run.
+    if (v_gamma > 1.5) {
+        // Color glyph: premultiplied pixels of its own.
+        if (texel.a == 0.0) discard;
+        out_color = texel + dst * (1.0 - texel.a);
+        return;
+    }
+    float cov = texel.r;
+    if (cov == 0.0) discard;
     vec3 rgb;
     if (v_gamma < 0.5) {
         rgb = mix(dst.rgb, v_color, cov);

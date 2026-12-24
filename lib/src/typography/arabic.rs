@@ -1,6 +1,6 @@
 //! Joining types from Unicode 16.0 DerivedJoiningType.txt.
-//! https://www.unicode.org/Public/16.0.0/ucd/extracted/DerivedJoiningType.txt
-//! Unicode data license: https://www.unicode.org/license.txt
+//! <https://www.unicode.org/Public/16.0.0/ucd/extracted/DerivedJoiningType.txt>
+//! Unicode data license: <https://www.unicode.org/license.txt>
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Joining {

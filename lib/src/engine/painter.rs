@@ -7,11 +7,13 @@
 //! hinting, gamma or subpixel phase, which continue to live
 //! in Typography.
 
-use crate::typography::{FontManager, FontManagerError, Gamma, LayoutConfig, TextWrap};
+use crate::typography::{
+    FontManager, FontManagerError, Gamma, GammaMode, Glyph, LayoutConfig, TextWrap,
+};
 use crate::{Color, FontFamily, TextStyle};
 
 use super::surface::{Clip, Surface, scaled_coord, scaled_size};
-use crate::core::Transform2D;
+use crate::core::{ColorA, Premultiplied, Transform2D};
 
 /// Physical-space form of a logical render transform:
 /// `S(density) ∘ t ∘ S(1/density)`, mapping layout-physical
@@ -31,6 +33,51 @@ pub(super) fn physical_transform(t: Transform2D, density: f32) -> Option<Transfo
             .concat(t)
             .concat(Transform2D::from_scale(1.0 / d, 1.0 / d)),
     )
+}
+
+impl Glyph {
+    /// Premultiplied RGBA of a pixel; `None` for a glyph that
+    /// takes the text color.
+    pub(super) fn color_at(&self, index: usize) -> Option<[u8; 4]> {
+        self.color()?.get(index * 4..index * 4 + 4)?.try_into().ok()
+    }
+
+    /// Pixel of the glyph drawn in the text color, unless it has
+    /// its own.
+    pub(super) fn source_at(&self, index: usize, text: Color) -> Premultiplied {
+        match self.color_at(index) {
+            Some([r, g, b, a]) => Premultiplied { r, g, b, a },
+            None => {
+                let coverage = self.coverage()[index];
+                Premultiplied::from_color_a(ColorA::new(text.0, text.1, text.2, coverage))
+            }
+        }
+    }
+}
+
+/// Draws a pixel of a glyph. Gamma applies to the text color;
+/// the pixels of a color glyph blend like those of an image.
+fn blend_glyph_pixel(
+    target: &mut Color,
+    glyph: &Glyph,
+    index: usize,
+    text: Color,
+    gamma: GammaMode,
+) {
+    if glyph.color().is_some() {
+        *target = glyph.source_at(index, text).over_opaque(*target);
+        return;
+    }
+    let coverage = glyph.coverage()[index];
+    if coverage > 0 {
+        let [r, g, b] = Gamma::blend_rgb(
+            [target.0, target.1, target.2],
+            [text.0, text.1, text.2],
+            coverage,
+            gamma,
+        );
+        *target = Color(r, g, b);
+    }
 }
 
 /// Stateless painting primitives.
@@ -497,20 +544,14 @@ impl Painter {
                                 ) {
                                     continue;
                                 }
-                                let coverage =
-                                    glyph.coverage()[offset + (column as i128 - left) as usize];
-                                if coverage > 0 {
-                                    {
-                                        let target = surface.pixel_mut(column, row);
-                                        let [r, g, b] = Gamma::blend_rgb(
-                                            [target.0, target.1, target.2],
-                                            [color.0, color.1, color.2],
-                                            coverage,
-                                            gamma,
-                                        );
-                                        *target = Color(r, g, b);
-                                    }
-                                }
+                                let pixel = offset + (column as i128 - left) as usize;
+                                blend_glyph_pixel(
+                                    surface.pixel_mut(column, row),
+                                    &glyph,
+                                    pixel,
+                                    color,
+                                    gamma,
+                                );
                             }
                         }
                     }
@@ -580,17 +621,13 @@ impl Painter {
                                 ) {
                                     continue;
                                 }
-                                let coverage = glyph.coverage()[gy as usize * gw + gx as usize];
-                                if coverage > 0 {
-                                    let target = surface.pixel_mut(column, row);
-                                    let [r, g, b] = Gamma::blend_rgb(
-                                        [target.0, target.1, target.2],
-                                        [color.0, color.1, color.2],
-                                        coverage,
-                                        gamma,
-                                    );
-                                    *target = Color(r, g, b);
-                                }
+                                blend_glyph_pixel(
+                                    surface.pixel_mut(column, row),
+                                    &glyph,
+                                    gy as usize * gw + gx as usize,
+                                    color,
+                                    gamma,
+                                );
                             }
                         }
                     }

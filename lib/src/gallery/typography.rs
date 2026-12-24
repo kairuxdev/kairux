@@ -1,8 +1,82 @@
 use super::GalleryApp;
 use super::{section, wrapped_text};
 use crate::material::MaterialTheme;
-use crate::widgets::Text;
+use crate::widgets::{RgbImage, Text};
 use crate::{Color, Column, FontStyle, FontWeight, FontWidth, View};
+
+/// Specimens of two variable fonts, rasterized once: CFF2 and
+/// TrueType. They are small subsets, so they are drawn here
+/// instead of being registered for the application.
+fn variable_weights() -> Column {
+    use crate::typography::{Font, FontManager, FontManagerError, LayoutConfig, SubpixelOffset};
+    use std::sync::{Arc, OnceLock};
+
+    const KOREAN: &[u8] = include_bytes!("../../assets/fonts/NotoSansKR/NotoSansKR-VF-Subset.otf");
+    const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/Roboto-VF-Subset.ttf");
+    /// Logical size of a specimen and its pixels per unit.
+    const WIDTH: usize = 240;
+    const HEIGHT: usize = 48;
+    const SCALE: usize = 3;
+    static SPECIMENS: OnceLock<Vec<RgbImage>> = OnceLock::new();
+
+    fn specimen(
+        (data, text): (&'static [u8], &str),
+        weight: FontWeight,
+        width: FontWidth,
+    ) -> Result<Option<RgbImage>, FontManagerError> {
+        let family = crate::FontFamily::custom("Specimen");
+        let mut fonts = FontManager::new();
+        let font = Font::new(family.clone(), data);
+        fonts.register(font.with_weight(weight).with_width(width))?;
+        let mut style = crate::TextStyle::new((32 * SCALE) as f32);
+        style.weight = weight;
+        style.width = width;
+        let text = fonts.layout(&family, text, &style, &LayoutConfig::new())?;
+        let (width, height) = (WIDTH * SCALE, HEIGHT * SCALE);
+        let baseline = (36 * SCALE) as i32;
+        let mut pixels = vec![255u8; width * height * 3];
+        for placed in text.layout.lines.iter().flat_map(|line| &line.glyphs) {
+            let size = style.size;
+            let glyph = fonts.glyph_at(placed.font_id, placed.id, size, SubpixelOffset::ZERO)?;
+            let metrics = glyph.metrics();
+            for (index, coverage) in glyph.coverage().iter().enumerate() {
+                let column = (index % metrics.width) as i32;
+                let row = (index / metrics.width) as i32;
+                let x = (8 * SCALE) as i32 + placed.x.round() as i32 + metrics.bearing_x + column;
+                let y = baseline - metrics.bearing_y + row;
+                if (0..width as i32).contains(&x) && (0..height as i32).contains(&y) {
+                    let at = (y as usize * width + x as usize) * 3;
+                    for channel in &mut pixels[at..at + 3] {
+                        *channel = (*channel).min(255 - coverage);
+                    }
+                }
+            }
+        }
+        Ok(RgbImage::new_shared(Arc::from(pixels), width, height))
+    }
+
+    let specimens = SPECIMENS.get_or_init(|| {
+        let weights = [
+            FontWeight::Thin,
+            FontWeight::Regular,
+            FontWeight::Bold,
+            FontWeight::Black,
+        ];
+        let normal = |font| weights.map(|weight| (font, weight, FontWidth::Normal));
+        let roboto = (ROBOTO, "Haga & OVA ñ");
+        normal((KOREAN, "한국어 AW"))
+            .into_iter()
+            .chain(normal(roboto))
+            .chain([(roboto, FontWeight::Bold, FontWidth::Condensed)])
+            .filter_map(|(font, weight, width)| specimen(font, weight, width).ok().flatten())
+            .collect()
+    });
+    specimens
+        .iter()
+        .fold(Column::new().spacing(4), |column, image| {
+            column.child(image.clone().cover(WIDTH, HEIGHT).build())
+        })
+}
 
 pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
     let _ = app;
@@ -58,7 +132,8 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         ("Arabic marks", "السَّلَامُ لَا", *b"ARA "),
         ("Persian", "فارسی · گچپ · پارسی", *b"FAR "),
         ("Urdu", "اردو · پاکستان", *b"URD "),
-        ("Hindi", "हिन्दी · क्षिति", *b"HIN "),
+        ("Hindi", "हिन्दी · क्षिति · राष्ट्र · कीर्ति", *b"HIN "),
+        ("Marathi", "मराठी · दुसऱ्या · सूर्य", *b"MAR "),
         ("Chinese", "中文 · 你好世界", *b"ZHS "),
         ("Japanese", "日本語 · こんにちは", *b"JAN "),
         ("Korean", "한국어 · 안녕하세요", *b"KOR "),
@@ -99,6 +174,12 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
             "Weights (FontWeight)",
             "Built-in Roboto: the engine picks the closest font to the requested weight.",
             weights,
+        ))
+        .child(section(
+            theme,
+            "Variable fonts",
+            "One Noto Sans KR file (CFF2) and one Roboto file (TrueType) at weights 100, 400, 700 and 900, and Roboto Condensed at 700.",
+            variable_weights(),
         ))
         .child(section(
             theme,
@@ -178,7 +259,7 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
         .child(section(
             theme,
             "Supported characters",
-            "Real Roboto accents, signs, and digits (no emoji or advanced shaping).",
+            "Real Roboto accents, signs, and digits.",
             Text::new("ÁÉÍÓÚ áéíóú ñ ¡Hola! ¿Qué tal? 0123456789 +-=()").color(on_surface),
         ))
         .child(section(
@@ -193,14 +274,32 @@ pub(super) fn build(app: &GalleryApp, theme: &MaterialTheme) -> View {
                 )
                 .child(wrapped_text(
                     theme,
-                    "Emoji ZWJ sequence: 👨‍👩‍👧 (tofu where unsupported)",
+                    "Emoji: 😀 🔥 👍🏽 ❤️ 1️⃣ 🇨🇴 👨‍👩‍👧 · as text: ❤︎ ©",
                 ))
+                .child(
+                    Text::new("😀 🌮 🚀 🐶")
+                        .size(40.0)
+                        .color(on_surface),
+                )
                 .child(
                     Text::new("Ligature: office file flow")
                         .color(on_surface),
                 )
                 .child(
                     Text::new("Fallback probe: OK ✓ done")
+                        .color(on_surface),
+                )
+                .child(
+                    Text::new("Accents typed apart: cafe\u{301} · n\u{303}andu\u{301} · \u{1112}\u{1161}\u{11AB}")
+                        .color(on_surface),
+                )
+                .child(
+                    Text::new("Soft hyphen: tipo\u{AD}gra\u{AD}fía")
+                        .color(on_surface),
+                )
+                .child(
+                    Text::new("Spaced: نَصّ · हिन्दी · e\u{308}q\u{301}a")
+                        .letter_spacing(4.0)
                         .color(on_surface),
                 )
                 .child(wrapped_text(theme, "Line breaking: 中文没有空格。日本語の文章。 한국어 문장."))

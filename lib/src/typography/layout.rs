@@ -8,6 +8,9 @@ use super::{
     unicode_props::ScriptId,
 };
 
+/// Byte offset, character and glyph of a cluster's characters.
+type ClusterGlyphs = Vec<(usize, char, GlyphId)>;
+
 /// Horizontal alignment of the text. `Start`/`End` are
 /// logical (paragraph-direction relative, KTE.4): in an
 /// RTL paragraph `Start` packs to the physical right.
@@ -265,7 +268,7 @@ impl LayoutResult {
 }
 
 /// GlyphItem lives in `gsub` (KTE.3B single shaping stream).
-use super::gpos::apply_gpos_program;
+use super::gpos::{apply_gpos_program, finish_positions};
 use super::gsub::{ExecState, GlyphItem, apply_program};
 use super::opentype::{ExecutionBudget, GdefTable, script_tag_for};
 
@@ -361,6 +364,8 @@ pub(crate) struct FontLookup<'a> {
     parse: &'a mut dyn FnMut(FontId) -> Option<Arc<ParsedFont>>,
     cached_resolution: &'a mut dyn FnMut(char) -> Option<Option<FontId>>,
     store_resolution: &'a mut dyn FnMut(char, Option<FontId>),
+    /// First color font of the chain with all the characters.
+    color_font: &'a mut dyn FnMut(&str) -> Option<FontId>,
     parsed: Vec<(FontId, Arc<ParsedFont>)>,
 }
 
@@ -408,6 +413,37 @@ impl FontLookup<'_> {
             }
         }
         self.resolve_probe(character)
+    }
+
+    /// Glyphs of a cluster shown as an emoji, all of one color
+    /// font, with the byte where each character starts. `None`
+    /// when no color font has the whole sequence.
+    fn resolve_emoji(&mut self, cluster: &str) -> Option<(FontId, ClusterGlyphs)> {
+        let glyphs = |parser: &FontParser<'_>| -> Option<ClusterGlyphs> {
+            let mut glyphs = Vec::new();
+            for (at, character) in cluster.char_indices() {
+                match parser.glyph_id(character) {
+                    Ok(Some(id)) => glyphs.push((at, character, id)),
+                    // The choice of font already honors the
+                    // selector, and rules do not expect it.
+                    _ if character == '\u{FE0F}' => {}
+                    _ => return None,
+                }
+            }
+            Some(glyphs)
+        };
+        let registered = std::iter::once((self.primary_id, &self.primary))
+            .chain(self.pre_parsed.iter().copied());
+        for (id, parser) in registered {
+            if parser.has_color()
+                && let Some(glyphs) = glyphs(parser)
+            {
+                return Some((id, glyphs));
+            }
+        }
+        let id = (self.color_font)(cluster)?;
+        let glyphs = glyphs(&self.parser_for(id)?)?;
+        Some((id, glyphs))
     }
 
     fn resolve_probe(&mut self, character: char) -> Result<(FontId, GlyphId), LayoutError> {
@@ -479,6 +515,7 @@ impl TextLayout {
             parse: &mut |_| None,
             cached_resolution: &mut |_| None,
             store_resolution: &mut |_, _| {},
+            color_font: &mut |_| None,
             parsed: Vec::new(),
         };
         Self::layout_inner(&mut lookup, text, style, config)
@@ -497,6 +534,7 @@ impl TextLayout {
         parse: &mut dyn FnMut(FontId) -> Option<Arc<ParsedFont>>,
         cached_resolution: &mut dyn FnMut(char) -> Option<Option<FontId>>,
         store_resolution: &mut dyn FnMut(char, Option<FontId>),
+        color_font: &mut dyn FnMut(&str) -> Option<FontId>,
         text: &str,
         style: &TextStyle,
         config: &LayoutConfig,
@@ -510,6 +548,7 @@ impl TextLayout {
             parse,
             cached_resolution,
             store_resolution,
+            color_font,
             parsed: Vec::new(),
         };
         Self::layout_inner(&mut lookup, text, style, config)
@@ -693,7 +732,7 @@ impl TextLayout {
                     lookup,
                     &grapheme_bounds,
                     &line_breaks,
-                    &paragraph,
+                    &mut paragraph,
                     &mut current,
                     &mut result,
                     config,
@@ -742,21 +781,39 @@ impl TextLayout {
                     continue;
                 }
             }
+            if super::unicode::is_emoji(cluster)
+                && let Some((font, glyphs)) = lookup.resolve_emoji(cluster)
+            {
+                let mut following = glyphs.iter().skip(1).map(|glyph| start + glyph.0);
+                for &(at, character, glyph) in &glyphs {
+                    Self::push_glyph_item(
+                        lookup,
+                        &mut paragraph,
+                        &mut scale_cache,
+                        &mut next_uid,
+                        font,
+                        glyph,
+                        character,
+                        start + at,
+                        following.next().unwrap_or(end),
+                        character,
+                        font_size,
+                        level_of_byte(&bidi_ctx, start + at),
+                    )?;
+                }
+                continue;
+            }
             // KTE.1B font-aware canonical normalization: only
             // clusters whose scalars can decompose or carry a
             // combining class are candidates (ASCII and plain
-            // text keep the existing path untouched). The
-            // original representation wins whenever the font
-            // chain covers it; NFC, then NFD, are used only
-            // when it does not (e.g. Roboto lacks U+0308 in
-            // its cmap but has the composed U+00F6). Source
+            // text keep the existing path untouched). Letters
+            // and marks join into the composed characters the
+            // font has; other representations are used only
+            // when the font chain lacks the original. Source
             // byte ranges travel with every scalar, so the
             // stored text and editing state never change.
-            let needs_norm = !cluster.is_ascii()
-                && cluster.chars().any(|c| {
-                    super::normalize::has_canonical_decomposition(c)
-                        || super::normalize::canonical_combining_class(c) != 0
-                });
+            let needs_norm =
+                !cluster.is_ascii() && cluster.chars().any(super::normalize::may_normalize);
             if needs_norm
                 && let Some(chosen) = Self::normalized_representation(lookup, cluster, start)
             {
@@ -909,7 +966,7 @@ impl TextLayout {
             lookup,
             &grapheme_bounds,
             &line_breaks,
-            &paragraph,
+            &mut paragraph,
             &mut current,
             &mut result,
             config,
@@ -1015,16 +1072,18 @@ impl TextLayout {
                 x_offset: 0.0,
                 y_offset: 0.0,
                 y_advance: 0.0,
+                joined: false,
                 uid,
+                indic: Default::default(),
             });
         }
         Ok(())
     }
 
     /// Font-aware canonical representation for one grapheme
-    /// cluster (KTE.1B): `Some` only when the original
-    /// scalars are not fully covered by the font chain but
-    /// the NFC form (preferred) or the NFD form is. `None`
+    /// cluster (KTE.1B): the letter and its marks composed as
+    /// far as their font allows, or, when the font chain does
+    /// not cover the original, the NFC or the NFD form. `None`
     /// keeps the existing shaping path untouched, including
     /// its per-character fallback resolution. Coverage is
     /// existence of a real glyph (gid != 0) somewhere in the
@@ -1044,6 +1103,14 @@ impl TextLayout {
                 matches!(lookup.resolve_char(mapped), Ok((_, gid)) if gid.0 != 0)
             })
         };
+        if let Some(split) = super::normalize::split_am(cluster, start)
+            && covered(lookup, &split)
+        {
+            return Some(split);
+        }
+        if let Some(composed) = Self::composed_for_font(lookup, cluster, start) {
+            return Some(composed);
+        }
         // Covered originals keep the existing path at zero
         // extra allocation (the common case).
         let original_covered = cluster.chars().all(|ch| {
@@ -1068,7 +1135,7 @@ impl TextLayout {
             let mut buf = [NormScalar::new('\0', 0, 0); 64];
             if let Some(n) = decompose_stack(&annotated[..scalar_count], &mut buf) {
                 let nfd_covered = covered(lookup, &buf[..n]);
-                let m = compose_in_place(&mut buf[..n]);
+                let m = compose_in_place(&mut buf[..n], |_| true);
                 let differs =
                     m != scalar_count || buf[..m].iter().map(|i| i.ch).ne(cluster.chars());
                 if differs && covered(lookup, &buf[..m]) {
@@ -1107,6 +1174,49 @@ impl TextLayout {
             return Some(decomposed);
         }
         None
+    }
+
+    /// Composes several scalars with the glyphs of the font that
+    /// draws the first one. Designers draw composed letters with
+    /// more care than anchors give, and many fonts have no
+    /// anchors, nor the features to assemble Korean syllables.
+    fn composed_for_font(
+        lookup: &mut FontLookup<'_>,
+        cluster: &str,
+        start: usize,
+    ) -> Option<Vec<super::normalize::NormScalar>> {
+        use super::normalize::{NormScalar, compose_in_place, decompose_stack};
+        let mut input = [NormScalar::new('\0', 0, 0); 16];
+        let count = cluster.chars().count();
+        // Devanagari composes in its own shaper, and a variation
+        // selector applies to the exact character before it.
+        if !(2..=input.len()).contains(&count)
+            || cluster.chars().any(|ch| {
+                matches!(ch, '\u{0900}'..='\u{097F}' | '\u{FE00}'..='\u{FE0F}'
+                    | '\u{E0100}'..='\u{E01EF}')
+            })
+        {
+            return None;
+        }
+        for (slot, (rel, ch)) in input.iter_mut().zip(cluster.char_indices()) {
+            let from = start + rel;
+            *slot = NormScalar::new(ch, from as u32, (from + ch.len_utf8()) as u32);
+        }
+        let mut buf = [NormScalar::new('\0', 0, 0); 64];
+        let len = decompose_stack(&input[..count], &mut buf)?;
+        let (font, _) = lookup.resolve_char(input[0].ch).ok()?;
+        let parser = lookup.parser_for(font)?;
+        let has = |ch: char| matches!(parser.glyph_id(ch), Ok(Some(gid)) if gid.0 != 0);
+        let len = compose_in_place(&mut buf[..len], has);
+        let composed = &buf[..len];
+        // An old Korean syllable has no composed form: a composed
+        // half would stand beside its last letter.
+        let jamo = matches!(input[0].ch, '\u{1100}'..='\u{11FF}');
+        let same = composed.iter().map(|item| item.ch).eq(cluster.chars());
+        if same || (jamo && len > 1) || !composed.iter().all(|item| has(item.ch)) {
+            return None;
+        }
+        Some(composed.to_vec())
     }
 
     fn validate(style: &TextStyle, config: &LayoutConfig) -> Result<(), LayoutError> {
@@ -1193,14 +1303,20 @@ impl TextLayout {
                 _ => runs.push((idx, idx + 1, item.font_id, script, level)),
             }
         }
-        for (lo, hi, font_id, script, _level) in runs {
+        for (lo, hi, font_id, script, level) in runs {
+            state.rtl = bidi_ctx.is_some() && level % 2 == 1;
             let Some(parser) = lookup.parser_for(font_id) else {
                 continue;
             };
             let scale = Self::scale_for(scale_cache, &parser, font_id, font_size);
-            let tag = script_tag_for(script).unwrap_or(*b"DFLT");
+            let tag = Self::run_tag(script, &parser);
             let program = parser.gpos_program(tag, language);
             let gdef = parser.table(*b"GDEF").ok().and_then(GdefTable::parse);
+            for item in &mut paragraph[lo..hi] {
+                if super::gsub::is_invisible(item.character) {
+                    item.advance = 0.0;
+                }
+            }
             if !program.is_empty() {
                 apply_gpos_program(
                     paragraph,
@@ -1227,7 +1343,30 @@ impl TextLayout {
                     }
                 }
             }
+            finish_positions(paragraph, lo, hi, state, gdef.as_ref(), tag != *b"deva");
+            let space = parser.glyph_id(' ').ok().flatten();
+            for item in &mut paragraph[lo..hi] {
+                if !super::gsub::is_invisible(item.character) {
+                    continue;
+                }
+                let mapped = parser.glyph_id(item.character).ok().flatten();
+                if item.id == mapped.unwrap_or(GlyphId(0)) {
+                    item.id = space.unwrap_or(item.id);
+                    item.advance = 0.0;
+                    item.x_offset = 0.0;
+                    item.y_offset = 0.0;
+                }
+            }
         }
+    }
+
+    /// Script tag that selects the rules of a run. Emoji take the
+    /// script of the text around them, which says nothing about
+    /// their font.
+    fn run_tag(script: super::unicode_props::ScriptId, parser: &FontParser<'_>) -> [u8; 4] {
+        script_tag_for(script)
+            .filter(|_| !parser.has_color())
+            .unwrap_or(*b"DFLT")
     }
 
     /// Generalized GSUB execution over the paragraph's
@@ -1272,7 +1411,7 @@ impl TextLayout {
                 continue;
             };
             state.glyph_count = parser.metrics().glyph_count;
-            let tag = script_tag_for(script).unwrap_or(*b"DFLT");
+            let tag = Self::run_tag(script, &parser);
             let program = match program_cache
                 .iter()
                 .find(|(f, t, _)| *f == font_id && *t == tag)
@@ -1285,7 +1424,8 @@ impl TextLayout {
                 }
             };
             let gdef = parser.table(*b"GDEF").ok().and_then(GdefTable::parse);
-            if program.is_empty() {
+            let devanagari = tag == *b"deva";
+            if program.is_empty() && !matches!(&tag, b"deva" | b"arab" | b"hebr") {
                 continue;
             }
             let before = paragraph.len();
@@ -1298,29 +1438,111 @@ impl TextLayout {
                         .map(|h| f32::from(h.advance_width) * scale)
                         .unwrap_or(0.0)
                 };
-                apply_program(paragraph, lo, hi, &program, state, &mut adv, gdef.as_ref());
+                if devanagari {
+                    let virama = parser_ref.glyph_id('\u{094D}').ok().flatten();
+                    super::devanagari::shape(
+                        paragraph,
+                        lo,
+                        hi,
+                        &program,
+                        virama,
+                        state,
+                        &mut adv,
+                        gdef.as_ref(),
+                    );
+                } else {
+                    if matches!(&tag, b"arab" | b"hebr") {
+                        super::normalize::order_marks(&mut paragraph[lo..hi]);
+                    }
+                    state.joiners = super::gsub::Joiners::Automatic;
+                    apply_program(paragraph, lo, hi, &program, state, &mut adv, gdef.as_ref());
+                }
             }
             shift += paragraph.len() as i64 - before as i64;
         }
     }
 
     /// Calculates the spacing between two glyphs.
-    fn spacing(
-        _lookup: &mut FontLookup<'_>,
-        previous: Option<GlyphItem>,
-        _next: GlyphItem,
-        _size: f32,
-        letter_spacing: f32,
-        _kerning: bool,
-    ) -> Result<f32, LayoutError> {
+    fn spacing(previous: Option<GlyphItem>, next: GlyphItem, letter_spacing: f32) -> f32 {
         // KTE.3C: GPOS execution (including kern) runs in the
         // shaping phase; compose only adds letter spacing
         // between glyphs (never before the first glyph).
-        Ok(if previous.is_some() {
+        if previous.is_some() && !next.joined {
             letter_spacing
         } else {
             0.0
-        })
+        }
+    }
+
+    /// Source offset at which a line could start with each
+    /// glyph; `None` inside a grapheme. Shaping can reorder
+    /// glyphs, so a line may only start where everything drawn
+    /// before also comes before in the text.
+    fn line_starts(items: &[GlyphItem], grapheme_bounds: &[usize]) -> Vec<Option<usize>> {
+        let mut starts = vec![None; items.len()];
+        let mut first = usize::MAX;
+        for (item, start) in items.iter().zip(&mut starts).rev() {
+            first = first.min(item.byte_index);
+            *start = Some(first);
+        }
+        let mut last = 0;
+        for (item, start) in items.iter().zip(&mut starts) {
+            *start =
+                start.filter(|byte| last <= *byte && grapheme_bounds.binary_search(byte).is_ok());
+            last = last.max(item.byte_index);
+        }
+        starts
+    }
+
+    /// Letter spacing goes between letters: never between a
+    /// letter and its marks, nor in scripts whose letters touch.
+    fn mark_joined(items: &mut [GlyphItem], starts: &[Option<usize>], script_runs: &[ScriptRun]) {
+        for (item, start) in items.iter_mut().zip(starts) {
+            item.joined = start.is_none()
+                || super::gsub::is_invisible(item.character)
+                || script_at(script_runs, item.byte_index)
+                    .and_then(script_tag_for)
+                    .is_some_and(|tag| {
+                        matches!(&tag, b"arab" | b"syrc" | b"mong" | b"mand" | b"deva")
+                    });
+        }
+    }
+
+    /// Shows the hyphen of a soft hyphen that ends a wrapped
+    /// line, where there is room for it.
+    fn show_soft_hyphen(
+        lookup: &mut FontLookup<'_>,
+        line: &mut LineBuilder,
+        font_size: f32,
+        max_width: Option<f32>,
+    ) {
+        let Some((id, font_id, advance)) = Self::soft_hyphen(lookup, &line.items, font_size) else {
+            return;
+        };
+        if max_width.is_some_and(|max| line.width + advance > max) {
+            return;
+        }
+        let last = line.items.last_mut().expect("a soft hyphen ends the line");
+        (last.id, last.font_id, last.advance) = (id, font_id, advance);
+        line.width += advance;
+    }
+
+    /// Glyph, font and width of the hyphen to draw when a line
+    /// ends after `items`; `None` without a soft hyphen there.
+    fn soft_hyphen(
+        lookup: &mut FontLookup<'_>,
+        items: &[GlyphItem],
+        font_size: f32,
+    ) -> Option<(GlyphId, FontId, f32)> {
+        let last = items.last().filter(|item| item.character == '\u{00AD}')?;
+        // The hyphen belongs with the letter before it.
+        let font = items.iter().rev().nth(1).unwrap_or(last).font_id;
+        let parser = lookup.parser_for(font)?;
+        let id = ['\u{2010}', '-']
+            .into_iter()
+            .find_map(|ch| parser.glyph_id(ch).ok().flatten())?;
+        let width = parser.horizontal_metrics(id).ok()?.advance_width;
+        Some((id, font, f32::from(width) * parser.scale(font_size)))
     }
 
     /// Composes a paragraph applying its wrapping mode.
@@ -1329,7 +1551,7 @@ impl TextLayout {
         lookup: &mut FontLookup<'_>,
         grapheme_bounds: &[usize],
         line_breaks: &[usize],
-        items: &[GlyphItem],
+        items: &mut [GlyphItem],
         current: &mut LineBuilder,
         result: &mut LayoutResult,
         config: &LayoutConfig,
@@ -1340,11 +1562,15 @@ impl TextLayout {
         scale_cache: &[(FontId, f32)],
         bidi: BidiCompose,
     ) -> Result<(), LayoutError> {
+        let starts = Self::line_starts(items, grapheme_bounds);
+        if letter_spacing != 0.0 {
+            Self::mark_joined(items, &starts, script_runs);
+        }
+        let items = &*items;
         if config.wrap != TextWrap::Word {
-            for &item in items {
+            for (&item, start) in items.iter().zip(&starts) {
                 Self::append_item(
-                    lookup,
-                    grapheme_bounds,
+                    start.is_some(),
                     item,
                     current,
                     result,
@@ -1363,34 +1589,19 @@ impl TextLayout {
 
         // Segment at legal opportunities in the original text. Shaping
         // may merge scalars, so never split a glyph or a grapheme.
+        let mut ends: Vec<usize> = (1..items.len())
+            .filter(|&index| {
+                starts[index].is_some_and(|byte| line_breaks.binary_search(&byte).is_ok())
+            })
+            .collect();
+        ends.push(items.len());
         let mut start = 0;
-        for index in 1..items.len() {
-            let byte = items[index].byte_index;
-            if grapheme_bounds.binary_search(&byte).is_ok()
-                && line_breaks.binary_search(&byte).is_ok()
-            {
-                Self::compose_segment(
-                    lookup,
-                    grapheme_bounds,
-                    &items[start..index],
-                    current,
-                    result,
-                    config,
-                    max_width,
-                    letter_spacing,
-                    first_baseline,
-                    script_runs,
-                    scale_cache,
-                    bidi,
-                )?;
-                start = index;
-            }
-        }
-        if start < items.len() {
+        for (index, &end) in ends.iter().enumerate() {
             Self::compose_segment(
                 lookup,
-                grapheme_bounds,
+                &starts[start..end],
                 &items[start..],
+                &ends[index..],
                 current,
                 result,
                 config,
@@ -1401,6 +1612,7 @@ impl TextLayout {
                 scale_cache,
                 bidi,
             )?;
+            start = end;
         }
 
         Ok(())
@@ -1412,8 +1624,9 @@ impl TextLayout {
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn compose_segment(
         lookup: &mut FontLookup<'_>,
-        grapheme_bounds: &[usize],
-        segment: &[GlyphItem],
+        starts: &[Option<usize>],
+        rest: &[GlyphItem],
+        ends: &[usize],
         current: &mut LineBuilder,
         result: &mut LayoutResult,
         config: &LayoutConfig,
@@ -1424,31 +1637,12 @@ impl TextLayout {
         scale_cache: &[(FontId, f32)],
         bidi: BidiCompose,
     ) -> Result<(), LayoutError> {
-        // Line width up to the segment's last visible item. Trailing
-        // spaces hang: `finish_line` drops them, so letting them force
-        // a break would make re-wrapping at the measured width (what
-        // painting does) produce more lines than were measured.
-        let mut width = current.width;
-        let mut visible_width = current.width;
-        let mut previous = current.last_item();
-
-        for item in segment {
-            width += Self::spacing(
-                lookup,
-                previous,
-                *item,
-                result.font_size,
-                letter_spacing,
-                config.kerning,
-            )? + item.advance;
-            if !Self::breakable_space(item.character) {
-                visible_width = width;
-            }
-
-            previous = Some(*item);
-        }
-
-        if max_width.is_some_and(|max| visible_width > max) && !current.is_empty() {
+        let wraps = !current.is_empty()
+            && max_width.is_some_and(|max| {
+                !Self::segment_fits(lookup, rest, ends, current, result, max, letter_spacing)
+            });
+        if wraps {
+            Self::show_soft_hyphen(lookup, current, result.font_size, max_width);
             Self::finish_line(
                 current,
                 result,
@@ -1462,10 +1656,9 @@ impl TextLayout {
             )?;
         }
 
-        for &item in segment {
+        for (&item, start) in rest.iter().zip(starts) {
             Self::append_item(
-                lookup,
-                grapheme_bounds,
+                start.is_some(),
                 item,
                 current,
                 result,
@@ -1479,6 +1672,52 @@ impl TextLayout {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether the first segment of `rest` still fits in the
+    /// current line. `ends` are the legal breaks of `rest`,
+    /// counted from the start of the paragraph.
+    fn segment_fits(
+        lookup: &mut FontLookup<'_>,
+        rest: &[GlyphItem],
+        ends: &[usize],
+        current: &LineBuilder,
+        result: &LayoutResult,
+        max: f32,
+        letter_spacing: f32,
+    ) -> bool {
+        // Line width up to the segment's last visible item. Trailing
+        // spaces hang: `finish_line` drops them, so letting them force
+        // a break would make re-wrapping at the measured width (what
+        // painting does) produce more lines than were measured.
+        let mut width = current.width;
+        let mut visible_width = current.width;
+        let mut previous = current.last_item();
+        let offset = ends.last().map_or(0, |end| end - rest.len());
+        let mut start = 0;
+        for end in ends.iter().map(|end| end - offset) {
+            for &item in &rest[start..end] {
+                width += Self::spacing(previous, item, letter_spacing) + item.advance;
+                if !Self::breakable_space(item.character) {
+                    visible_width = width;
+                }
+                previous = Some(item);
+            }
+            if visible_width > max {
+                return false;
+            }
+            // Ending the line at a soft hyphen needs room for the
+            // hyphen, unless the text after it fits as well.
+            let hyphen = match Self::soft_hyphen(lookup, &rest[..end], result.font_size) {
+                Some((_, _, width)) if end < rest.len() => width,
+                _ => return true,
+            };
+            if width + hyphen <= max {
+                return true;
+            }
+            start = end;
+        }
+        true
     }
 
     /// Closing punctuation that must not start a wrapped line
@@ -1512,8 +1751,7 @@ impl TextLayout {
 
     #[allow(clippy::too_many_arguments)] // internal helper; grouping is churn
     fn append_item(
-        lookup: &mut FontLookup<'_>,
-        grapheme_bounds: &[usize],
+        can_start_line: bool,
         item: GlyphItem,
         current: &mut LineBuilder,
         result: &mut LayoutResult,
@@ -1525,20 +1763,13 @@ impl TextLayout {
         scale_cache: &[(FontId, f32)],
         bidi: BidiCompose,
     ) -> Result<(), LayoutError> {
-        let mut spacing = Self::spacing(
-            lookup,
-            current.last_item(),
-            item,
-            result.font_size,
-            letter_spacing,
-            config.kerning,
-        )?;
+        let mut spacing = Self::spacing(current.last_item(), item, letter_spacing);
 
         let projected_width = current.width + spacing + item.advance;
 
         if config.wrap != TextWrap::None
             && !current.is_empty()
-            && grapheme_bounds.binary_search(&item.byte_index).is_ok()
+            && can_start_line
             && !Self::is_closing_punctuation(item.character)
             && !(config.wrap == TextWrap::Word && Self::breakable_space(item.character))
             && max_width.is_some_and(|max| projected_width > max)
@@ -1651,7 +1882,8 @@ impl TextLayout {
                 let mut positions: Vec<f32> = Vec::with_capacity(reordered.len());
                 let mut pen = start;
                 for (n, item) in reordered.iter().enumerate() {
-                    if n > 0 {
+                    // The later glyph in the text holds the gap.
+                    if n > 0 && !builder.items[order[n - 1].max(order[n])].joined {
                         pen += letter_spacing;
                     }
                     positions.push(pen);
@@ -1659,30 +1891,6 @@ impl TextLayout {
                 }
                 builder.items = reordered;
                 builder.positions = positions;
-            }
-        }
-
-        // Short i is stored after its base in Unicode but drawn before it.
-        // Keep source offsets on the glyphs for hit testing and line wrapping.
-        for end in 1..builder.items.len() {
-            if builder.items[end].character != 'ि' {
-                continue;
-            }
-            let mut base = end - 1;
-            if !matches!(builder.items[base].character, 'क'..='ह' | 'क़'..='य़') {
-                continue;
-            }
-            while base >= 2
-                && builder.items[base - 1].character == '्'
-                && matches!(builder.items[base-2].character, 'क'..='ह' | 'क़'..='य़')
-            {
-                base -= 2;
-            }
-            builder.items[base..=end].rotate_right(1);
-            let mut pen = builder.positions[base];
-            for index in base..=end {
-                builder.positions[index] = pen;
-                pen += builder.items[index].advance + letter_spacing;
             }
         }
 

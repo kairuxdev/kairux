@@ -573,7 +573,7 @@ fn draw_text_rgba(
     for line in &managed.layout.lines {
         for positioned in &line.glyphs {
             let glyph = fonts.glyph_ref_at(
-                managed.font_id,
+                positioned.font_id,
                 positioned.id,
                 managed.layout.font_size,
                 positioned.position.offset,
@@ -640,11 +640,8 @@ fn draw_text_rgba(
                             ) {
                                 continue;
                             }
-                            let coverage = glyph.coverage()[gy as usize * gw + gx as usize];
-                            if coverage > 0 {
-                                let source = Premultiplied::from_color_a(ColorA::new(
-                                    color.0, color.1, color.2, coverage,
-                                ));
+                            let source = glyph.source_at(gy as usize * gw + gx as usize, color);
+                            if source.a > 0 {
                                 surface.blend_pixel(
                                     local_x as usize,
                                     local_y as usize,
@@ -677,11 +674,9 @@ fn draw_text_rgba(
                         ) {
                             continue;
                         }
-                        let coverage = glyph.coverage()[offset + (column as i128 - left) as usize];
-                        if coverage > 0 {
-                            let source = Premultiplied::from_color_a(ColorA::new(
-                                color.0, color.1, color.2, coverage,
-                            ));
+                        let source =
+                            glyph.source_at(offset + (column as i128 - left) as usize, color);
+                        if source.a > 0 {
                             surface.blend_pixel(
                                 local_x as usize,
                                 local_y as usize,

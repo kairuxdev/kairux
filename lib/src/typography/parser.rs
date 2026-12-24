@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use super::cff::CffFont;
+use super::gvar::{GlyphVariations, Outline, PHANTOM_POINTS};
+use super::variation::{self, AdvanceVariations};
 use super::{Font, GlyphId};
 
 /// Errors encountered while parsing a font.
@@ -58,7 +61,7 @@ pub struct HorizontalMetrics {
     pub left_side_bearing: i16,
 }
 
-/// Record of a TrueType table.
+/// Record of an sfnt table.
 #[derive(Debug, Clone, Copy)]
 struct TableRecord {
     offset: usize,
@@ -110,13 +113,67 @@ type ProgramCache<P> = std::sync::Arc<
     std::sync::Mutex<std::collections::HashMap<([u8; 4], Option<[u8; 4]>), std::sync::Arc<P>>>,
 >;
 
-/// TrueType font parser.
+/// sfnt versions the parser accepts.
+const TRUETYPE: u32 = 0x0001_0000;
+const OPENTYPE_CFF: u32 = u32::from_be_bytes(*b"OTTO");
+
+/// Outline storage of a parsed font.
+#[derive(Debug, Clone)]
+enum Outlines {
+    /// Quadratic `glyf` outlines and their `loca` format.
+    Glyf {
+        loca_format: i16,
+        /// `gvar` data away from the default position.
+        variations: Option<std::sync::Arc<GlyphVariations>>,
+    },
+    /// None: every glyph is a bitmap.
+    Bitmaps,
+    /// Cubic outlines of a `CFF ` or `CFF2` table.
+    Cff {
+        font: std::sync::Arc<CffFont>,
+        table: [u8; 4],
+        /// `HVAR` data of a CFF2 font.
+        advances: Option<std::sync::Arc<AdvanceVariations>>,
+    },
+}
+
+/// Offset of the table directory selected by the font's face
+/// index. `read` returns the requested file range. Collection
+/// table offsets are absolute within the shared file.
+fn directory_offset(
+    font: &Font,
+    read: impl Fn(usize, usize) -> Option<Vec<u8>>,
+) -> Result<usize, FontParseError> {
+    let header = read(0, 12).ok_or(FontParseError::InvalidHeader)?;
+    let header = Reader::new(&header);
+    if header.bytes(0, 4)? != b"ttcf" {
+        return if font.face_index() == 0 {
+            Ok(0)
+        } else {
+            Err(FontParseError::InvalidHeader)
+        };
+    }
+    if !matches!(header.u32(4)?, 0x0001_0000 | 0x0002_0000) {
+        return Err(FontParseError::UnsupportedFormat);
+    }
+    if font.face_index() >= header.u32(8)? {
+        return Err(FontParseError::InvalidHeader);
+    }
+    let entry = (font.face_index() as usize)
+        .checked_mul(4)
+        .and_then(|n| n.checked_add(12))
+        .ok_or(FontParseError::InvalidHeader)?;
+    let offset = read(entry, 4).ok_or(FontParseError::UnexpectedEnd)?;
+    Ok(Reader::new(&offset).u32(0)? as usize)
+}
+
+/// Font parser for TrueType and CFF outlines.
 #[derive(Clone)]
 pub struct FontParser<'a> {
     reader: Reader<'a>,
     tables: std::sync::Arc<HashMap<[u8; 4], TableRecord>>,
     metrics: FontMetrics,
-    loca_format: i16,
+    outlines: Outlines,
     horizontal_metric_count: u16,
     kern_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>>,
     /// Shared GSUB `liga` set cache (KPA-04A): parsed once per
@@ -134,29 +191,12 @@ impl<'a> FontParser<'a> {
             return Err(FontParseError::InvalidHeader);
         }
 
-        // Collection table offsets are absolute within the shared file.
-        let directory = if reader.bytes(0, 4)? == b"ttcf" {
-            let version = reader.u32(4)?;
-            if !matches!(version, 0x0001_0000 | 0x0002_0000) {
-                return Err(FontParseError::UnsupportedFormat);
-            }
-            let count = reader.u32(8)?;
-            if font.face_index() >= count {
-                return Err(FontParseError::InvalidHeader);
-            }
-            let entry = (font.face_index() as usize)
-                .checked_mul(4)
-                .and_then(|n| n.checked_add(12))
-                .ok_or(FontParseError::InvalidHeader)?;
-            reader.u32(entry)? as usize
-        } else {
-            if font.face_index() != 0 {
-                return Err(FontParseError::InvalidHeader);
-            }
-            0
-        };
+        let directory = directory_offset(font, |offset, len| {
+            reader.bytes(offset, len).ok().map(<[u8]>::to_vec)
+        })?;
         reader.bytes(directory, 12)?;
-        if reader.u32(directory)? != 0x0001_0000 {
+        let version = reader.u32(directory)?;
+        if !matches!(version, TRUETYPE | OPENTYPE_CFF) {
             return Err(FontParseError::UnsupportedFormat);
         }
         let table_count = usize::from(reader.u16(directory + 4)?);
@@ -195,7 +235,10 @@ impl<'a> FontParser<'a> {
                 line_gap: 0,
                 glyph_count: 0,
             },
-            loca_format: 0,
+            outlines: Outlines::Glyf {
+                loca_format: 0,
+                variations: None,
+            },
             horizontal_metric_count: 0,
             kern_cache: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             gsub_programs: std::sync::Arc::new(std::sync::Mutex::new(
@@ -206,7 +249,7 @@ impl<'a> FontParser<'a> {
             )),
         };
 
-        parser.read_metadata()?;
+        parser.read_metadata(version == OPENTYPE_CFF, font)?;
 
         Ok(parser)
     }
@@ -219,7 +262,7 @@ impl<'a> FontParser<'a> {
             reader: Reader::new(&parsed.data),
             tables: parsed.tables.clone(),
             metrics: parsed.metrics,
-            loca_format: parsed.loca_format,
+            outlines: parsed.outlines.clone(),
             horizontal_metric_count: parsed.horizontal_metric_count,
             kern_cache: parsed.kern_cache.clone(),
             gsub_programs: parsed.gsub_programs.clone(),
@@ -286,7 +329,7 @@ impl<'a> FontParser<'a> {
         self.reader.bytes(record.offset, record.length)
     }
 
-    fn read_metadata(&mut self) -> Result<(), FontParseError> {
+    fn read_metadata(&mut self, cff: bool, font: &Font) -> Result<(), FontParseError> {
         let head = Reader::new(self.table(*b"head")?);
         let maxp = Reader::new(self.table(*b"maxp")?);
         let hhea = Reader::new(self.table(*b"hhea")?);
@@ -304,7 +347,7 @@ impl<'a> FontParser<'a> {
         if glyph_count == 0
             || metric_count == 0
             || metric_count > glyph_count
-            || !matches!(loca_format, 0 | 1)
+            || !(cff || matches!(loca_format, 0 | 1))
         {
             return Err(FontParseError::InvalidTable);
         }
@@ -317,22 +360,108 @@ impl<'a> FontParser<'a> {
             glyph_count,
         };
 
-        self.loca_format = loca_format;
         self.horizontal_metric_count = metric_count;
 
         // Verify required tables.
         self.table(*b"cmap")?;
-        self.table(*b"glyf")?;
-
-        let loca_size = (usize::from(glyph_count) + 1) * if loca_format == 0 { 2 } else { 4 };
 
         let hmtx_size = usize::from(metric_count) * 4 + usize::from(glyph_count - metric_count) * 2;
 
-        if self.table(*b"loca")?.len() < loca_size || self.table(*b"hmtx")?.len() < hmtx_size {
+        if self.table(*b"hmtx")?.len() < hmtx_size {
             return Err(FontParseError::InvalidTable);
         }
 
+        self.outlines = if cff && self.tables.contains_key(b"CFF2") {
+            self.read_cff2(font)?
+        } else if cff {
+            let font = CffFont::parse(self.table(*b"CFF ")?, glyph_count, units_per_em)?;
+            Outlines::Cff {
+                font: std::sync::Arc::new(font),
+                table: *b"CFF ",
+                advances: None,
+            }
+        } else if !self.tables.contains_key(b"glyf") && super::bitmap::has_bitmaps(self) {
+            Outlines::Bitmaps
+        } else {
+            self.table(*b"glyf")?;
+            let entry = if loca_format == 0 { 2 } else { 4 };
+            if self.table(*b"loca")?.len() < (usize::from(glyph_count) + 1) * entry {
+                return Err(FontParseError::InvalidTable);
+            }
+            Outlines::Glyf {
+                loca_format,
+                // The default outlines serve a font whose
+                // variation data cannot be used.
+                variations: self.read_gvar(font).unwrap_or_default(),
+            }
+        };
+
         Ok(())
+    }
+
+    /// Design position for the weight and width of `font`;
+    /// empty when it is not variable.
+    fn coordinates(&self, font: &Font) -> Result<Vec<f32>, FontParseError> {
+        match self.table(*b"fvar") {
+            Ok(fvar) => variation::coordinates(
+                fvar,
+                self.table(*b"avar").ok(),
+                f32::from(font.weight().value()),
+                font.width().percentage(),
+            ),
+            Err(_) => Ok(Vec::new()),
+        }
+    }
+
+    fn read_hvar(&self, coordinates: &[f32]) -> Result<Option<AdvanceVariations>, FontParseError> {
+        self.table(*b"HVAR")
+            .ok()
+            .map(|hvar| AdvanceVariations::parse(hvar, coordinates))
+            .transpose()
+    }
+
+    /// `glyf` variations; `None` at the default position.
+    fn read_gvar(
+        &self,
+        font: &Font,
+    ) -> Result<Option<std::sync::Arc<GlyphVariations>>, FontParseError> {
+        let coordinates = self.coordinates(font)?;
+        if coordinates.iter().all(|&value| value == 0.0) {
+            return Ok(None);
+        }
+        let advances = self.read_hvar(&coordinates)?;
+        let variations = GlyphVariations::parse(
+            self.table(*b"gvar")?,
+            self.metrics.glyph_count,
+            coordinates,
+            advances,
+        )?;
+        Ok(Some(std::sync::Arc::new(variations)))
+    }
+
+    /// CFF2 outlines and advances at the position of `font`.
+    fn read_cff2(&self, font: &Font) -> Result<Outlines, FontParseError> {
+        let coordinates = self.coordinates(font)?;
+        let font = CffFont::parse_cff2(
+            self.table(*b"CFF2")?,
+            self.metrics.glyph_count,
+            self.metrics.units_per_em,
+            &coordinates,
+        )?;
+        let advances = self.read_hvar(&coordinates)?.map(std::sync::Arc::new);
+        Ok(Outlines::Cff {
+            font: std::sync::Arc::new(font),
+            table: *b"CFF2",
+            advances,
+        })
+    }
+
+    /// CFF outlines and their table; `None` for `glyf` fonts.
+    pub(super) fn cff(&self) -> Option<(&CffFont, &'a [u8])> {
+        match &self.outlines {
+            Outlines::Cff { font, table, .. } => Some((font, self.table(*table).ok()?)),
+            Outlines::Glyf { .. } | Outlines::Bitmaps => None,
+        }
     }
 
     pub fn metrics(&self) -> &FontMetrics {
@@ -355,20 +484,95 @@ impl<'a> FontParser<'a> {
 
         let hmtx = Reader::new(self.table(*b"hmtx")?);
 
-        if index < count {
-            Ok(HorizontalMetrics {
+        let mut metrics = if index < count {
+            HorizontalMetrics {
                 advance_width: hmtx.u16(index * 4)?,
                 left_side_bearing: hmtx.i16(index * 4 + 2)?,
-            })
+            }
         } else {
-            Ok(HorizontalMetrics {
+            HorizontalMetrics {
                 advance_width: hmtx.u16((count - 1) * 4)?,
                 left_side_bearing: hmtx.i16(count * 4 + (index - count) * 2)?,
-            })
+            }
+        };
+        let delta = match &self.outlines {
+            Outlines::Cff { advances, .. } => match advances {
+                Some(advances) => advances.delta(self.table(*b"HVAR")?, index)?,
+                None => 0.0,
+            },
+            Outlines::Glyf { variations, .. } => match variations {
+                Some(variations) => match &variations.advances {
+                    Some(advances) => advances.delta(self.table(*b"HVAR")?, index)?,
+                    None => self.phantom_advance_delta(glyph)?,
+                },
+                None => 0.0,
+            },
+            Outlines::Bitmaps => 0.0,
+        };
+        if delta != 0.0 {
+            // Float-to-integer casts saturate.
+            metrics.advance_width = (f32::from(metrics.advance_width) + delta).round() as u16;
+        }
+        Ok(metrics)
+    }
+
+    /// Displacements of the points of a `glyf` glyph and of its
+    /// phantom points; empty when nothing moves.
+    pub(super) fn point_deltas(
+        &self,
+        glyph: GlyphId,
+        outline: &Outline<'_>,
+    ) -> Result<Vec<(f32, f32)>, FontParseError> {
+        match &self.outlines {
+            Outlines::Glyf {
+                variations: Some(variations),
+                ..
+            } => variations.deltas(self.table(*b"gvar")?, glyph.0, outline),
+            _ => Ok(Vec::new()),
         }
     }
 
-    /// Locates the vector data of a glyph.
+    pub(super) fn has_outlines(&self) -> bool {
+        !matches!(self.outlines, Outlines::Bitmaps)
+    }
+
+    /// Whether the font has color glyphs that can be drawn.
+    pub(super) fn has_color(&self) -> bool {
+        has_color(|tag| self.tables.contains_key(tag))
+    }
+
+    /// Whether outlines are drawn away from the font's default.
+    pub(super) fn is_varied(&self) -> bool {
+        matches!(
+            self.outlines,
+            Outlines::Glyf {
+                variations: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// Advance delta of a font without `HVAR`. The phantom points
+    /// do not depend on where the other points are.
+    fn phantom_advance_delta(&self, glyph: GlyphId) -> Result<f32, FontParseError> {
+        let count = super::Rasterizer::point_count(self.glyph_data(glyph)?)
+            .map_err(|_| FontParseError::InvalidGlyph)?;
+        let points = vec![(0.0, 0.0); count];
+        let deltas = self.point_deltas(
+            glyph,
+            &Outline {
+                points: &points,
+                contours: &[],
+            },
+        )?;
+        Ok(match deltas.len().checked_sub(PHANTOM_POINTS) {
+            Some(origin) => deltas[origin + 1].0 - deltas[origin].0,
+            None => 0.0,
+        })
+    }
+
+    /// Locates the `glyf` data of a glyph. CFF fonts have no
+    /// such data and report the table as missing.
     pub fn glyph_data(&self, glyph: GlyphId) -> Result<&'a [u8], FontParseError> {
         let index = usize::from(glyph.0);
 
@@ -376,10 +580,13 @@ impl<'a> FontParser<'a> {
             return Err(FontParseError::InvalidGlyph);
         }
 
+        let Outlines::Glyf { loca_format, .. } = self.outlines else {
+            return Err(FontParseError::MissingTable(*b"glyf"));
+        };
         let loca = Reader::new(self.table(*b"loca")?);
         let glyf = Reader::new(self.table(*b"glyf")?);
 
-        let (start, end) = if self.loca_format == 0 {
+        let (start, end) = if loca_format == 0 {
             (
                 usize::from(loca.u16(index * 2)?) * 2,
                 usize::from(loca.u16((index + 1) * 2)?) * 2,
@@ -511,26 +718,65 @@ impl<'a> FontParser<'a> {
 
         table.bytes(16, length)?;
 
-        for index in 0..groups {
-            let position = 16 + index * 12;
-
-            let start = table.u32(position)?;
-            let end = table.u32(position + 4)?;
-            let first_glyph = table.u32(position + 8)?;
-
-            if code >= start && code <= end {
-                let id = first_glyph
-                    .checked_add(code - start)
-                    .ok_or(FontParseError::InvalidGlyph)?;
-
-                return u16::try_from(id)
-                    .map(Some)
-                    .map_err(|_| FontParseError::InvalidGlyph);
+        // Groups are sorted by start code. CJK fonts have
+        // thousands, so find the last one starting at or
+        // before `code` instead of scanning.
+        let (mut low, mut high) = (0, groups);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if table.u32(16 + middle * 12)? <= code {
+                low = middle + 1;
+            } else {
+                high = middle;
             }
         }
-
-        Ok(None)
+        let Some(group) = low.checked_sub(1) else {
+            return Ok(None);
+        };
+        let position = 16 + group * 12;
+        let start = table.u32(position)?;
+        if code > table.u32(position + 4)? {
+            return Ok(None);
+        }
+        let id = table
+            .u32(position + 8)?
+            .checked_add(code - start)
+            .ok_or(FontParseError::InvalidGlyph)?;
+        u16::try_from(id)
+            .map(Some)
+            .map_err(|_| FontParseError::InvalidGlyph)
     }
+}
+
+/// Whether a font with these tables has color glyphs in one of
+/// the formats that can be drawn.
+fn has_color(has: impl Fn(&[u8; 4]) -> bool) -> bool {
+    (has(b"COLR") && has(b"CPAL")) || (has(b"CBLC") && has(b"CBDT"))
+}
+
+/// Table directory of `font`, read without loading the file.
+fn read_directory(font: &Font) -> Option<Vec<u8>> {
+    let start = directory_offset(font, |offset, len| font.read_range(offset, len)).ok()?;
+    let header = font.read_range(start, 12)?;
+    let version = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    if !matches!(version, TRUETYPE | OPENTYPE_CFF) {
+        return None;
+    }
+    let tables = usize::from(u16::from_be_bytes([header[4], header[5]]));
+    font.read_range(start.checked_add(12)?, tables * 16)
+}
+
+/// `FontParser::has_color` for a font that is not loaded.
+pub(super) fn is_color_font(font: &Font) -> bool {
+    read_directory(font).is_some_and(|directory| {
+        has_color(|tag| {
+            directory
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .any(|entry| entry[..4] == tag[..])
+        })
+    })
 }
 
 /// Compact Unicode coverage ranges for `font`, extracted by
@@ -547,25 +793,14 @@ impl<'a> FontParser<'a> {
 pub(crate) fn cmap_coverage_ranges(
     font: &crate::typography::Font,
 ) -> Option<std::sync::Arc<Vec<(u32, u32)>>> {
-    let header = font.read_range(0, 12)?;
-    if u32::from_be_bytes([header[0], header[1], header[2], header[3]]) != 0x0001_0000 {
-        return None;
-    }
-    let num_tables = usize::from(u16::from_be_bytes([header[4], header[5]]));
-    let dir_len = num_tables.checked_mul(16)?;
-    let directory = font.read_range(12, dir_len)?;
-    let dir = Reader::new(&directory);
-    let mut cmap_record = None;
-    for i in 0..num_tables {
-        let pos = i * 16;
-        if dir.bytes(pos, 4).ok()? == b"cmap" {
-            let offset = dir.u32(pos + 8).ok()? as usize;
-            let length = dir.u32(pos + 12).ok()? as usize;
-            cmap_record = Some((offset, length));
-            break;
-        }
-    }
-    let (cmap_offset, cmap_len) = cmap_record?;
+    let directory = read_directory(font)?;
+    let record = directory
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .find(|entry| &entry[..4] == b"cmap")
+        .map(|record| Reader::new(record))?;
+    let (cmap_offset, cmap_len) = (record.u32(8).ok()? as usize, record.u32(12).ok()? as usize);
     let cmap_bytes = font.read_range(cmap_offset, cmap_len)?;
     let cmap = Reader::new(&cmap_bytes);
     let count = usize::from(cmap.u16(2).ok()?);
@@ -653,7 +888,7 @@ pub struct ParsedFont {
     data: std::sync::Arc<[u8]>,
     tables: std::sync::Arc<std::collections::HashMap<[u8; 4], TableRecord>>,
     metrics: FontMetrics,
-    loca_format: i16,
+    outlines: Outlines,
     horizontal_metric_count: u16,
     kern_cache: std::sync::Arc<std::sync::Mutex<HashMap<(u16, u16), i32>>>,
     gsub_programs: ProgramCache<crate::typography::gsub::GsubProgram>,
@@ -694,7 +929,7 @@ impl ParsedFont {
             data: font.data_arc(),
             tables: parser.tables,
             metrics: parser.metrics,
-            loca_format: parser.loca_format,
+            outlines: parser.outlines,
             horizontal_metric_count: parser.horizontal_metric_count,
             kern_cache: parser.kern_cache.clone(),
             gsub_programs: parser.gsub_programs.clone(),

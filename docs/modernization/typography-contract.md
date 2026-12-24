@@ -34,7 +34,7 @@ claimed.
   (keyed by font, glyph, size, quality, subpixel, hinting).
   Characters mapped by no font render the primary `.notdef`
   (gid 0) — layout never fails for a missing glyph.
-- System-font discovery (`discover_system_fonts`, up to 256
+- System-font discovery (`discover_system_fonts`, up to 512
   faces in sorted path order) is wired at the real launch
   sites since M06.7: desktop `run_with_config` and the
   `--ppm` export, and the Android host `install()`. It is
@@ -54,29 +54,76 @@ claimed.
   when one exists (remaining characters still fall back
   per-character otherwise). On Android all 188 system faces
   are in the chain and U+2713 now resolves (verified on
-  device); color emoji remains unsupported (glyf-only).
+  device).
 - Kerning is never applied across a font switch.
-- Font formats: glyf-outline TrueType (sfnt `0x00010000`)
-  with cmap formats 4/12 only. CFF/OTTO, TTC collections and
-  variable-font axes are unsupported and fail to register
-  with a typed parse error (TYP-13 remains open).
+- Among system fonts, one with fewer than 2,000 Han
+  ideographs yields to a more complete font for ideographs
+  both cover. Phones ship decorative subsets that would
+  otherwise replace single characters inside a word. Fonts
+  registered by the app keep their order.
+- Font formats: TrueType (`glyf`), CFF and CFF2 (`OTTO`)
+  outlines, standalone or in collections, with cmap formats
+  4/12. System discovery reads `.ttf`, `.ttc`, `.otf` and
+  `.otc` files, up to 512 faces. CFF stem hints are ignored.
+- A variable CFF2 font is drawn at the weight set with
+  `Font::with_weight`, clamped to its `wght` range; other axes
+  keep their default. Discovered system fonts use Regular.
+  Outlines and horizontal advances vary; kerning, mark
+  positions and vertical metrics keep the default design.
+- A variable TrueType font (`gvar`) follows `Font::with_weight`
+  and `Font::with_width` (`wght` and `wdth`) in the same way.
+  Damaged variation data leaves the default design.
+
+## Color glyphs and emoji
+
+- `COLR` versions 0 and 1 with `CPAL` (first palette), and
+  `CBDT`/`CBLC` bitmaps with PNG images, up to 2,048 pixels
+  per side. `sbix` and `SVG` fonts are not supported.
+- A character that Unicode presents as emoji, or one followed
+  by U+FE0F, uses a color font of the fallback chain. With
+  U+FE0E, or when it is text by default (digits, ©, ❤), it uses
+  a text font first.
+- Skin tones, flags, keycaps and joined sequences are one
+  glyph when the font has it.
+- Color glyphs ignore the text color, but not opacity. Layers
+  that ask for the text color are black. Variable paints use
+  their default values.
+- Gradients blend the stored sRGB values, not premultiplied,
+  as Skia does; the specification asks for linear light.
+- On Vulkan, a letter that overlaps an emoji, as with negative
+  letter spacing, has slightly thinner edges than on the CPU
+  renderer.
 
 ## Shaping
 
-- Character→glyph mapping, advances, GPOS `kern` PairPos
-  (XAdvance only, with legacy `kern` table fallback), and
-  GSUB `liga` ligature substitution (lookup type 4, format 1,
-  greedy longest match).
-- Explicitly **not** implemented: other GSUB lookup types,
-  GPOS mark-to-base/ligature attachment, Arabic joining
-  forms, Indic reordering, bidi reordering (logical order is
-  rendered as-is), and justification.
+- GSUB lookup types 1–8 and GPOS types 1–9, with GDEF classes,
+  mark filtering sets and nested contextual lookups. The
+  legacy `kern` table is used when GPOS has no kerning.
+- Arabic joining, Hebrew and Arabic mark order, and Thai and
+  Lao AM, with marks attached to letters, ligatures and other
+  marks.
+- Contextual alternates (`calt`) are on, as OpenType asks.
+- A letter and its accents typed apart, and Korean letters
+  typed apart, use the composed glyph when the font has it.
+- Marks and cursive joins are resolved after every other
+  positioning rule and kerning, so they follow their letter.
+- Letter spacing never separates a letter from its marks, and
+  is not applied in Arabic, Syriac, Mongolian, Mandaic or
+  Devanagari, whose letters touch.
+- Devanagari syllables: base letter, reph, half, below-base
+  and conjunct forms, short i, nukta, ZWJ and ZWNJ, with both
+  `dev2` and `deva` fonts.
+- Explicitly **not** implemented: syllable shaping for other
+  Indic scripts (Bengali, Tamil, Gujarati, Telugu and others
+  render with letters out of order), the dotted circle for
+  signs without a letter, and justification.
 
 ## Line breaking
 
 UAX #14 subset: breaks at spaces, after hyphens, soft hyphens
 and solidus, only at grapheme boundaries, and never before
-closing punctuation (which may overflow instead). No
+closing punctuation (which may overflow instead). A soft
+hyphen is invisible unless the line breaks at it. No
 hyphenation dictionary, kinsoku compaction, or script-aware
 break classes beyond the above (TYP-05 partial).
 

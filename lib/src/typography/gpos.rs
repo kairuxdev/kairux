@@ -22,7 +22,7 @@ use super::gsub::{
     parse_chained_subs, parse_context_subs,
 };
 use super::kerning::Reader;
-use super::opentype::{GdefTable, LayoutTable, LookupFlags, coverage_glyphs};
+use super::opentype::{GdefTable, GlyphClass, LayoutTable, LookupFlags, coverage_glyphs};
 
 /// Default-on GPOS features (KTE.3C policy).
 pub(crate) const ENABLED_GPOS_FEATURES: &[&[u8; 4]] = &[
@@ -86,16 +86,10 @@ pub(crate) struct Anchor {
 }
 
 pub(crate) fn read_anchor(reader: &Reader<'_>) -> Option<Anchor> {
+    // Formats 2 and 3 only append a contour point or device
+    // tables, which are ignored.
     match reader.u16(0)? {
-        1 => Some(Anchor {
-            x: reader.i16(2)?,
-            y: reader.i16(4)?,
-        }),
-        2 => Some(Anchor {
-            x: reader.i16(4)?,
-            y: reader.i16(6)?,
-        }),
-        3 => Some(Anchor {
+        1..=3 => Some(Anchor {
             x: reader.i16(2)?,
             y: reader.i16(4)?,
         }),
@@ -212,6 +206,8 @@ pub(crate) struct GposLookupPlan {
 pub(crate) struct GposProgram {
     pub plans: Vec<GposLookupPlan>,
     by_id: HashMap<u16, usize>,
+    /// Lookups that only contextual rules call.
+    nested: HashMap<u16, GposLookupPlan>,
     pub has_kern: bool,
 }
 
@@ -221,7 +217,10 @@ impl GposProgram {
     }
 
     pub(crate) fn plan(&self, id: u16) -> Option<&GposLookupPlan> {
-        self.by_id.get(&id).map(|&i| &self.plans[i])
+        self.by_id
+            .get(&id)
+            .map(|&i| &self.plans[i])
+            .or_else(|| self.nested.get(&id))
     }
 
     /// Retained heap estimate (same accounting class as
@@ -230,8 +229,8 @@ impl GposProgram {
         fn vb<T>(v: &Vec<T>) -> usize {
             std::mem::size_of::<Vec<T>>() + v.capacity() * std::mem::size_of::<T>()
         }
-        let mut total = vb(&self.plans) + self.by_id.len() * 48;
-        for plan in &self.plans {
+        let mut total = vb(&self.plans) + (self.by_id.len() + self.nested.len()) * 48;
+        for plan in self.plans.iter().chain(self.nested.values()) {
             total += std::mem::size_of::<GposLookupPlan>();
             match &plan.kind {
                 GposKind::Single(subs) => {
@@ -525,27 +524,21 @@ fn parse_mark_array(
     Some(marks)
 }
 
-fn parse_anchor_rows(
-    sub: &Reader<'_>,
-    array_off_at: usize,
-    coverage_len: usize,
-    class_count: u16,
-) -> Option<Vec<Vec<Option<Anchor>>>> {
-    let arr = sub.offset16(array_off_at)?;
-    let count = usize::from(arr.u16(0)?);
-    if count != coverage_len {
-        return None;
-    }
+/// Anchor matrix of a BaseArray, Mark2Array or LigatureAttach
+/// table: a row count, then one inline row of offsets from the
+/// start of the table per base, mark or component.
+fn parse_anchor_rows(table: &Reader<'_>, class_count: u16) -> Option<Vec<Vec<Option<Anchor>>>> {
+    let count = usize::from(table.u16(0)?);
+    let classes = usize::from(class_count);
     let mut rows = Vec::with_capacity(count);
-    for i in 0..count {
-        let rec = arr.offset16(2 + i * 2)?;
-        let mut anchors = Vec::with_capacity(class_count as usize);
-        for c in 0..usize::from(class_count) {
-            let off = usize::from(rec.u16(c * 2)?);
-            anchors.push(if off == 0 {
+    for row in 0..count {
+        let mut anchors = Vec::with_capacity(classes);
+        for class in 0..classes {
+            let offset = usize::from(table.u16(2 + (row * classes + class) * 2)?);
+            anchors.push(if offset == 0 {
                 None
             } else {
-                Some(read_anchor(&rec.sub(off)?)?)
+                Some(read_anchor(&table.sub(offset)?)?)
             });
         }
         rows.push(anchors);
@@ -563,7 +556,10 @@ fn parse_markbase_subs(subs: &[Reader<'_>]) -> Option<Vec<MarkBaseSub>> {
         let base_cov = coverage_vec(sub, 4)?;
         let class_count = sub.u16(6)?;
         let marks = parse_mark_array(sub, 8, mark_cov.len(), class_count)?;
-        let bases = parse_anchor_rows(sub, 10, base_cov.len(), class_count)?;
+        let bases = parse_anchor_rows(&sub.offset16(10)?, class_count)?;
+        if bases.len() != base_cov.len() {
+            return None;
+        }
         out.push(MarkBaseSub {
             mark_coverage: mark_cov,
             base_coverage: base_cov,
@@ -591,23 +587,7 @@ fn parse_marklig_subs(subs: &[Reader<'_>]) -> Option<Vec<MarkLigSub>> {
         }
         let mut ligatures = Vec::with_capacity(count);
         for i in 0..count {
-            let rec = arr.offset16(2 + i * 2)?;
-            let comp_count = usize::from(rec.u16(0)?);
-            let mut comps = Vec::with_capacity(comp_count);
-            for c in 0..comp_count {
-                let comp = rec.offset16(2 + c * 2)?;
-                let mut anchors = Vec::with_capacity(class_count as usize);
-                for cl in 0..usize::from(class_count) {
-                    let off = usize::from(comp.u16(cl * 2)?);
-                    anchors.push(if off == 0 {
-                        None
-                    } else {
-                        Some(read_anchor(&comp.sub(off)?)?)
-                    });
-                }
-                comps.push(anchors);
-            }
-            ligatures.push(comps);
+            ligatures.push(parse_anchor_rows(&arr.offset16(2 + i * 2)?, class_count)?);
         }
         out.push(MarkLigSub {
             mark_coverage: mark_cov,
@@ -629,7 +609,10 @@ fn parse_markmark_subs(subs: &[Reader<'_>]) -> Option<Vec<MarkMarkSub>> {
         let m2_cov = coverage_vec(sub, 4)?;
         let class_count = sub.u16(6)?;
         let marks = parse_mark_array(sub, 8, m1_cov.len(), class_count)?;
-        let mark2s = parse_anchor_rows(sub, 10, m2_cov.len(), class_count)?;
+        let mark2s = parse_anchor_rows(&sub.offset16(10)?, class_count)?;
+        if mark2s.len() != m2_cov.len() {
+            return None;
+        }
         out.push(MarkMarkSub {
             mark1_coverage: m1_cov,
             mark2_coverage: m2_cov,
@@ -805,7 +788,7 @@ pub(crate) fn build_gpos_program(
                 add_feature(idx, tag);
             }
         }
-    } else {
+    } else if table.script_tags().is_empty() {
         for tag in ENABLED_GPOS_FEATURES {
             if let Some(looks) = table.all_feature_lookups(tag) {
                 let kern = **tag == *b"kern";
@@ -828,9 +811,21 @@ pub(crate) fn build_gpos_program(
             plans.push(plan);
         }
     }
+    let calls = |plan: &GposLookupPlan| match &plan.kind {
+        GposKind::Context(subs) => super::gsub::context_calls(subs).collect(),
+        GposKind::Chained(subs) => super::gsub::chained_calls(subs).collect(),
+        _ => Vec::new(),
+    };
+    let nested = super::gsub::parse_nested(
+        &by_id,
+        plans.iter().flat_map(calls).collect(),
+        |id| plan_for_lookup(&table, id, &table.lookup(id)?, false),
+        calls,
+    );
     let program = Arc::new(GposProgram {
         plans,
         by_id,
+        nested,
         has_kern,
     });
     if program.retained_bytes() > super::opentype::MAX_PLAN_BYTES {
@@ -858,55 +853,178 @@ struct AppliedG {
     next: usize,
 }
 
-/// Absolute up-positive y of glyph `idx` within the segment.
-fn abs_y(seg: &[GlyphItem], lo: usize, idx: usize) -> f32 {
-    seg[idx].y_offset + seg[lo..idx].iter().map(|i| i.y_advance).sum::<f32>()
+/// Glyph that another one is placed on. Offsets stay relative
+/// to it until `finish_positions`, because later lookups can
+/// still move either glyph.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Attachment {
+    parent: usize,
+    cursive: bool,
 }
 
-/// One cursive pair adjustment between consecutive glyphs.
-/// Line direction adjusts the first glyph's advance;
-/// cross-stream adjusts per RIGHT_TO_LEFT (see spec).
-fn apply_cursive_pair(
+/// Joins the entry of the glyph at `pos` to the exit of the
+/// previous glyph that the lookup flags do not filter.
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
+fn apply_cursive(
     seg: &mut [GlyphItem],
     lo: usize,
     pos: usize,
     sub: &CursiveSub,
+    plan: &GposLookupPlan,
+    state: &mut ExecState,
     scale: f32,
-    rtl: bool,
+    gdef: Option<&GdefTable<'_>>,
+    classes: &mut ClassCache,
 ) -> bool {
-    let Ok(ai) = sub.coverage.binary_search(&seg[pos].id.0) else {
+    let anchor = |anchors: &[Option<Anchor>], glyph: &GlyphItem| {
+        let index = sub.coverage.binary_search(&glyph.id.0).ok()?;
+        let anchor = (*anchors.get(index)?)?;
+        Some((f32::from(anchor.x) * scale, f32::from(anchor.y) * scale))
+    };
+    let Some(entry) = anchor(&sub.entry, &seg[pos]) else {
         return false;
     };
-    let Ok(bi) = sub.coverage.binary_search(&seg[pos + 1].id.0) else {
+    let previous = (lo..pos).rev().find(|&index| {
+        !super::gsub::is_invisible(seg[index].character)
+            && !super::gsub::is_ignored(
+                seg[index].id.0,
+                plan.flags,
+                plan.mark_filtering_set,
+                gdef,
+                classes,
+            )
+    });
+    let Some((previous, exit)) =
+        previous.and_then(|index| Some((index, anchor(&sub.exit, &seg[index])?)))
+    else {
         return false;
     };
-    let (Some(exit), Some(entry)) = (sub.exit[ai], sub.entry[bi]) else {
-        return false;
-    };
-    let new_advance = seg[pos].advance + (f32::from(entry.x) - f32::from(exit.x)) * scale;
-    if !new_advance.is_finite() {
-        return false;
-    }
-    if rtl {
-        let dy = (abs_y(seg, lo, pos + 1) - abs_y(seg, lo, pos))
-            + (f32::from(entry.y) - f32::from(exit.y)) * scale;
-        let ny = seg[pos].y_offset + dy;
-        if !ny.is_finite() {
-            return false;
-        }
-        seg[pos].advance = new_advance;
-        seg[pos].y_offset = ny;
+    if state.rtl {
+        let extra = exit.0 + seg[previous].x_offset;
+        seg[previous].advance -= extra;
+        seg[previous].x_offset -= extra;
+        seg[pos].advance = entry.0 + seg[pos].x_offset;
     } else {
-        let dy = (abs_y(seg, lo, pos) - abs_y(seg, lo, pos + 1))
-            + (f32::from(exit.y) - f32::from(entry.y)) * scale;
-        let ny = seg[pos + 1].y_offset + dy;
-        if !ny.is_finite() {
-            return false;
-        }
-        seg[pos].advance = new_advance;
-        seg[pos + 1].y_offset = ny;
+        seg[previous].advance = exit.0 + seg[previous].x_offset;
+        let extra = entry.0 + seg[pos].x_offset;
+        seg[pos].advance -= extra;
+        seg[pos].x_offset -= extra;
+    }
+    // The flag says which end of the word stays on the baseline.
+    let (child, parent, dy) = if plan.flags.right_to_left() {
+        (previous, pos, entry.1 - exit.1)
+    } else {
+        (pos, previous, exit.1 - entry.1)
+    };
+    reverse_cursive_chain(seg, lo, child, parent, state);
+    seg[child].y_offset = dy;
+    state.attachments[child - lo] = Some(Attachment {
+        parent,
+        cursive: true,
+    });
+    if state.attachments[parent - lo].is_some_and(|parent| parent.parent == child) {
+        state.attachments[parent - lo] = None;
+        seg[parent].y_offset = 0.0;
     }
     true
+}
+
+/// Makes the glyphs that `child` already hangs from hang from
+/// it instead, so that it can move to a new parent.
+fn reverse_cursive_chain(
+    seg: &mut [GlyphItem],
+    lo: usize,
+    child: usize,
+    new_parent: usize,
+    state: &mut ExecState,
+) {
+    let mut chain = Vec::new();
+    let mut glyph = child;
+    while let Some(attachment) = state.attachments[glyph - lo].filter(|link| link.cursive) {
+        state.attachments[glyph - lo] = None;
+        if attachment.parent == new_parent {
+            break;
+        }
+        chain.push((glyph, attachment.parent));
+        glyph = attachment.parent;
+    }
+    for (glyph, parent) in chain.into_iter().rev() {
+        seg[parent].y_offset = -seg[glyph].y_offset;
+        state.attachments[parent - lo] = Some(Attachment {
+            parent: glyph,
+            cursive: true,
+        });
+    }
+}
+
+/// Turns the offsets of attached glyphs into offsets from their
+/// own pen, once no more lookups or kerning can move anything.
+/// `zero_marks` removes the width of the marks first.
+pub(crate) fn finish_positions(
+    seg: &mut [GlyphItem],
+    lo: usize,
+    hi: usize,
+    state: &mut ExecState,
+    gdef: Option<&GdefTable<'_>>,
+    zero_marks: bool,
+) {
+    if zero_marks && gdef.is_some() {
+        let mut classes: ClassCache = Vec::new();
+        for item in &mut seg[lo..hi] {
+            if super::gsub::glyph_classes(&mut classes, gdef, item.id.0).0 == Some(GlyphClass::Mark)
+            {
+                item.advance = 0.0;
+                item.y_advance = 0.0;
+            }
+        }
+    }
+    let mut links = std::mem::take(&mut state.attachments);
+    if links.iter().all(Option::is_none) {
+        return;
+    }
+    // Pen position before each glyph.
+    let mut pens = Vec::with_capacity(hi - lo + 1);
+    let mut pen = (0.0f64, 0.0f64);
+    pens.push(pen);
+    for item in &seg[lo..hi] {
+        pen = (
+            pen.0 + f64::from(item.advance),
+            pen.1 + f64::from(item.y_advance),
+        );
+        pens.push(pen);
+    }
+    let mut chain = Vec::new();
+    for index in lo..hi {
+        // Parents settle before the glyphs on them. Taking each
+        // link once also ends any loop a damaged font could make.
+        let mut glyph = index;
+        while let Some(link) = links.get_mut(glyph - lo).and_then(Option::take) {
+            chain.push((glyph, link));
+            glyph = link.parent;
+        }
+        while let Some((glyph, link)) = chain.pop() {
+            let parent = seg[link.parent];
+            let (at, from) = (glyph - lo, link.parent - lo);
+            let mut y = f64::from(seg[glyph].y_offset) + f64::from(parent.y_offset);
+            if !link.cursive {
+                // A right-to-left run is drawn in reverse, so
+                // there the mark comes before its base.
+                let back = if state.rtl {
+                    pens[from + 1].0 - pens[at + 1].0
+                } else {
+                    pens[at].0 - pens[from].0
+                };
+                let x = f64::from(seg[glyph].x_offset) + f64::from(parent.x_offset) - back;
+                if x.is_finite() {
+                    seg[glyph].x_offset = x as f32;
+                }
+            }
+            y -= pens[at].1 - pens[from].1;
+            if y.is_finite() {
+                seg[glyph].y_offset = y as f32;
+            }
+        }
+    }
 }
 
 /// Execute GPOS plans over `seg[lo..hi]` (single run font).
@@ -922,38 +1040,11 @@ pub(crate) fn apply_gpos_program(
     kerning_enabled: bool,
 ) {
     let mut classes: ClassCache = Vec::new();
+    state.joiners = super::gsub::Joiners::Transparent;
+    state.attachments.clear();
+    state.attachments.resize(hi - lo, None);
     for plan in &program.plans {
         if plan.from_kern && !kerning_enabled {
-            continue;
-        }
-        if let GposKind::Cursive(subs) = &plan.kind {
-            if state.guard.enter(plan.id).is_ok() {
-                let rtl = plan.flags.right_to_left();
-                if rtl {
-                    let mut pos = hi.saturating_sub(1);
-                    while pos > lo {
-                        pos -= 1;
-                        if state.guard.spend(1).is_err() {
-                            break;
-                        }
-                        for sub in subs {
-                            apply_cursive_pair(seg, lo, pos, sub, scale, true);
-                        }
-                    }
-                } else {
-                    let mut pos = lo;
-                    while pos + 1 < hi {
-                        if state.guard.spend(1).is_err() {
-                            break;
-                        }
-                        for sub in subs {
-                            apply_cursive_pair(seg, lo, pos, sub, scale, false);
-                        }
-                        pos += 1;
-                    }
-                }
-                state.guard.leave(plan.id);
-            }
             continue;
         }
         if state.guard.enter(plan.id).is_err() {
@@ -963,6 +1054,16 @@ pub(crate) fn apply_gpos_program(
         while i < hi {
             if state.guard.spend(1).is_err() {
                 break;
+            }
+            if super::gsub::is_ignored(
+                seg[i].id.0,
+                plan.flags,
+                plan.mark_filtering_set,
+                gdef,
+                &mut classes,
+            ) {
+                i += 1;
+                continue;
             }
             match apply_at_gpos(
                 seg,
@@ -987,59 +1088,78 @@ pub(crate) fn apply_gpos_program(
     }
 }
 
-/// Align mark item at `pos` onto `base_anchor` of the item
-/// at `base_idx` (both anchors in font units). Returns
-/// false without mutating when the result is non-finite.
+/// Places the mark at `pos` on `base_anchor` of the item at
+/// `base_idx` (both anchors in font units).
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn align_mark(
     seg: &mut [GlyphItem],
+    lo: usize,
     pos: usize,
     base_idx: usize,
     base_anchor: Anchor,
     mark_anchor: Anchor,
+    state: &mut ExecState,
     scale: f32,
-) -> bool {
-    let adv_sum: f32 = seg[base_idx..pos].iter().map(|i| i.advance).sum();
-    let yadv_sum: f32 = seg[base_idx..pos].iter().map(|i| i.y_advance).sum();
-    let base = seg[base_idx];
-    let nx =
-        base.x_offset + (f32::from(base_anchor.x) - f32::from(mark_anchor.x)) * scale - adv_sum;
-    let ny =
-        base.y_offset + (f32::from(base_anchor.y) - f32::from(mark_anchor.y)) * scale - yadv_sum;
-    if !(nx.is_finite() && ny.is_finite()) {
-        return false;
-    }
-    seg[pos].x_offset = nx;
-    seg[pos].y_offset = ny;
-    true
+) {
+    seg[pos].x_offset = (f32::from(base_anchor.x) - f32::from(mark_anchor.x)) * scale;
+    seg[pos].y_offset = (f32::from(base_anchor.y) - f32::from(mark_anchor.y)) * scale;
+    state.attachments[pos - lo] = Some(Attachment {
+        parent: base_idx,
+        cursive: false,
+    });
 }
 
-/// Walk backward from `pos` over flag-filtered glyphs;
-/// return the first index whose glyph is in `coverage`.
+/// Previous glyph that is not filtered by the lookup flags,
+/// when it is in `coverage`. Marks attach to bases and
+/// ligatures across other marks (`skip_marks`), and to
+/// another mark only when it is the previous glyph.
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
 fn find_base(
     seg: &[GlyphItem],
     pos: usize,
     lo: usize,
     coverage: &[u16],
+    skip_marks: bool,
     plan: &GposLookupPlan,
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
 ) -> Option<usize> {
+    let mut flags = plan.flags;
+    if !skip_marks {
+        flags.0 &= !(LookupFlags::IGNORE_BASE_GLYPHS
+            | LookupFlags::IGNORE_LIGATURES
+            | LookupFlags::IGNORE_MARKS);
+    }
     let mut i = pos;
     while i > lo {
         i -= 1;
-        if super::gsub::is_ignored(
-            seg[i].id.0,
-            plan.flags,
-            plan.mark_filtering_set,
-            gdef,
-            classes,
-        ) {
+        if super::gsub::is_ignored(seg[i].id.0, flags, plan.mark_filtering_set, gdef, classes) {
+            continue;
+        }
+        let is_mark =
+            super::gsub::glyph_classes(classes, gdef, seg[i].id.0).0 == Some(GlyphClass::Mark);
+        if (skip_marks && is_mark) || super::gsub::is_invisible(seg[i].character) {
             continue;
         }
         return coverage.binary_search(&seg[i].id.0).ok().map(|_| i);
     }
     None
+}
+
+/// Component of a ligature that a mark belongs to: the last one
+/// that ends before the mark in the text.
+fn component_of(ligature: &GlyphItem, mark: &GlyphItem, state: &ExecState) -> usize {
+    let component = state.ligature_parts.get(&ligature.uid).map_or(0, |parts| {
+        parts
+            .iter()
+            .take_while(|&&(_, end)| end <= mark.byte_index)
+            .count()
+            .saturating_sub(1)
+    });
+    match ligature.components {
+        0 => component,
+        count => component.min(count as usize - 1),
+    }
 }
 
 /// Apply nested GPOS records at snapshot positions.
@@ -1096,7 +1216,6 @@ fn apply_at_gpos(
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
 ) -> Option<AppliedG> {
-    let _ = lo;
     match &plan.kind {
         GposKind::Single(subs) => {
             let gid = seg[pos].id.0;
@@ -1131,14 +1250,15 @@ fn apply_at_gpos(
                     if sub.coverage.binary_search(&gid).is_err() {
                         continue;
                     }
-                    let second_idx = super::gsub::next_unignored(
+                    let second_idx = super::gsub::next_match(
                         seg,
-                        pos + 1,
-                        hi,
+                        pos + 1..hi,
                         plan.flags,
                         plan.mark_filtering_set,
                         gdef,
                         classes,
+                        super::gsub::is_invisible,
+                        |item| !super::gsub::is_invisible(item.character),
                     )?;
                     let c1 = cd.class1.class_of(gid);
                     let c2 = cd.class2.class_of(seg[second_idx].id.0);
@@ -1158,14 +1278,15 @@ fn apply_at_gpos(
                         .and_then(|idx| sub.pair_sets.get(idx))
                     {
                         Some(set) if !set.is_empty() => {
-                            let second_idx = super::gsub::next_unignored(
+                            let second_idx = super::gsub::next_match(
                                 seg,
-                                pos + 1,
-                                hi,
+                                pos + 1..hi,
                                 plan.flags,
                                 plan.mark_filtering_set,
                                 gdef,
                                 classes,
+                                super::gsub::is_invisible,
+                                |item| !super::gsub::is_invisible(item.character),
                             )?;
                             let sgid = seg[second_idx].id.0;
                             match set.binary_search_by_key(&sgid, |p| p.second) {
@@ -1367,7 +1488,10 @@ fn apply_at_gpos(
             }
             None
         }
-        GposKind::Cursive(_) => None, // scanned pairwise in apply_gpos_program
+        GposKind::Cursive(subs) => subs
+            .iter()
+            .any(|sub| apply_cursive(seg, lo, pos, sub, plan, state, scale, gdef, classes))
+            .then_some(AppliedG { next: pos + 1 }),
         GposKind::MarkBase(subs) => {
             let gid = seg[pos].id.0;
             for sub in subs {
@@ -1381,7 +1505,7 @@ fn apply_at_gpos(
                     continue;
                 };
                 let Some(base_idx) =
-                    find_base(seg, pos, lo, &sub.base_coverage, plan, gdef, classes)
+                    find_base(seg, pos, lo, &sub.base_coverage, true, plan, gdef, classes)
                 else {
                     continue;
                 };
@@ -1395,9 +1519,17 @@ fn apply_at_gpos(
                 else {
                     continue;
                 };
-                if align_mark(seg, pos, base_idx, *base_anchor, mark_anchor, scale) {
-                    return Some(AppliedG { next: pos + 1 });
-                }
+                align_mark(
+                    seg,
+                    lo,
+                    pos,
+                    base_idx,
+                    *base_anchor,
+                    mark_anchor,
+                    state,
+                    scale,
+                );
+                return Some(AppliedG { next: pos + 1 });
             }
             None
         }
@@ -1414,7 +1546,7 @@ fn apply_at_gpos(
                     continue;
                 };
                 let Some(base_idx) =
-                    find_base(seg, pos, lo, &sub.lig_coverage, plan, gdef, classes)
+                    find_base(seg, pos, lo, &sub.lig_coverage, true, plan, gdef, classes)
                 else {
                     continue;
                 };
@@ -1424,36 +1556,24 @@ fn apply_at_gpos(
                 let Some(comps) = sub.ligatures.get(bi) else {
                     continue;
                 };
-                // Component selection (spec: association tracked
-                // from GSUB): count recorded parts ending at or
-                // before the mark's first byte; clamp to last.
-                let lig_uid = seg[base_idx].uid;
-                let part_count = seg[base_idx].components as usize;
-                let comp_idx = match state.ligature_parts.get(&lig_uid) {
-                    Some(parts) if !parts.is_empty() => {
-                        let byte_index = seg[pos].byte_index;
-                        let mut c = parts.iter().take_while(|&&(_, e)| e <= byte_index).count();
-                        if c >= parts.len() {
-                            c = parts.len() - 1;
-                        }
-                        c
-                    }
-                    _ => 0,
-                };
-                let effective = if part_count == 0 {
-                    comp_idx
-                } else {
-                    comp_idx.min(part_count.saturating_sub(1))
-                };
+                let effective = component_of(&seg[base_idx], &seg[pos], state);
                 let Some(Some(base_anchor)) = comps
                     .get(effective)
                     .and_then(|row| row.get(mark_rec.class as usize))
                 else {
                     continue;
                 };
-                if align_mark(seg, pos, base_idx, *base_anchor, mark_anchor, scale) {
-                    return Some(AppliedG { next: pos + 1 });
-                }
+                align_mark(
+                    seg,
+                    lo,
+                    pos,
+                    base_idx,
+                    *base_anchor,
+                    mark_anchor,
+                    state,
+                    scale,
+                );
+                return Some(AppliedG { next: pos + 1 });
             }
             None
         }
@@ -1471,14 +1591,32 @@ fn apply_at_gpos(
                 };
                 // Preceding glyph (flag-filtered) must be a
                 // covered mark2 — spec applies precisely then.
-                let Some(base_idx) =
-                    find_base(seg, pos, lo, &sub.mark2_coverage, plan, gdef, classes)
-                else {
+                let Some(base_idx) = find_base(
+                    seg,
+                    pos,
+                    lo,
+                    &sub.mark2_coverage,
+                    false,
+                    plan,
+                    gdef,
+                    classes,
+                ) else {
                     continue;
                 };
                 let Ok(bi) = sub.mark2_coverage.binary_search(&seg[base_idx].id.0) else {
                     continue;
                 };
+                // Marks of different ligature components do not
+                // stack.
+                let owner = seg[lo..base_idx].iter().rposition(|item| {
+                    super::gsub::glyph_classes(classes, gdef, item.id.0).0 != Some(GlyphClass::Mark)
+                });
+                if let Some(owner) = owner.map(|index| &seg[lo + index])
+                    && component_of(owner, &seg[pos], state)
+                        != component_of(owner, &seg[base_idx], state)
+                {
+                    continue;
+                }
                 let Some(Some(base_anchor)) = sub
                     .mark2s
                     .get(bi)
@@ -1486,9 +1624,17 @@ fn apply_at_gpos(
                 else {
                     continue;
                 };
-                if align_mark(seg, pos, base_idx, *base_anchor, mark_anchor, scale) {
-                    return Some(AppliedG { next: pos + 1 });
-                }
+                align_mark(
+                    seg,
+                    lo,
+                    pos,
+                    base_idx,
+                    *base_anchor,
+                    mark_anchor,
+                    state,
+                    scale,
+                );
+                return Some(AppliedG { next: pos + 1 });
             }
             None
         }
@@ -1516,7 +1662,7 @@ mod tests {
         u16s_bytes(&values.iter().map(|&v| v as u16).collect::<Vec<_>>())
     }
 
-    fn single_shared(glyphs: &[u16], format: u16, values: &[i16]) -> Vec<u8> {
+    pub(super) fn single_shared(glyphs: &[u16], format: u16, values: &[i16]) -> Vec<u8> {
         let rec = record_bytes(format, values);
         let cov_off = (6 + rec.len()) as u16;
         let mut v = u16s_bytes(&[1, cov_off, format]);
@@ -1622,6 +1768,7 @@ mod tests {
         let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
         state.reset_paragraph(seg);
         apply_gpos_program(seg, 0, seg.len(), program, &mut state, scale, None, true);
+        finish_positions(seg, 0, seg.len(), &mut state, None, true);
         state
     }
 
@@ -1837,30 +1984,18 @@ mod mark_tests {
         v
     }
 
-    /// Base/Mark2 array section: count, offsets, records(anchorOffs), anchors.
+    /// BaseArray, Mark2Array or LigatureAttach: count, inline
+    /// rows of anchor offsets, anchors.
     fn anchor_rows(rows: &[Vec<Option<(i16, i16)>>]) -> Vec<u8> {
-        let header = 2 + rows.len() * 2;
+        let cells = || rows.iter().flatten().copied();
+        let mut at = 2 + cells().count() * 2;
         let mut v: Vec<u8> = (rows.len() as u16).to_be_bytes().to_vec();
-        let mut body: Vec<u8> = Vec::new();
-        let mut cur = header;
-        for row in rows {
-            v.extend((cur as u16).to_be_bytes());
-            let rec_start = cur;
-            let mut rec: Vec<u8> = Vec::new();
-            let mut anchors: Vec<u8> = Vec::new();
-            let mut acur = rec_start + row.len() * 2;
-            for a in row {
-                let off = if a.is_some() { acur - rec_start } else { 0 };
-                rec.extend((off as u16).to_be_bytes());
-                let bytes = opt_anchor_bytes(*a);
-                acur += bytes.len();
-                anchors.extend(bytes);
-            }
-            cur = acur;
-            body.extend(rec);
-            body.extend(anchors);
+        for anchor in cells() {
+            let offset = if anchor.is_some() { at } else { 0 };
+            v.extend((offset as u16).to_be_bytes());
+            at += opt_anchor_bytes(anchor).len();
         }
-        v.extend(body);
+        v.extend(cells().flat_map(opt_anchor_bytes));
         v
     }
 
@@ -1903,38 +2038,7 @@ mod mark_tests {
         let mut cur = 2 + ligatures.len() * 2;
         for comps in ligatures {
             lig_array.extend((cur as u16).to_be_bytes());
-            // LigatureAttach: componentCount, componentOffsets,
-            // then per-component records + anchors.
-            let attach_start = cur;
-            let mut attach: Vec<u8> = (comps.len() as u16).to_be_bytes().to_vec();
-            let mut comp_offsets: Vec<u16> = Vec::new();
-            let mut comp_cur = attach_start + 2 + comps.len() * 2;
-            for comp in comps {
-                comp_offsets.push((comp_cur - attach_start) as u16);
-                comp_cur += comp.len() * 2;
-            }
-            for o in comp_offsets {
-                attach.extend(o.to_be_bytes());
-            }
-            let mut anchors: Vec<u8> = Vec::new();
-            let mut anchor_cur = attach_start
-                + 2
-                + comps.len() * 2
-                + comps.iter().map(|c| c.len() * 2).sum::<usize>();
-            for comp in comps {
-                let rec_start = attach.len() + attach_start;
-                for a in comp {
-                    if a.is_some() {
-                        attach.extend(((anchor_cur - rec_start) as u16).to_be_bytes());
-                        let bytes = opt_anchor_bytes(*a);
-                        anchor_cur += bytes.len();
-                        anchors.extend(bytes);
-                    } else {
-                        attach.extend(0u16.to_be_bytes());
-                    }
-                }
-            }
-            attach.extend(anchors);
+            let attach = anchor_rows(comps);
             cur += attach.len();
             lig_body.extend(attach);
         }
@@ -1975,6 +2079,7 @@ mod mark_tests {
         let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
         state.reset_paragraph(seg);
         apply_gpos_program(seg, 0, seg.len(), program, &mut state, scale, None, true);
+        finish_positions(seg, 0, seg.len(), &mut state, None, true);
         state
     }
 
@@ -1998,6 +2103,34 @@ mod mark_tests {
         assert_eq!(seg[1].x_offset, -60.0);
         assert_eq!(seg[1].y_offset, 60.0);
         assert_eq!(seg[0].x_offset, 0.0);
+    }
+
+    #[test]
+    fn marks_follow_a_letter_that_moves_later() {
+        let mark = markbase_sub(
+            &[30],
+            &[10],
+            &[(0, Some((10, 20)))],
+            &[vec![Some((50, 80))]],
+        );
+        // Placement (7, 3) and advance -20 on the letter.
+        let shift = super::tests::single_shared(&[10], 0x0007, &[7, 3, -20]);
+        let program = program_for(&build_gsub(&[(4, 0, mark), (1, 0, shift)]));
+        for rtl in [false, true] {
+            let mut seg = vec![item(10, 0), item(30, 1)];
+            seg[0].advance = 100.0;
+            seg[1].advance = 0.0;
+            let mut state = ExecState::new(ExecutionBudget::default(), 2);
+            state.reset_paragraph(&seg);
+            state.rtl = rtl;
+            apply_gpos_program(&mut seg, 0, 2, &program, &mut state, 1.0, None, true);
+            finish_positions(&mut seg, 0, 2, &mut state, None, true);
+            // Relative to the mark's own pen, which is after the
+            // letter, or at its start from right to left.
+            let pen = if rtl { 0.0 } else { 80.0 };
+            assert_eq!(seg[1].x_offset, 40.0 + 7.0 - pen, "rtl {rtl}");
+            assert_eq!(seg[1].y_offset, 60.0 + 3.0);
+        }
     }
 
     #[test]
@@ -2025,6 +2158,7 @@ mod mark_tests {
             std::sync::Arc::from([(0usize, 1usize), (1, 2)].as_slice()),
         );
         apply_gpos_program(&mut seg, 0, 2, &program, &mut state, 1.0, None, true);
+        finish_positions(&mut seg, 0, 2, &mut state, None, true);
         assert_eq!(seg[1].x_offset, (44.0 - 10.0) - 120.0);
         assert_eq!(seg[1].y_offset, 50.0);
     }
@@ -2080,8 +2214,8 @@ mod mark_tests {
 
     #[test]
     fn cursive_ltr_aligns_entry_to_exit() {
-        // glyph10 exit(100,10); glyph11 entry(20,5).
-        // Advance of 10 += (20-100)*1 = -80; y of 11 += (10-5)=5.
+        // glyph10 exit(100,10); glyph11 entry(20,5): the entry
+        // of 11 lands on the exit of 10.
         let data = build_gsub(&[(
             3,
             0,
@@ -2092,9 +2226,30 @@ mod mark_tests {
         seg[0].advance = 100.0;
         seg[1].advance = 80.0;
         exec(&mut seg, &program, 1.0);
-        assert_eq!(seg[0].advance, 20.0);
+        assert_eq!(seg[0].advance, 100.0);
+        assert_eq!((seg[1].advance, seg[1].x_offset), (60.0, -20.0));
         assert_eq!(seg[1].y_offset, 5.0);
         assert_eq!(seg[0].y_offset, 0.0);
+    }
+
+    #[test]
+    fn cursive_words_descend_to_the_last_letter() {
+        // Right to left, each letter starts 10 above the end of
+        // the next one, and the last one is on the baseline.
+        let both = (Some((60, 0)), Some((0, 10)));
+        let data = build_gsub(&[(3, 0x0001, cursive_sub(&[10], &[both]))]);
+        let program = program_for(&data);
+        let mut seg = vec![item(10, 0), item(10, 1), item(10, 2)];
+        for glyph in &mut seg {
+            glyph.advance = 70.0;
+        }
+        let mut state = ExecState::new(ExecutionBudget::default(), 3);
+        state.reset_paragraph(&seg);
+        state.rtl = true;
+        apply_gpos_program(&mut seg, 0, 3, &program, &mut state, 1.0, None, true);
+        finish_positions(&mut seg, 0, 3, &mut state, None, true);
+        let placed: Vec<_> = seg.iter().map(|g| (g.advance, g.y_offset)).collect();
+        assert_eq!(placed, [(70.0, -20.0), (60.0, -10.0), (60.0, 0.0)]);
     }
 
     #[test]
@@ -2112,7 +2267,8 @@ mod mark_tests {
         seg[0].advance = 100.0;
         seg[1].advance = 80.0;
         exec(&mut seg, &program, 1.0);
-        assert_eq!(seg[0].advance, 20.0);
+        assert_eq!(seg[0].advance, 100.0);
+        assert_eq!((seg[1].advance, seg[1].x_offset), (60.0, -20.0));
         assert_eq!(seg[0].y_offset, -5.0);
         assert_eq!(seg[1].y_offset, 0.0);
     }

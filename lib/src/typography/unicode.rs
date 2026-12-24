@@ -90,6 +90,25 @@ fn is_extended_pictographic(character: char) -> bool {
     in_ranges(EXTENDED_PICTOGRAPHIC, character as u32)
 }
 
+/// Whether a grapheme cluster shows as an emoji and not as text
+/// (UTS #51): by default, or because of a variation selector, a
+/// skin tone, a keycap or the emoji it is joined with.
+pub(super) fn is_emoji(cluster: &str) -> bool {
+    let mut rest = cluster.chars();
+    let Some(first) = rest.next() else {
+        return false;
+    };
+    if !in_ranges(EMOJI, first as u32) {
+        return false;
+    }
+    match rest.clone().next() {
+        Some('\u{FE0E}') => false,
+        Some('\u{FE0F}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}') => true,
+        Some('\u{200D}') => rest.nth(1).is_some_and(is_extended_pictographic),
+        _ => in_ranges(EMOJI_PRESENTATION, first as u32),
+    }
+}
+
 /// Byte offsets of every extended grapheme cluster boundary in
 /// `text`, including 0 and `text.len()`.
 pub fn grapheme_boundaries(text: &str) -> Vec<usize> {
@@ -198,4 +217,64 @@ pub fn prev_grapheme_boundary(text: &str, offset: usize) -> usize {
         result = boundary;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emoji_tables_match_the_pinned_data() {
+        let data = include_str!("../../../scripts/ucd/15.0.0/emoji-data.txt");
+        for (name, table) in [("Emoji", EMOJI), ("Emoji_Presentation", EMOJI_PRESENTATION)] {
+            let mut expected = std::collections::BTreeSet::new();
+            for line in data.lines() {
+                let line = line.split('#').next().unwrap_or("");
+                let Some((range, property)) = line.split_once(';') else {
+                    continue;
+                };
+                if property.trim() == name {
+                    let (first, last) = range
+                        .trim()
+                        .split_once("..")
+                        .unwrap_or((range.trim(), range.trim()));
+                    let parse = |hex| u32::from_str_radix(hex, 16).unwrap();
+                    expected.extend(parse(first)..=parse(last));
+                }
+            }
+            let actual: std::collections::BTreeSet<u32> = table
+                .iter()
+                .flat_map(|&(first, last)| first..=last)
+                .collect();
+            assert_eq!(actual, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn emoji_presentation_of_clusters() {
+        for emoji in [
+            "😀",
+            "❤\u{FE0F}",
+            "1\u{FE0F}\u{20E3}",
+            "#\u{20E3}",
+            "☝🏽",
+            "🇨🇴",
+            "👨\u{200D}👩\u{200D}👧",
+            "❤\u{200D}🔥",
+        ] {
+            assert!(is_emoji(emoji), "{emoji:?}");
+        }
+        for text in [
+            "1",
+            "©",
+            "❤",
+            "a\u{FE0F}",
+            "😀\u{FE0E}",
+            "",
+            "é",
+            "1\u{0301}",
+        ] {
+            assert!(!is_emoji(text), "{text:?}");
+        }
+    }
 }

@@ -267,6 +267,7 @@ impl GlyphCache {
         glyph
             .coverage()
             .len()
+            .saturating_add(glyph.color().map_or(0, <[u8]>::len))
             .saturating_add(size_of::<CacheEntry>())
     }
 

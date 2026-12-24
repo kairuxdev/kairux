@@ -23,6 +23,7 @@ pub struct Glyph {
     id: GlyphId,
     metrics: GlyphMetrics,
     coverage: Arc<[u8]>,
+    color: Option<Arc<[u8]>>,
 }
 
 impl Glyph {
@@ -39,6 +40,23 @@ impl Glyph {
             id,
             metrics,
             coverage,
+            color: None,
+        })
+    }
+
+    /// Color glyph from premultiplied RGBA pixels, whose alpha is
+    /// the coverage.
+    pub(crate) fn with_color(id: GlyphId, metrics: GlyphMetrics, rgba: Vec<u8>) -> Option<Self> {
+        let coverage: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[3])
+            .collect();
+        let glyph = Self::new(id, metrics, coverage)?;
+        Some(Self {
+            color: Some(rgba.into()),
+            ..glyph
         })
     }
 
@@ -52,6 +70,12 @@ impl Glyph {
 
     pub fn coverage(&self) -> &[u8] {
         self.coverage.as_ref()
+    }
+
+    /// Premultiplied RGBA pixels of a glyph with colors of its
+    /// own, such as an emoji. The text color does not apply to it.
+    pub fn color(&self) -> Option<&[u8]> {
+        self.color.as_deref()
     }
 
     pub fn width(&self) -> usize {

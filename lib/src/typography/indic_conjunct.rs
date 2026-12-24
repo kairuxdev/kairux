@@ -1,5 +1,5 @@
 //! Indic_Conjunct_Break data from Unicode 16.0 DerivedCoreProperties.txt.
-//! https://www.unicode.org/Public/16.0.0/ucd/DerivedCoreProperties.txt
+//! <https://www.unicode.org/Public/16.0.0/ucd/DerivedCoreProperties.txt>
 //! See UNICODE-LICENSE.txt.
 
 #[derive(Clone, Copy, PartialEq, Eq)]

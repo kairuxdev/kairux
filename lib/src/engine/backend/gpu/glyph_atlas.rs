@@ -1,6 +1,7 @@
 //! GPU glyph atlas: shelf-packed `R8_UNORM` pages holding
-//! CPU-rasterized glyph coverage masks (own typography
-//! engine; masks are uploaded once and reused).
+//! CPU-rasterized glyph coverage masks, and `RGBA8_UNORM` pages
+//! with the premultiplied pixels of color glyphs (own
+//! typography engine; glyphs are uploaded once and reused).
 //!
 //! Packing is deliberately simple: horizontal shelves per
 //! page, 1px padding around every glyph (no bleeding from
@@ -10,7 +11,8 @@
 //! (destroyed ≥3 frames later, after both frames-in-flight
 //! slots have been waited) and packing restarts — bounded,
 //! measurable, and thrash only when the working set exceeds
-//! 8 MiB of masks (documented in the phase report).
+//! 8 MiB of masks (documented in the phase report) or 16 MiB
+//! of color glyphs.
 
 #![allow(dead_code)]
 
@@ -22,11 +24,13 @@ use super::vulkan::memory::GpuImage;
 
 pub(crate) const ATLAS_PAGE_DIM: u32 = 1024;
 pub(crate) const MAX_ATLAS_PAGES: usize = 8;
+pub(crate) const MAX_COLOR_PAGES: usize = 4;
 
-/// (font_id, glyph_id, physical size bits, subpixel x, subpixel y).
+/// (font_id, glyph_id, physical size bits, subpixel x, subpixel y,
+/// fingerprint of the overlapped glyphs merged into the mask or 0).
 /// Raster config/hinting changes flush via generation checks
 /// in the backend prepare phase (see GlyphAtlas::generation).
-pub(crate) type GlyphKey = (u64, u16, u32, u8, u8);
+pub(crate) type GlyphKey = (u64, u16, u32, u8, u8, u64);
 
 /// Allocated atlas rect (inner, unpadded) + page index.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,9 +50,15 @@ pub(crate) enum PageLayout {
 
 pub(crate) struct AtlasPage {
     pub(crate) image: GpuImage,
+    color: bool,
     shelves: Vec<Shelf>,
     next_y: u32,
     pub(crate) layout: PageLayout,
+}
+
+/// Bytes per pixel of a page.
+fn pixel_bytes(color: bool) -> usize {
+    if color { 4 } else { 1 }
 }
 
 #[derive(Clone, Copy)]
@@ -70,15 +80,16 @@ pub(crate) struct GlyphAtlas {
     evictions: u64,
     page_dim: u32,
     max_pages: usize,
+    max_color_pages: usize,
 }
 
 impl GlyphAtlas {
     pub(crate) fn new(page_dim: u32) -> Self {
-        Self::with_pages(page_dim, MAX_ATLAS_PAGES)
+        Self::with_pages(page_dim, MAX_ATLAS_PAGES, MAX_COLOR_PAGES)
     }
 
-    /// Atlas with an explicit page cap (05E.0 budget).
-    pub(crate) fn with_pages(page_dim: u32, max_pages: usize) -> Self {
+    /// Atlas with explicit page caps (05E.0 budget).
+    pub(crate) fn with_pages(page_dim: u32, max_pages: usize, max_color_pages: usize) -> Self {
         Self {
             pages: Vec::new(),
             map: HashMap::new(),
@@ -91,6 +102,7 @@ impl GlyphAtlas {
             evictions: 0,
             page_dim,
             max_pages,
+            max_color_pages,
         }
     }
 
@@ -136,13 +148,19 @@ impl GlyphAtlas {
     }
 
     pub(crate) fn page_bytes(&self) -> usize {
-        self.pages.len() * (self.page_dim as usize) * (self.page_dim as usize)
+        self.pages
+            .iter()
+            .map(|page| (self.page_dim as usize).pow(2) * pixel_bytes(page.color))
+            .sum()
     }
 
     pub(crate) fn used_bytes(&self) -> usize {
         self.map
             .values()
-            .map(|rect| (rect.w as usize) * (rect.h as usize))
+            .map(|rect| {
+                let color = self.pages.get(rect.page).is_some_and(|page| page.color);
+                (rect.w as usize) * (rect.h as usize) * pixel_bytes(color)
+            })
             .sum()
     }
 
@@ -229,6 +247,7 @@ impl GlyphAtlas {
         &mut self,
         ctx: &VulkanContext,
         key: GlyphKey,
+        color: bool,
         w: u32,
         h: u32,
         frame: u64,
@@ -252,13 +271,18 @@ impl GlyphAtlas {
                 "glyph larger than atlas page".into(),
             ));
         }
-        if let Some(rect) = self.try_place(&key, padded_w, padded_h, w, h) {
+        if let Some(rect) = self.try_place(&key, color, padded_w, padded_h, w, h) {
             return Ok(rect);
         }
-        if self.pages.len() < self.max_pages {
-            self.new_page(ctx)?;
+        let cap = if color {
+            self.max_color_pages
+        } else {
+            self.max_pages
+        };
+        if self.pages.iter().filter(|page| page.color == color).count() < cap {
+            self.new_page(ctx, color)?;
             let rect = self
-                .try_place(&key, padded_w, padded_h, w, h)
+                .try_place(&key, color, padded_w, padded_h, w, h)
                 .expect("fresh page fits (size pre-checked)");
             return Ok(rect);
         }
@@ -271,9 +295,9 @@ impl GlyphAtlas {
             self.retired.push((frame + 3, page));
         }
         self.generation += 1;
-        self.new_page(ctx)?;
+        self.new_page(ctx, color)?;
         let rect = self
-            .try_place(&key, padded_w, padded_h, w, h)
+            .try_place(&key, color, padded_w, padded_h, w, h)
             .expect("fresh page fits (size pre-checked)");
         Ok(rect)
     }
@@ -282,10 +306,15 @@ impl GlyphAtlas {
         w + 2 <= page_dim && h + 2 <= page_dim
     }
 
-    fn new_page(&mut self, ctx: &VulkanContext) -> GpuResult<()> {
-        let image = GpuImage::create_atlas_page(ctx, self.page_dim, self.page_dim)?;
+    fn new_page(&mut self, ctx: &VulkanContext, color: bool) -> GpuResult<()> {
+        let image = if color {
+            GpuImage::create_texture(ctx, self.page_dim, self.page_dim)?
+        } else {
+            GpuImage::create_atlas_page(ctx, self.page_dim, self.page_dim)?
+        };
         self.pages.push(AtlasPage {
             image,
+            color,
             shelves: Vec::new(),
             next_y: 0,
             layout: PageLayout::Undefined,
@@ -296,12 +325,16 @@ impl GlyphAtlas {
     fn try_place(
         &mut self,
         key: &GlyphKey,
+        color: bool,
         padded_w: u32,
         padded_h: u32,
         w: u32,
         h: u32,
     ) -> Option<AtlasRect> {
         for (page_idx, page) in self.pages.iter_mut().enumerate() {
+            if page.color != color {
+                continue;
+            }
             // Existing shelf first-fit.
             for shelf in &mut page.shelves {
                 if shelf.height >= padded_h && shelf.x + padded_w <= self.page_dim {
@@ -349,6 +382,7 @@ mod tests {
         let mut atlas = GlyphAtlas::new(page_dim);
         atlas.pages.push(AtlasPage {
             image: GpuImage::null_for_test(),
+            color: false,
             shelves: Vec::new(),
             next_y: 0,
             layout: PageLayout::Undefined,
@@ -359,9 +393,15 @@ mod tests {
     #[test]
     fn shelf_packing_places_without_overlap() {
         let mut atlas = atlas_with_page(64);
-        let r1 = atlas.try_place(&(1, 1, 0, 0, 0), 12, 10, 10, 8).unwrap();
-        let r2 = atlas.try_place(&(1, 2, 0, 0, 0), 12, 10, 10, 8).unwrap();
-        let r3 = atlas.try_place(&(1, 3, 0, 0, 0), 20, 30, 18, 28).unwrap();
+        let r1 = atlas
+            .try_place(&(1, 1, 0, 0, 0, 0), false, 12, 10, 10, 8)
+            .unwrap();
+        let r2 = atlas
+            .try_place(&(1, 2, 0, 0, 0, 0), false, 12, 10, 10, 8)
+            .unwrap();
+        let r3 = atlas
+            .try_place(&(1, 3, 0, 0, 0, 0), false, 20, 30, 18, 28)
+            .unwrap();
         // First two share shelf 0 side by side (x+1 padding).
         assert_eq!((r1.x, r1.y), (1, 1));
         assert_eq!((r2.x, r2.y), (13, 1));
@@ -383,8 +423,14 @@ mod tests {
                 assert!(!overlap, "{a:?} overlaps {b:?}");
             }
         }
+        // Color glyphs never go on a page of masks.
+        assert!(
+            atlas
+                .try_place(&(1, 4, 0, 0, 0, 0), true, 4, 4, 2, 2)
+                .is_none()
+        );
         assert_eq!(atlas.glyph_count(), 3);
-        assert!(atlas.peek(&(1, 2, 0, 0, 0)).is_some());
+        assert!(atlas.peek(&(1, 2, 0, 0, 0, 0)).is_some());
     }
 
     #[test]

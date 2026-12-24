@@ -204,11 +204,209 @@ pub(super) struct PreparedGlyphQuad {
     pub(super) y: i32,
     pub(super) w: u32,
     pub(super) h: u32,
+    /// Whether the page holds colors instead of coverage.
+    pub(super) color: bool,
+}
+
+/// A glyph of a text run before it has a place in the atlas.
+pub(super) struct PlacedGlyph {
+    pub(super) key: super::glyph_atlas::GlyphKey,
+    pub(super) glyph: crate::typography::Glyph,
+    pub(super) x: i32,
+    pub(super) y: i32,
+}
+
+impl PlacedGlyph {
+    /// Columns and rows of this glyph's box that `other` covers,
+    /// and the offset from them to those of `other`.
+    fn shared(&self, other: &Self) -> (std::ops::Range<i64>, std::ops::Range<i64>, i64, i64) {
+        let (dx, dy) = (
+            i64::from(self.x) - i64::from(other.x),
+            i64::from(self.y) - i64::from(other.y),
+        );
+        let span = |shift: i64, length: usize, other: usize| {
+            (-shift).max(0)..(other as i64 - shift).min(length as i64)
+        };
+        (
+            span(dx, self.glyph.width(), other.glyph.width()),
+            span(dy, self.glyph.height(), other.glyph.height()),
+            dx,
+            dy,
+        )
+    }
+
+    /// Calls `visit` with the pixel index of this glyph and that
+    /// of `other` wherever their boxes meet.
+    fn each_shared(&self, other: &Self, mut visit: impl FnMut(usize, usize)) {
+        let (columns, rows, dx, dy) = self.shared(other);
+        for row in rows {
+            let target = row as usize * self.glyph.width();
+            let source = (row + dy) as usize * other.glyph.width();
+            for column in columns.clone() {
+                visit(target + column as usize, source + (column + dx) as usize);
+            }
+        }
+    }
+
+    /// Keeps those of the `earlier` glyphs that this one would
+    /// erase. Pixels that a glyph leaves empty are not drawn, but
+    /// masks merge as soon as their boxes meet, because a
+    /// transform mixes neighboring pixels. Emoji touch the boxes
+    /// of the text around them all the time, so they need common
+    /// ink, either with this glyph or with one that it takes in.
+    fn retain_erased(&self, earlier: &mut Vec<&Self>) {
+        earlier.retain(|other| {
+            let (columns, rows, ..) = self.shared(other);
+            !columns.is_empty() && !rows.is_empty()
+        });
+        if !self.merges_in_color(earlier) {
+            return;
+        }
+        let mut ink: Vec<bool> = self.glyph.coverage().iter().map(|&a| a > 0).collect();
+        let mut taken = vec![false; earlier.len()];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (other, taken) in earlier.iter().zip(&mut taken) {
+                if *taken {
+                    continue;
+                }
+                let masks = self.glyph.color().is_none() && other.glyph.color().is_none();
+                let mut common = masks;
+                self.each_shared(other, |over, under| {
+                    common |= ink[over] && other.glyph.coverage()[under] > 0;
+                });
+                if common {
+                    self.each_shared(other, |over, under| {
+                        ink[over] |= other.glyph.coverage()[under] > 0;
+                    });
+                    *taken = true;
+                    changed = true;
+                }
+            }
+        }
+        let mut taken = taken.into_iter();
+        earlier.retain(|_| taken.next() == Some(true));
+    }
+
+    /// Whether the glyph and those under it need colors to merge.
+    fn merges_in_color(&self, earlier: &[&Self]) -> bool {
+        std::iter::once(self)
+            .chain(earlier.iter().copied())
+            .any(|glyph| glyph.glyph.color().is_some())
+    }
+
+    /// The glyph's image with what `earlier` glyphs have inside
+    /// its box.
+    fn merged(&self, earlier: &[&Self], text: Color) -> Option<crate::typography::Glyph> {
+        use crate::typography::Glyph;
+        let (id, metrics) = (self.glyph.id(), *self.glyph.metrics());
+        if !self.merges_in_color(earlier) {
+            let mut coverage = self.glyph.coverage().to_vec();
+            for other in earlier {
+                self.each_shared(other, |over, under| {
+                    let under = other.glyph.coverage()[under];
+                    let open = u32::from(255 - under) * u32::from(255 - coverage[over]);
+                    coverage[over] = 255 - ((open + 127) / 255) as u8;
+                });
+            }
+            return Glyph::new(id, metrics, coverage);
+        }
+        let mut pixels = vec![Premultiplied::TRANSPARENT; self.glyph.coverage().len()];
+        for other in earlier {
+            self.each_shared(other, |over, under| {
+                pixels[over] = other.glyph.source_at(under, text).source_over(pixels[over]);
+            });
+        }
+        for (index, pixel) in pixels.iter_mut().enumerate() {
+            *pixel = self.glyph.source_at(index, text).source_over(*pixel);
+        }
+        let rgba = pixels
+            .iter()
+            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b, pixel.a])
+            .collect();
+        Glyph::with_color(id, metrics, rgba)
+    }
+}
+
+/// Image that the atlas needs for a placed glyph.
+pub(super) struct MergedGlyph {
+    pub(super) key: super::glyph_atlas::GlyphKey,
+    /// `None` when the atlas already has it.
+    pub(super) image: Option<crate::typography::Glyph>,
+    pub(super) color: bool,
+}
+
+/// How far back a glyph can reach over others of its line.
+const OVERLAP_REACH: usize = 16;
+
+/// The text shader blends over the pixels from before the run,
+/// so a glyph would erase the ones under it. Its image takes
+/// theirs in, under a key of its own. `lines` holds the index of
+/// the first glyph of each line, and `text` is the color of the
+/// glyphs without their own.
+pub(super) fn merge_overlaps(
+    glyphs: &[PlacedGlyph],
+    lines: &[usize],
+    text: Color,
+    mut known: impl FnMut(&super::glyph_atlas::GlyphKey) -> bool,
+) -> Vec<MergedGlyph> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut line = 0;
+    let mut previous_bottom = i64::MIN;
+    let mut bottom = i64::MIN;
+    let mut out = Vec::with_capacity(glyphs.len());
+    let mut earlier: Vec<&PlacedGlyph> = Vec::new();
+    for (index, glyph) in glyphs.iter().enumerate() {
+        while lines.get(line + 1).is_some_and(|&start| start <= index) {
+            line += 1;
+            previous_bottom = bottom;
+            bottom = i64::MIN;
+        }
+        bottom = bottom.max(i64::from(glyph.y) + glyph.glyph.height() as i64);
+        let start = lines.get(line).copied().unwrap_or(0);
+        let from = if i64::from(glyph.y) < previous_bottom {
+            lines[line - 1]
+        } else {
+            start.max(index.saturating_sub(OVERLAP_REACH))
+        };
+        earlier.clear();
+        earlier.extend(&glyphs[from..index]);
+        glyph.retain_erased(&mut earlier);
+        let mut key = glyph.key;
+        let color = glyph.merges_in_color(&earlier);
+        if !earlier.is_empty() {
+            let mut hasher = DefaultHasher::new();
+            for other in &earlier {
+                let offset = (
+                    i64::from(other.x) - i64::from(glyph.x),
+                    i64::from(other.y) - i64::from(glyph.y),
+                );
+                (other.key, offset).hash(&mut hasher);
+            }
+            if color {
+                (text.0, text.1, text.2).hash(&mut hasher);
+            }
+            key.5 = hasher.finish().max(1);
+        }
+        let image = if known(&key) {
+            None
+        } else if earlier.is_empty() {
+            Some(glyph.glyph.clone())
+        } else {
+            glyph.merged(&earlier, text)
+        };
+        out.push(MergedGlyph { key, image, color });
+    }
+    out
 }
 
 /// A prepared text run: glyph quads sharing color/gamma.
 pub(super) struct PreparedRun {
     pub(super) quads: Vec<PreparedGlyphQuad>,
+    /// Device pixels the quads cover: left, top, right, bottom.
+    pub(super) bounds: [f32; 4],
     pub(super) color: Color,
     pub(super) gamma_linear: bool,
     /// Layout→device render transform of the source command
@@ -625,5 +823,100 @@ mod tests {
         // is pinned so accidental growth is noticed.
         assert_eq!(size_of::<GradAttrs>(), 228);
         assert_eq!(align_of::<GradAttrs>(), 4);
+    }
+}
+
+#[cfg(test)]
+mod overlap_tests {
+    use super::{PlacedGlyph, merge_overlaps};
+    use crate::Color;
+    use crate::typography::{Glyph, GlyphId, GlyphMetrics};
+
+    fn placed(id: u16, x: i32, y: i32, coverage: [u8; 4]) -> PlacedGlyph {
+        let metrics = GlyphMetrics {
+            width: 2,
+            height: 2,
+            bearing_x: 0,
+            bearing_y: 0,
+            advance_x: 2.0,
+            advance_y: 0.0,
+        };
+        PlacedGlyph {
+            key: (0, id, 0, 0, 0, 0),
+            glyph: Glyph::new(GlyphId(id), metrics, coverage.to_vec()).unwrap(),
+            x,
+            y,
+        }
+    }
+
+    #[test]
+    fn overlapping_masks_keep_what_is_under_them() {
+        let glyphs = [
+            placed(1, 0, 0, [255, 128, 0, 255]),
+            placed(2, 1, 0, [128, 255, 0, 0]),
+            placed(3, 5, 0, [9, 9, 9, 9]),
+            // Next line, reaching up into the first one.
+            placed(4, 0, 1, [0, 0, 0, 0]),
+        ];
+        let merged = merge_overlaps(&glyphs, &[0, 3], Color(0, 0, 0), |_| false);
+        let masks: Vec<&[u8]> = merged
+            .iter()
+            .map(|merged| merged.image.as_ref().unwrap().coverage())
+            .collect();
+        assert_eq!(masks[0], [255, 128, 0, 255]);
+        assert_eq!(masks[1], [192, 255, 255, 0]);
+        assert_eq!(masks[2], [9, 9, 9, 9]);
+        assert_eq!(masks[3], [0, 255, 0, 0]);
+        assert_eq!(merged[0].key.5, 0);
+        assert_ne!(merged[1].key.5, 0);
+        assert!(
+            merge_overlaps(&glyphs, &[0, 3], Color(0, 0, 0), |_| true)
+                .iter()
+                .all(|merged| merged.image.is_none())
+        );
+    }
+
+    #[test]
+    fn color_glyphs_merge_only_where_they_share_ink() {
+        let red = [200, 0, 0, 200];
+        let clear = [0; 4];
+        let mut emoji = placed(1, 0, 0, [0; 4]);
+        let pixels = [red, clear, red, red].concat();
+        emoji.glyph = Glyph::with_color(GlyphId(1), *emoji.glyph.metrics(), pixels).unwrap();
+        let glyphs = [
+            emoji,
+            // Its box covers the clear pixel and one with ink.
+            placed(2, 1, 0, [255, 0, 0, 0]),
+            placed(3, 1, 0, [255, 0, 255, 0]),
+        ];
+        let text = Color(0, 0, 255);
+        let merged = merge_overlaps(&glyphs, &[0], text, |_| false);
+        assert!(merged[0].color && merged[0].key.5 == 0);
+        assert!(!merged[1].color && merged[1].key.5 == 0);
+        let image = merged[2].image.as_ref().unwrap();
+        assert!(merged[2].color && merged[2].key.5 != 0);
+        assert_eq!(image.color_at(0), Some([0, 0, 255, 255]));
+        assert_eq!(image.color_at(2), Some([0, 0, 255, 255]));
+        assert_eq!(image.color_at(1), Some(clear));
+        // The text color takes part, so it is in the key.
+        let other = merge_overlaps(&glyphs, &[0], Color(9, 9, 9), |_| false);
+        assert_ne!(other[2].key.5, merged[2].key.5);
+    }
+
+    #[test]
+    fn a_merged_letter_brings_the_ones_it_covers() {
+        let mut emoji = placed(3, 0, 0, [0; 4]);
+        let pixels = [[0; 4], [200, 0, 0, 200], [0; 4], [0; 4]].concat();
+        emoji.glyph = Glyph::with_color(GlyphId(3), *emoji.glyph.metrics(), pixels).unwrap();
+        let glyphs = [
+            placed(1, 0, 0, [255, 0, 0, 0]),
+            placed(2, 0, 0, [10, 255, 0, 0]),
+            // Shares ink with the second letter only, whose faint
+            // pixel would otherwise replace the first one.
+            emoji,
+        ];
+        let merged = merge_overlaps(&glyphs, &[0], Color(0, 0, 255), |_| false);
+        let image = merged[2].image.as_ref().unwrap();
+        assert_eq!(image.color_at(0), Some([0, 0, 255, 255]));
     }
 }

@@ -415,7 +415,7 @@ where
 
 /// Asynchronous launch: runs the application's `on_init` hook
 /// before starting the runtime. This is the async counterpart
-/// to [`launch`] and [`launch_inner`].
+/// to [`launch`] and `launch_inner`.
 pub async fn launch_async<A: Application>(mut application: A) -> Result<(), AppError> {
     // 1. Resolve configuration from the application.
     let config = application.config()?;

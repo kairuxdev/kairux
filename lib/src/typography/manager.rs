@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -113,6 +113,8 @@ pub struct FontManager {
     /// lazily by selective reads; `None` = extraction failed
     /// (probe via parse+glyph_id instead).
     coverage_cache: RefCell<CoverageCache>,
+    /// Whether each font looked at so far has color glyphs.
+    color_cache: RefCell<HashMap<FontId, bool>>,
 
     /// Fallback resolution memo (KPA-04B): (generation,
     /// char+primary+fallbacks -> chosen font). Cleared when
@@ -128,6 +130,9 @@ pub struct FontManager {
     /// Ordered cross-font fallback chain (M06.5): fonts tried
     /// per character when the primary font has no glyph.
     fallback_fonts: Vec<FontId>,
+
+    /// Fonts registered by `discover_system_fonts`.
+    discovered_fonts: HashSet<FontId>,
 
     /// User text scale applied by view layout and composition.
     /// `layout` itself takes final styles and never applies it.
@@ -252,7 +257,9 @@ fn collect_font_files(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
             } else if files.len() < MAX_FILES
                 && path.extension().is_some_and(|ext| {
                     let ext = ext.to_string_lossy();
-                    ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("ttc")
+                    ["ttf", "ttc", "otf", "otc"]
+                        .iter()
+                        .any(|known| ext.eq_ignore_ascii_case(known))
                 })
             {
                 files.push(path);
@@ -277,11 +284,13 @@ impl FontManager {
             layout_cache: RefCell::new(HashMap::new()),
             layout_cache_order: RefCell::new(VecDeque::new()),
             coverage_cache: RefCell::new(HashMap::new()),
+            color_cache: RefCell::new(HashMap::new()),
             resolution_cache: RefCell::new((0, HashMap::new())),
             layout_cache_hits: Cell::new(0),
             layout_cache_misses: Cell::new(0),
             generation: Cell::new(0),
             fallback_fonts: Vec::new(),
+            discovered_fonts: HashSet::new(),
             text_scale: 1.0,
         }
     }
@@ -334,6 +343,7 @@ impl FontManager {
     /// Removes a font and its stored glyphs.
     pub fn unregister(&mut self, id: FontId) -> bool {
         self.fallback_fonts.retain(|candidate| *candidate != id);
+        self.discovered_fonts.remove(&id);
         if self.fonts.remove(&id).is_some() {
             self.cache.remove_font(id);
             self.parsed_fonts.borrow_mut().remove(&id);
@@ -344,6 +354,7 @@ impl FontManager {
                 .borrow_mut()
                 .retain(|key| key.font_id != id);
             self.coverage_cache.borrow_mut().remove(&id);
+            self.color_cache.borrow_mut().remove(&id);
             self.generation.set(self.generation.get() + 1);
 
             true
@@ -467,14 +478,14 @@ impl FontManager {
         hash
     }
 
-    /// Discovers system TTF fonts in the platform font
-    /// directories and registers up to 256 of them (sorted by
+    /// Discovers system TrueType and OpenType fonts in the platform font
+    /// directories and registers up to 512 of them (sorted by
     /// path) as the fallback chain. Registration is
     /// path-only (KPA-09A/KPA-04B): bytes load, coverage is
     /// extracted and faces parse lazily on first fallback
     /// use; unparseable faces are skipped at probe time.
-    /// Only glyf/sfnt fonts the builtin parser accepts are
-    /// usable; nothing is redistributed — fonts stay on the
+    /// Only `glyf` and CFF fonts the builtin parser accepts
+    /// are usable; nothing is redistributed — fonts stay on the
     /// user's system. Returns how many were registered.
     pub fn discover_system_fonts(&mut self) -> Result<usize, FontManagerError> {
         use std::path::PathBuf;
@@ -517,9 +528,10 @@ impl FontManager {
         // paths; with coverage-gated lazy resolution the
         // first missing-glyph layout only reads cmaps of
         // probed faces (cached afterwards), so a generous
-        // cap no longer implies eager loads. 256 covers the
-        // full Android /system/fonts set (188 faces).
-        const MAX_DISCOVERED_FONTS: usize = 256;
+        // cap no longer implies eager loads. 512 leaves room
+        // for desktops with large font collections and for the
+        // full Android /system/fonts set (about 260 faces).
+        const MAX_DISCOVERED_FONTS: usize = 512;
         let mut registered = 0usize;
         for path in files {
             if registered >= MAX_DISCOVERED_FONTS {
@@ -537,7 +549,7 @@ impl FontManager {
                 .unwrap_or_default();
             let collection = path
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("ttc"));
+                .is_some_and(|e| e.eq_ignore_ascii_case("ttc") || e.eq_ignore_ascii_case("otc"));
             let base = Font::from_path(
                 FontFamily::custom(stem.clone()),
                 path.clone(),
@@ -560,6 +572,7 @@ impl FontManager {
                         .with_face_index(index)
                 };
                 if let Ok(id) = self.register_unvalidated(font) {
+                    self.discovered_fonts.insert(id);
                     let _ = self.register_fallback(id);
                     registered += 1;
                 }
@@ -859,7 +872,25 @@ impl FontManager {
             .filter(|candidate| *candidate != font_id)
             .collect();
         let fallbacks_hash = self.fallbacks_hash();
-        let mut covers = |candidate: FontId, ch: char| self.coverage_contains(candidate, ch);
+        // Characters outside emoji leave color fonts for last.
+        let secondary = |candidate: FontId, ch: char| {
+            self.is_partial_han_font(candidate, ch) || self.is_color_font(candidate)
+        };
+        let mut covers = |candidate: FontId, ch: char| {
+            self.coverage_contains(candidate, ch)
+                && !(secondary(candidate, ch)
+                    && chain
+                        .iter()
+                        .any(|&other| self.coverage_contains(other, ch) && !secondary(other, ch)))
+        };
+        let mut color_font = |cluster: &str| {
+            chain.iter().copied().find(|&candidate| {
+                self.is_color_font(candidate)
+                    && cluster
+                        .chars()
+                        .all(|ch| ch == '\u{FE0F}' || self.coverage_contains(candidate, ch))
+            })
+        };
         let mut parse = |candidate: FontId| self.parsed_font(candidate).ok();
         let mut cached_resolution = |ch: char| self.cached_resolution(font_id, fallbacks_hash, ch);
         let mut store_resolution = |ch: char, choice: Option<FontId>| {
@@ -873,6 +904,7 @@ impl FontManager {
             &mut parse,
             &mut cached_resolution,
             &mut store_resolution,
+            &mut color_font,
             text,
             style,
             config,
@@ -918,8 +950,58 @@ impl FontManager {
     /// via selective reads and cached; extraction failure
     /// answers conservatively `true` (probe via parse).
     fn coverage_contains(&self, font_id: FontId, character: char) -> bool {
+        match self.coverage_ranges(font_id) {
+            None => true,
+            Some(ranges) => {
+                let code = character as u32;
+                let idx = ranges.partition_point(|&(start, _)| start <= code);
+                idx > 0 && ranges[idx - 1].1 >= code
+            }
+        }
+    }
+
+    /// Whether a font has color glyphs, from its table directory.
+    fn is_color_font(&self, font_id: FontId) -> bool {
+        if let Some(&color) = self.color_cache.borrow().get(&font_id) {
+            return color;
+        }
+        let color = self
+            .fonts
+            .get(&font_id)
+            .is_some_and(crate::typography::parser::is_color_font);
+        self.color_cache.borrow_mut().insert(font_id, color);
+        color
+    }
+
+    /// Whether `character` is a Han ideograph and `font_id` a
+    /// system font with only a handful of them. Phones ship
+    /// decorative subsets (clock faces, weekday names); using
+    /// one for a single character mixes designs inside a
+    /// word. Fonts registered by the app are never demoted.
+    fn is_partial_han_font(&self, font_id: FontId, character: char) -> bool {
+        const HAN: std::ops::RangeInclusive<u32> = 0x4E00..=0x9FFF;
+        /// Below the smallest set used for running text
+        /// (2,136 Japanese jōyō kanji).
+        const MIN_IDEOGRAPHS: u32 = 2000;
+        if !HAN.contains(&(character as u32)) || !self.discovered_fonts.contains(&font_id) {
+            return false;
+        }
+        self.coverage_ranges(font_id).is_some_and(|ranges| {
+            let ideographs: u32 = ranges
+                .iter()
+                .map(|&(start, end)| {
+                    let (start, end) = (start.max(*HAN.start()), end.min(*HAN.end()));
+                    (end + 1).saturating_sub(start)
+                })
+                .sum();
+            ideographs < MIN_IDEOGRAPHS
+        })
+    }
+
+    /// Cached cmap ranges of a font; `None` if unreadable.
+    fn coverage_ranges(&self, font_id: FontId) -> Option<Arc<Vec<(u32, u32)>>> {
         let cached = self.coverage_cache.borrow().get(&font_id).cloned();
-        let ranges = match cached {
+        match cached {
             Some(ranges) => ranges,
             None => {
                 let extracted = self
@@ -930,14 +1012,6 @@ impl FontManager {
                     .borrow_mut()
                     .insert(font_id, extracted.clone());
                 extracted
-            }
-        };
-        match ranges {
-            None => true,
-            Some(ranges) => {
-                let code = character as u32;
-                let idx = ranges.partition_point(|&(start, _)| start <= code);
-                idx > 0 && ranges[idx - 1].1 >= code
             }
         }
     }
@@ -1278,6 +1352,64 @@ mod tests {
             parsed_before + 1,
             "ASCII layout parses only the primary face, no fallbacks"
         );
+    }
+
+    /// Replaces the font's cmap with one format-12 group that
+    /// maps `start..=end` to glyphs from 1.
+    fn with_han_range(font: &[u8], start: u32, end: u32) -> Vec<u8> {
+        let mut data = font.to_vec();
+        let offset = data.len() as u32;
+        data.extend([0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12]);
+        data.extend([0, 12, 0, 0]);
+        for value in [28, 0, 1, start, end, 1] {
+            data.extend(value.to_be_bytes());
+        }
+        let length = data.len() as u32 - offset;
+        let record = (0..)
+            .map(|table| 12 + table * 16)
+            .find(|&at| &data[at..at + 4] == b"cmap")
+            .unwrap();
+        data[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
+        data[record + 12..record + 16].copy_from_slice(&length.to_be_bytes());
+        data
+    }
+
+    #[test]
+    fn system_fonts_with_few_ideographs_yield_to_complete_ones() {
+        let seed = include_bytes!("../../../tests/fixtures/fonts/NotoSansCJKkr-Subset.otf");
+        let mut manager = FontManager::with_builtin_fonts().unwrap();
+        let add = |manager: &mut FontManager, start, end| {
+            let data = with_han_range(seed, start, end);
+            let font = Font::new(FontFamily::custom("Han"), data.as_slice());
+            let id = manager.register(font).unwrap();
+            manager.register_fallback(id).unwrap();
+            id
+        };
+        let decorative = add(&mut manager, 0x4DFF, 0x4E08);
+        let complete = add(&mut manager, 0x4E00, 0x9FFF);
+        manager.discovered_fonts.extend([decorative, complete]);
+        let chosen = |manager: &FontManager, character: char| {
+            let style = TextStyle::default();
+            let text = character.to_string();
+            manager
+                .layout(&FontFamily::Roboto, &text, &style, &LayoutConfig::new())
+                .unwrap()
+                .layout
+                .lines[0]
+                .glyphs[0]
+                .font_id
+        };
+        assert_eq!(chosen(&manager, '\u{4E00}'), complete);
+        // Outside the ideograph block the order is unchanged.
+        assert_eq!(chosen(&manager, '\u{4DFF}'), decorative);
+        // Without a complete font the subset is still used.
+        manager.unregister(complete);
+        assert_eq!(chosen(&manager, '\u{4E00}'), decorative);
+        // A subset registered by the app keeps its priority.
+        let complete = add(&mut manager, 0x4E00, 0x9FFF);
+        manager.discovered_fonts.clear();
+        manager.discovered_fonts.insert(complete);
+        assert_eq!(chosen(&manager, '\u{4E00}'), decorative);
     }
 
     #[test]

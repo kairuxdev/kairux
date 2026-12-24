@@ -8,9 +8,9 @@ use super::{FontFamily, FontStyle, FontWeight, FontWidth};
 /// enforced at *load* and *registration* too, so no path
 /// (lazy full load, cmap fallback to full parse, explicit
 /// registration) can materialize more than this for one
-/// face. Rationale: supported fonts are single-face glyf
-/// TrueType fonts and collections. Files above the budget
-/// are skipped during discovery; CFF outlines remain unsupported.
+/// face. Rationale: supported fonts are glyf and CFF
+/// fonts and their collections. Files above the budget are
+/// skipped during discovery.
 /// Oversized input degrades through existing error contracts
 /// (empty data -> parse error; registration rejected).
 pub(crate) const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
@@ -119,7 +119,7 @@ impl Font {
         self
     }
 
-    /// Select a face in a TrueType collection. Standalone fonts use index zero.
+    /// Select a face in a font collection. Standalone fonts use index zero.
     pub fn with_face_index(mut self, index: u32) -> Self {
         self.face_index = index;
         self
@@ -131,6 +131,8 @@ impl Font {
 
     // Configuration
 
+    /// Sets the weight. A variable font is drawn at this
+    /// weight, within the range it supports.
     pub fn with_weight(mut self, weight: FontWeight) -> Self {
         self.weight = weight;
         self
@@ -141,6 +143,8 @@ impl Font {
         self
     }
 
+    /// Sets the width. A variable font with a width axis is
+    /// drawn at this width, within the range it supports.
     pub fn with_width(mut self, width: FontWidth) -> Self {
         self.width = width;
         self

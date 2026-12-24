@@ -40,19 +40,59 @@ pub(crate) struct GlyphItem {
     pub y_offset: f32,
     /// GPOS yAdvance accumulated on this glyph (px, up+).
     pub y_advance: f32,
+    /// No letter spacing goes before this glyph.
+    pub joined: bool,
     /// Stable identity within one layout call (KTE.3B-H
     /// exact contextual remapping): survives substitutions
     /// that keep the item, never reused after removal.
     pub uid: u32,
+    /// Used only while a Devanagari run is shaped.
+    pub indic: super::devanagari::GlyphState,
 }
 
-/// Default-on GSUB features (KTE.3B policy): required-for-
-/// correct-rendering features only. Stylistic/contextual
+/// GSUB features that OpenType applies by default. Stylistic
 /// alternates (salt, aalt, titl, ...) are never executed
 /// implicitly.
 pub(crate) const ENABLED_FEATURES: &[&[u8; 4]] = &[
-    b"abvm", b"blwm", b"ccmp", b"clig", b"dist", b"liga", b"locl", b"rclt",
+    b"abvm", b"blwm", b"calt", b"ccmp", b"clig", b"dist", b"liga", b"locl", b"rclt", b"rlig",
 ];
+
+/// How rules look past ZWJ and ZWNJ. Any rule can still match
+/// them explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Joiners {
+    /// Substitution: both are transparent in the context, and
+    /// ZWJ also between the glyphs to replace.
+    Automatic,
+    /// Indic features, where joiners select the form: only ZWJ
+    /// is transparent, and only in the context.
+    Manual,
+    /// Positioning: always transparent.
+    Transparent,
+}
+
+impl Joiners {
+    fn skips(self, character: char, context: bool) -> bool {
+        match character {
+            '\u{200C}' => match self {
+                Self::Automatic => context,
+                Self::Manual => false,
+                Self::Transparent => true,
+            },
+            '\u{200D}' => self != Self::Manual || context,
+            _ => is_invisible(character),
+        }
+    }
+}
+
+/// Format characters that never draw anything themselves.
+pub(super) fn is_invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00AD}' | '\u{034F}' | '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
 
 /// Paragraph-scoped execution state (aggregate budget).
 pub(crate) struct ExecState {
@@ -68,6 +108,14 @@ pub(crate) struct ExecState {
     /// Ligature component byte spans by item uid (KTE.3C
     /// mark-to-ligature contract), paragraph-scoped.
     pub ligature_parts: std::collections::HashMap<u32, std::sync::Arc<[(usize, usize)]>>,
+    /// Input glyphs must have one of these bits set in
+    /// `indic.mask`; zero accepts every glyph.
+    pub mask: u8,
+    /// The current run is drawn from right to left.
+    pub rtl: bool,
+    pub joiners: Joiners,
+    /// Glyphs placed on others, by position in the current run.
+    pub attachments: Vec<Option<super::gpos::Attachment>>,
     budget: ExecutionBudget,
 }
 
@@ -80,6 +128,10 @@ impl ExecState {
             glyph_count: u16::MAX,
             next_uid: 0,
             ligature_parts: std::collections::HashMap::new(),
+            mask: 0,
+            rtl: false,
+            joiners: Joiners::Automatic,
+            attachments: Vec::new(),
             budget,
         }
     }
@@ -101,6 +153,10 @@ impl ExecState {
             .map(|m| m.saturating_add(1))
             .unwrap_or(0);
         self.ligature_parts.clear();
+    }
+
+    fn accepts(&self, item: &GlyphItem) -> bool {
+        self.mask == 0 || item.indic.mask & self.mask != 0
     }
 
     fn fresh_uid(&mut self) -> Result<u32, BudgetError> {
@@ -326,7 +382,10 @@ pub(crate) struct LookupPlan {
 pub(crate) struct GsubProgram {
     pub plans: Vec<LookupPlan>,
     by_id: HashMap<u16, usize>,
+    /// Lookups that only contextual rules call.
+    nested: HashMap<u16, LookupPlan>,
     joining_features: HashMap<u16, u8>,
+    devanagari: super::devanagari::Stages,
 }
 
 impl GsubProgram {
@@ -351,8 +410,8 @@ impl GsubProgram {
                 ClassPlan::Format2 { ranges, .. } => vb(ranges),
             }
         }
-        let mut total = vb(&self.plans) + self.by_id.len() * 48;
-        for plan in &self.plans {
+        let mut total = vb(&self.plans) + (self.by_id.len() + self.nested.len()) * 48;
+        for plan in self.plans.iter().chain(self.nested.values()) {
             total += std::mem::size_of::<LookupPlan>();
             match &plan.kind {
                 PlanKind::Single(subs) => {
@@ -465,7 +524,158 @@ impl GsubProgram {
     }
 
     fn plan(&self, id: u16) -> Option<&LookupPlan> {
-        self.by_id.get(&id).map(|&i| &self.plans[i])
+        self.by_id
+            .get(&id)
+            .map(|&i| &self.plans[i])
+            .or_else(|| self.nested.get(&id))
+    }
+
+    pub(super) fn devanagari(&self) -> &super::devanagari::Stages {
+        &self.devanagari
+    }
+}
+
+/// Lookups called by contextual rules.
+pub(crate) fn context_calls(subs: &[ContextSub]) -> impl Iterator<Item = u16> {
+    subs.iter()
+        .flat_map(|sub| match sub {
+            ContextSub::GlyphRules { rule_sets, .. } | ContextSub::ClassRules { rule_sets, .. } => {
+                rule_sets.iter().flatten().collect()
+            }
+            ContextSub::CoverageRule(rule) => vec![rule],
+        })
+        .flat_map(|rule| rule.records.iter().map(|record| record.lookup_id))
+}
+
+/// Lookups called by chained contextual rules.
+pub(crate) fn chained_calls(subs: &[ChainedSub]) -> impl Iterator<Item = u16> {
+    subs.iter()
+        .flat_map(|sub| match sub {
+            ChainedSub::GlyphRules { rule_sets, .. } | ChainedSub::ClassRules { rule_sets, .. } => {
+                rule_sets.iter().flatten().collect()
+            }
+            ChainedSub::CoverageRule(rule) => vec![rule],
+        })
+        .flat_map(|rule| rule.records.iter().map(|record| record.lookup_id))
+}
+
+/// Parses every lookup reachable from `pending` that no
+/// enabled feature lists itself.
+pub(crate) fn parse_nested<P>(
+    listed: &HashMap<u16, usize>,
+    mut pending: Vec<u16>,
+    parse: impl Fn(u16) -> Option<P>,
+    calls: impl Fn(&P) -> Vec<u16>,
+) -> HashMap<u16, P> {
+    let mut nested = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !listed.contains_key(&id)
+            && seen.insert(id)
+            && let Some(plan) = parse(id)
+        {
+            pending.extend(calls(&plan));
+            nested.insert(id, plan);
+        }
+    }
+    nested
+}
+
+impl LookupPlan {
+    fn filters_out(
+        &self,
+        item: &GlyphItem,
+        gdef: Option<&GdefTable<'_>>,
+        classes: &mut ClassCache,
+    ) -> bool {
+        is_ignored(
+            item.id.0,
+            self.flags,
+            self.mark_filtering_set,
+            gdef,
+            classes,
+        )
+    }
+
+    fn calls(&self) -> Vec<u16> {
+        match &self.kind {
+            PlanKind::Context(subs) => context_calls(subs).collect(),
+            PlanKind::Chained(subs) => chained_calls(subs).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the lookup acts on exactly these two glyphs.
+    /// With `zero_context`, rules that need neighbours do not
+    /// count.
+    pub(super) fn would_substitute(&self, pair: [u16; 2], zero_context: bool) -> bool {
+        let matches = |input: &[PosMatcher], classes: &ClassPlan| {
+            input.len() == 2 && input.iter().zip(pair).all(|(m, id)| m.matches(id, classes))
+        };
+        let none = ClassPlan::Format2 { ranges: Vec::new() };
+        match &self.kind {
+            PlanKind::Ligature(subs) => subs.iter().any(|sub| {
+                sub.coverage.binary_search(&pair[0]).is_ok_and(|index| {
+                    sub.sets[index]
+                        .iter()
+                        .any(|entry| entry.components.len() == 2 && entry.components[1] == pair[1])
+                })
+            }),
+            PlanKind::Context(subs) => subs.iter().any(|sub| match sub {
+                ContextSub::GlyphRules {
+                    coverage,
+                    rule_sets,
+                } => coverage
+                    .binary_search(&pair[0])
+                    .ok()
+                    .and_then(|index| rule_sets.get(index))
+                    .is_some_and(|rules| rules.iter().any(|rule| matches(&rule.input, &none))),
+                ContextSub::ClassRules {
+                    coverage,
+                    class_def,
+                    rule_sets,
+                } => {
+                    coverage.binary_search(&pair[0]).is_ok()
+                        && rule_sets
+                            .get(usize::from(class_def.class_of(pair[0])))
+                            .is_some_and(|rules| {
+                                rules.iter().any(|rule| matches(&rule.input, class_def))
+                            })
+                }
+                ContextSub::CoverageRule(rule) => matches(&rule.input, &none),
+            }),
+            PlanKind::Chained(subs) => {
+                let applies = |rule: &ChainedRule, classes: &ClassPlan| {
+                    (!zero_context || (rule.backtrack.is_empty() && rule.lookahead.is_empty()))
+                        && matches(&rule.input, classes)
+                };
+                subs.iter().any(|sub| match sub {
+                    ChainedSub::GlyphRules {
+                        coverage,
+                        rule_sets,
+                    } => coverage
+                        .binary_search(&pair[0])
+                        .ok()
+                        .and_then(|index| rule_sets.get(index))
+                        .is_some_and(|rules| rules.iter().any(|rule| applies(rule, &none))),
+                    ChainedSub::ClassRules {
+                        coverage,
+                        input_def,
+                        rule_sets,
+                        ..
+                    } => {
+                        coverage.binary_search(&pair[0]).is_ok()
+                            && rule_sets
+                                .get(usize::from(input_def.class_of(pair[0])))
+                                .is_some_and(|rules| {
+                                    rules.iter().any(|rule| applies(rule, input_def))
+                                })
+                    }
+                    ChainedSub::CoverageRule(rule) => applies(rule, &none),
+                })
+            }
+            _ => false,
+        }
     }
 }
 
@@ -593,7 +803,7 @@ fn parse_kind(
                     for j in 0..n {
                         glyphs.push(seq.u16(2 + j * 2)?);
                     }
-                    if glyphs.is_empty() || glyphs.iter().any(|&g| g >= glyph_count) {
+                    if glyphs.iter().any(|&g| g >= glyph_count) {
                         return None;
                     }
                     sequences.push(glyphs);
@@ -786,7 +996,7 @@ fn parse_extension_kind(
                     for j in 0..n {
                         glyphs.push(seq.u16(2 + j * 2)?);
                     }
-                    if glyphs.is_empty() || glyphs.iter().any(|&g| g >= glyph_count) {
+                    if glyphs.iter().any(|&g| g >= glyph_count) {
                         return None;
                     }
                     sequences.push(glyphs);
@@ -923,18 +1133,6 @@ pub(crate) fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<Vec<ContextSu
                         }
                         let records =
                             parse_records(&rule, 4 + (glyph_count - 1) * 2, lookup_count)?;
-                        if records
-                            .iter()
-                            .any(|r| usize::from(r.sequence_index) >= input.len())
-                        {
-                            return None;
-                        }
-                        if records
-                            .iter()
-                            .any(|r| usize::from(r.sequence_index) >= input.len())
-                        {
-                            return None;
-                        }
                         rules.push(ContextRule { input, records });
                     }
                     rule_sets.push(rules);
@@ -972,18 +1170,6 @@ pub(crate) fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<Vec<ContextSu
                         }
                         let records =
                             parse_records(&rule, 4 + (glyph_count - 1) * 2, lookup_count)?;
-                        if records
-                            .iter()
-                            .any(|r| usize::from(r.sequence_index) >= input.len())
-                        {
-                            return None;
-                        }
-                        if records
-                            .iter()
-                            .any(|r| usize::from(r.sequence_index) >= input.len())
-                        {
-                            return None;
-                        }
                         rules.push(ContextRule { input, records });
                     }
                     rule_sets.push(rules);
@@ -1005,12 +1191,6 @@ pub(crate) fn parse_context_subs(subs_in: &[Reader<'_>]) -> Option<Vec<ContextSu
                     input.push(PosMatcher::Coverage(coverage_vec(sub, 6 + i * 2)?));
                 }
                 let records = parse_records(sub, 6 + glyph_count * 2, lookup_count)?;
-                if records
-                    .iter()
-                    .any(|r| usize::from(r.sequence_index) >= input.len())
-                {
-                    return None;
-                }
                 ContextSub::CoverageRule(ContextRule { input, records })
             }
             _ => return None,
@@ -1106,13 +1286,6 @@ pub(crate) fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<Vec<ChainedSu
                         // (coverage); prepend it as Glyph matcher.
                         let first = *cov.get(i)?;
                         parsed.input.insert(0, PosMatcher::Glyph(first));
-                        if parsed
-                            .records
-                            .iter()
-                            .any(|r| usize::from(r.sequence_index) >= parsed.input.len())
-                        {
-                            return None;
-                        }
                         rules.push(parsed);
                     }
                     rule_sets.push(rules);
@@ -1146,13 +1319,6 @@ pub(crate) fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<Vec<ChainedSu
                         let mut parsed =
                             parse_chained_rule(&rule, 2, Some((&bt_def, &in_def, &la_def)))?;
                         parsed.input.insert(0, PosMatcher::Class(i as u16));
-                        if parsed
-                            .records
-                            .iter()
-                            .any(|r| usize::from(r.sequence_index) >= parsed.input.len())
-                        {
-                            return None;
-                        }
                         rules.push(parsed);
                     }
                     rule_sets.push(rules);
@@ -1194,12 +1360,6 @@ pub(crate) fn parse_chained_subs(subs_in: &[Reader<'_>]) -> Option<Vec<ChainedSu
                 let lookup_count = usize::from(sub.u16(at)?);
                 at += 2;
                 let records = parse_records(sub, at, lookup_count)?;
-                if records
-                    .iter()
-                    .any(|r| usize::from(r.sequence_index) >= input.len())
-                {
-                    return None;
-                }
                 ChainedSub::CoverageRule(ChainedRule {
                     backtrack,
                     input,
@@ -1257,6 +1417,51 @@ pub(crate) fn parse_reverse_subs(subs_in: &[Reader<'_>]) -> Option<PlanKind> {
     Some(PlanKind::Reverse(subs))
 }
 
+/// Lookup ids of a Devanagari program by feature stage.
+#[derive(Default)]
+struct IndicLookups {
+    early: std::collections::BTreeSet<u16>,
+    basic: [std::collections::BTreeSet<u16>; super::devanagari::BASIC_FEATURES.len()],
+    late: std::collections::BTreeMap<u16, bool>,
+}
+
+impl IndicLookups {
+    /// False when the feature is not used for Devanagari.
+    fn add(&mut self, tag: &[u8; 4], lookups: &[u16]) -> bool {
+        use super::devanagari::{BASIC_FEATURES, LATE_FEATURES, RUN_FEATURES};
+        if matches!(tag, b"locl" | b"ccmp") {
+            self.early.extend(lookups);
+        } else if let Some(stage) = BASIC_FEATURES.iter().position(|(basic, _)| *basic == tag) {
+            self.basic[stage].extend(lookups);
+        } else if LATE_FEATURES.contains(&tag) {
+            for &id in lookups {
+                self.late.entry(id).or_insert(true);
+            }
+        } else if RUN_FEATURES.contains(&tag) {
+            self.late.extend(lookups.iter().map(|&id| (id, false)));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn resolve(self, plans: &HashMap<u16, usize>, old_spec: bool) -> super::devanagari::Stages {
+        let indexes = |ids: std::collections::BTreeSet<u16>| -> Vec<usize> {
+            ids.iter().filter_map(|id| plans.get(id).copied()).collect()
+        };
+        super::devanagari::Stages {
+            old_spec,
+            early: indexes(self.early),
+            basic: self.basic.map(indexes),
+            late: self
+                .late
+                .into_iter()
+                .filter_map(|(id, per_syllable)| Some((*plans.get(&id)?, per_syllable)))
+                .collect(),
+        }
+    }
+}
+
 /// Build the program for one font + script tag.
 pub(crate) fn build_program(
     parser: &super::FontParser<'_>,
@@ -1273,6 +1478,7 @@ pub(crate) fn build_program(
     let mut ids = std::collections::BTreeSet::new();
     let mut joining_features = HashMap::new();
     let mut stages = HashMap::<u16, u8>::new();
+    let mut indic = IndicLookups::default();
     let devanagari = script_tag == *b"deva";
     let selection = if devanagari && table.script_tags().contains(b"dev2") {
         table.select_script(*b"dev2", language)
@@ -1286,12 +1492,14 @@ pub(crate) fn build_program(
         if let Some(req) = selection.required_feature_index {
             wanted.push(req);
         }
+        let has_rclt = wanted.iter().any(|&idx| tag_of(idx) == Some(*b"rclt"));
         for idx in wanted {
             if let Some(tag) = tag_of(idx)
-                && (ENABLED_FEATURES.contains(&&tag)
-                    || (devanagari && matches!(&tag, b"akhn" | b"cjct" | b"half" | b"nukt"))
+                && (selection.required_feature_index == Some(idx)
+                    || ENABLED_FEATURES.contains(&&tag)
+                    || devanagari
                     || (script_tag == *b"arab"
-                        && matches!(&tag, b"isol" | b"init" | b"medi" | b"fina" | b"rlig")))
+                        && matches!(&tag, b"isol" | b"init" | b"medi" | b"fina")))
                 && let Some(looks) = table.feature_lookups_at(idx)
             {
                 if script_tag == *b"arab" {
@@ -1299,7 +1507,9 @@ pub(crate) fn build_program(
                         b"ccmp" | b"locl" => 0,
                         b"isol" | b"init" | b"medi" | b"fina" => 1,
                         b"rlig" => 2,
-                        _ => 3,
+                        // Fonts with `rclt` want one stage.
+                        b"calt" if !has_rclt => 3,
+                        _ => 4,
                     };
                     for id in &looks {
                         stages
@@ -1320,10 +1530,13 @@ pub(crate) fn build_program(
                         }
                     }
                 }
+                if devanagari && !indic.add(&tag, &looks) {
+                    continue;
+                }
                 ids.extend(looks);
             }
         }
-    } else {
+    } else if table.script_tags().is_empty() {
         for tag in ENABLED_FEATURES {
             if let Some(looks) = table.all_feature_lookups(tag) {
                 ids.extend(looks);
@@ -1342,10 +1555,21 @@ pub(crate) fn build_program(
             plans.push(plan);
         }
     }
+    let nested = parse_nested(
+        &by_id,
+        plans.iter().flat_map(LookupPlan::calls).collect(),
+        |id| plan_for_lookup(&table, id, &table.lookup(id)?, parser.metrics().glyph_count),
+        LookupPlan::calls,
+    );
+    let tags = table.script_tags();
+    let old_spec = tags.contains(b"deva") && !tags.contains(b"dev2");
+    let stages = indic.resolve(&by_id, old_spec);
     let program = Arc::new(GsubProgram {
         plans,
         by_id,
+        nested,
         joining_features,
+        devanagari: stages,
     });
     if program.retained_bytes() > super::opentype::MAX_PLAN_BYTES {
         return Arc::new(GsubProgram::default());
@@ -1359,35 +1583,6 @@ struct Applied {
     next: usize,
     /// Length delta of the whole segment vec.
     delta: i64,
-    /// Concrete splice edits for exact position remapping
-    /// (KTE.3D): removed indices + insertion point/count.
-    edits: Vec<Edit>,
-}
-
-#[derive(Debug, Clone)]
-struct Edit {
-    removed: Vec<usize>,
-    inserted_at: usize,
-    inserted: usize,
-}
-
-fn apply_edit(map: &mut [Option<usize>], e: &Edit) {
-    for slot in map.iter_mut() {
-        let Some(p) = *slot else {
-            continue;
-        };
-        if p != e.inserted_at && e.removed.contains(&p) {
-            *slot = None;
-            continue;
-        }
-        let removed_before = e.removed.iter().filter(|&&r| r < p).count() as i64;
-        let inserted_before = if p > e.inserted_at {
-            e.inserted as i64
-        } else {
-            0
-        };
-        *slot = Some((p as i64 - removed_before + inserted_before).max(0) as usize);
-    }
 }
 
 /// Per-execution glyph-class cache: (glyph, class, attach class).
@@ -1419,9 +1614,8 @@ pub(crate) fn glyph_classes(
     }
 }
 
-/// Lookup-flag filtering for non-current glyphs in a match
-/// (spec: flags never filter the current glyph). Missing
-/// GDEF conservatively ignores nothing.
+/// Whether the lookup flags exclude a glyph. Missing GDEF
+/// conservatively ignores nothing.
 pub(crate) fn is_ignored(
     gid: u16,
     flags: LookupFlags,
@@ -1462,22 +1656,30 @@ pub(crate) fn is_ignored(
     false
 }
 
-/// Next index >= from (and < hi) not filtered out by flags.
-pub(crate) fn next_unignored(
+/// First glyph of `indexes` that the lookup flags keep, when it
+/// satisfies `matches`. Joiners that do not are stepped over.
+#[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
+pub(crate) fn next_match(
     seg: &[GlyphItem],
-    from: usize,
-    hi: usize,
+    indexes: impl Iterator<Item = usize>,
     flags: LookupFlags,
     mark_filtering_set: Option<u16>,
     gdef: Option<&GdefTable<'_>>,
     cache: &mut ClassCache,
+    skips: impl Fn(char) -> bool,
+    matches: impl Fn(&GlyphItem) -> bool,
 ) -> Option<usize> {
-    let mut i = from;
-    while i < hi {
-        if !is_ignored(seg[i].id.0, flags, mark_filtering_set, gdef, cache) {
-            return Some(i);
+    for index in indexes {
+        let item = &seg[index];
+        if is_ignored(item.id.0, flags, mark_filtering_set, gdef, cache) {
+            continue;
         }
-        i += 1;
+        if matches(item) {
+            return Some(index);
+        }
+        if !skips(item.character) {
+            return None;
+        }
     }
     None
 }
@@ -1518,7 +1720,7 @@ pub(crate) fn apply_program(
 }
 
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
-fn exec_scan(
+pub(super) fn exec_scan(
     seg: &mut Vec<GlyphItem>,
     lo: usize,
     hi: &mut usize,
@@ -1542,7 +1744,9 @@ fn exec_scan(
             if state.guard.spend(1).is_err() {
                 break;
             }
-            let _ = apply_at(seg, lo, *hi, i, plan, program, state, adv, gdef, classes);
+            if !plan.filters_out(&seg[i], gdef, classes) {
+                let _ = apply_at(seg, lo, *hi, i, plan, program, state, adv, gdef, classes);
+            }
         }
         state.guard.leave(plan.id);
         return;
@@ -1555,6 +1759,10 @@ fn exec_scan(
         if let Some(&mask) = program.joining_features.get(&plan.id)
             && joining_form(seg, lo, *hi, i) & mask == 0
         {
+            i += 1;
+            continue;
+        }
+        if !state.accepts(&seg[i]) || plan.filters_out(&seg[i], gdef, classes) {
             i += 1;
             continue;
         }
@@ -1573,6 +1781,9 @@ fn exec_scan(
 fn joining_form(seg: &[GlyphItem], lo: usize, hi: usize, pos: usize) -> u8 {
     use super::arabic::{Joining, joining};
     let current = joining(seg[pos].character);
+    if matches!(current, Joining::None | Joining::Transparent) {
+        return 0;
+    }
     let previous = seg[lo..pos]
         .iter()
         .filter(|g| g.byte_index != seg[pos].byte_index)
@@ -1626,18 +1837,16 @@ pub(crate) fn match_input(
     let mut cursor = start;
     for m in &matchers[1..] {
         state.guard.spend(1).ok()?;
-        let next = next_unignored(
+        let next = next_match(
             seg,
-            cursor + 1,
-            hi,
+            cursor + 1..hi,
             flags,
             mark_filtering_set,
             gdef,
             classes,
+            |character| state.joiners.skips(character, false),
+            |item| m.matches(item.id.0, class_plan) && state.accepts(item),
         )?;
-        if !m.matches(seg[next].id.0, class_plan) {
-            return None;
-        }
         indices.push(next);
         cursor = next;
     }
@@ -1664,19 +1873,19 @@ pub(crate) fn match_backtrack(
         if state.guard.spend(1).is_err() {
             return false;
         }
-        // Walk down skipping ignored glyphs.
-        let mut found = None;
-        let mut i = cursor;
-        while i > lo {
-            i -= 1;
-            if !is_ignored(seg[i].id.0, flags, mark_filtering_set, gdef, classes) {
-                found = Some(i);
-                break;
-            }
-        }
+        let found = next_match(
+            seg,
+            (lo..cursor).rev(),
+            flags,
+            mark_filtering_set,
+            gdef,
+            classes,
+            |character| state.joiners.skips(character, true),
+            |item| m.matches(item.id.0, class_plan),
+        );
         match found {
-            Some(idx) if m.matches(seg[idx].id.0, class_plan) => cursor = idx,
-            _ => return false,
+            Some(index) => cursor = index,
+            None => return false,
         }
     }
     true
@@ -1701,17 +1910,19 @@ pub(crate) fn match_lookahead(
         if state.guard.spend(1).is_err() {
             return false;
         }
-        match next_unignored(
+        let found = next_match(
             seg,
-            cursor + 1,
-            hi,
+            cursor + 1..hi,
             flags,
             mark_filtering_set,
             gdef,
             classes,
-        ) {
-            Some(idx) if m.matches(seg[idx].id.0, class_plan) => cursor = idx,
-            _ => return false,
+            |character| state.joiners.skips(character, true),
+            |item| m.matches(item.id.0, class_plan),
+        );
+        match found {
+            Some(index) => cursor = index,
+            None => return false,
         }
     }
     true
@@ -1731,14 +1942,12 @@ fn apply_records(
     adv: &mut dyn FnMut(super::FontId, GlyphId) -> f32,
     gdef: Option<&GdefTable<'_>>,
     classes: &mut ClassCache,
-) -> (usize, i64, Vec<Edit>) {
-    // Exact position tracking (KTE.3B-H uid + KTE.3D edits):
-    // pos_map entries are updated by every nested splice;
-    // a record whose target was consumed is skipped, a
-    // record targeting a replaced position hits the first
-    // replacement item (spec sequence semantics).
-    let mut pos_map: Vec<Option<usize>> = positions.iter().map(|&i| Some(i)).collect();
-    let mut all_edits: Vec<Edit> = Vec::new();
+) -> Applied {
+    // Records address the sequence as earlier records left it:
+    // glyphs added by one join the sequence after the glyph
+    // they came from, and merged glyphs leave it.
+    let mut positions = positions.to_vec();
+    let mut next = positions.last().map_or(lo, |&last| last + 1);
     let mut total_delta: i64 = 0;
     let mut cur_hi = hi;
     for rec in records {
@@ -1748,37 +1957,49 @@ fn apply_records(
         let Some(nested) = program.plan(rec.lookup_id) else {
             continue;
         };
-        let nested = nested.clone();
-        let Some(Some(target)) = pos_map.get(usize::from(rec.sequence_index)) else {
+        let index = usize::from(rec.sequence_index);
+        let Some(&target) = positions.get(index) else {
             continue;
         };
-        if *target < lo || *target >= cur_hi || *target >= seg.len() {
+        if target < lo || target >= cur_hi || target >= seg.len() {
             continue;
         }
         if state.guard.enter(nested.id).is_err() {
             continue;
         }
-        let res = apply_at(
-            seg, lo, cur_hi, *target, &nested, program, state, adv, gdef, classes,
+        let applied = apply_at(
+            seg, lo, cur_hi, target, nested, program, state, adv, gdef, classes,
         );
         state.guard.leave(nested.id);
-        if let Some(ap) = res {
-            cur_hi = (cur_hi as i64 + ap.delta).max(lo as i64) as usize;
-            total_delta += ap.delta;
-            for edit in &ap.edits {
-                apply_edit(&mut pos_map, edit);
+        let Some(Applied { delta, .. }) = applied else {
+            continue;
+        };
+        if delta == 0 {
+            continue;
+        }
+        let shift = |at: usize| (at as i64 + delta).max(0) as usize;
+        cur_hi = shift(cur_hi).max(lo);
+        total_delta += delta;
+        next = shift(next).max(target);
+        let after = index + 1;
+        if delta > 0 {
+            for position in &mut positions[after..] {
+                *position = shift(*position);
             }
-            all_edits.extend(ap.edits);
+            let added = target + 1..=target + delta as usize;
+            positions.splice(after..after, added);
+        } else {
+            let removed = (delta.unsigned_abs() as usize).min(positions.len() - after);
+            positions.drain(after..after + removed);
+            for position in &mut positions[after..] {
+                *position = shift(*position);
+            }
         }
     }
-    // Cursor: after the last surviving input item.
-    let next = pos_map
-        .iter()
-        .rev()
-        .find_map(|&p| p)
-        .map(|p| p + 1)
-        .unwrap_or(lo);
-    (next, total_delta, all_edits)
+    Applied {
+        next,
+        delta: total_delta,
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // internal executor; grouping is churn
@@ -1810,7 +2031,6 @@ fn apply_at(
                     return Some(Applied {
                         next: pos + 1,
                         delta: 0,
-                        edits: Vec::new(),
                     });
                 }
             }
@@ -1837,22 +2057,23 @@ fn apply_at(
                             advance: adv(item.font_id, GlyphId(g)),
                             components: 0,
                             uid,
+                            indic: item.indic.after_multiple(seq.len()),
                             ..item
                         });
                     }
                     state.ligature_parts.remove(&item.uid);
                     let inserted = replacements.len();
+                    // A removed glyph leaves its text to the one
+                    // before it, for the caret.
+                    if inserted == 0
+                        && let Some(previous) = pos.checked_sub(1).filter(|&at| at >= lo)
+                        && seg[previous].byte_end == item.byte_index
+                    {
+                        seg[previous].byte_end = item.byte_end;
+                    }
                     let next = pos + inserted;
                     seg.splice(pos..pos + 1, replacements);
-                    return Some(Applied {
-                        next,
-                        delta,
-                        edits: vec![Edit {
-                            removed: vec![pos],
-                            inserted_at: pos,
-                            inserted,
-                        }],
-                    });
+                    return Some(Applied { next, delta });
                 }
             }
             None
@@ -1875,7 +2096,6 @@ fn apply_at(
                     return Some(Applied {
                         next: pos + 1,
                         delta: 0,
-                        edits: Vec::new(),
                     });
                 }
             }
@@ -1895,24 +2115,22 @@ fn apply_at(
                     let mut cursor = pos;
                     let mut matched = true;
                     for &comp in &entry.components[1..] {
-                        match next_unignored(
+                        let found = next_match(
                             seg,
-                            cursor + 1,
-                            hi,
+                            cursor + 1..hi,
                             plan.flags,
                             plan.mark_filtering_set,
                             gdef,
                             classes,
-                        ) {
-                            Some(nidx) if seg[nidx].id.0 == comp => {
-                                indices.push(nidx);
-                                cursor = nidx;
-                            }
-                            _ => {
-                                matched = false;
-                                break;
-                            }
-                        }
+                            |character| state.joiners.skips(character, false),
+                            |item| item.id.0 == comp && state.accepts(item),
+                        );
+                        let Some(index) = found else {
+                            matched = false;
+                            break;
+                        };
+                        indices.push(index);
+                        cursor = index;
                     }
                     if !matched {
                         continue;
@@ -1941,6 +2159,7 @@ fn apply_at(
                         advance: adv(first.font_id, GlyphId(entry.glyph)),
                         byte_end,
                         components: indices.len() as u16,
+                        indic: first.indic.after_ligature(indices.len()),
                         ..first
                     };
                     for &drop_idx in indices[1..].iter().rev() {
@@ -1949,11 +2168,6 @@ fn apply_at(
                     return Some(Applied {
                         next: pos + 1,
                         delta,
-                        edits: vec![Edit {
-                            removed: indices.clone(),
-                            inserted_at: pos,
-                            inserted: 1,
-                        }],
                     });
                 }
             }
@@ -2005,7 +2219,7 @@ fn apply_at(
                     ) else {
                         continue;
                     };
-                    let (next, delta, edits) = apply_records(
+                    let applied = apply_records(
                         seg,
                         lo,
                         hi,
@@ -2017,7 +2231,7 @@ fn apply_at(
                         gdef,
                         classes,
                     );
-                    return Some(Applied { next, delta, edits });
+                    return Some(applied);
                 }
             }
             None
@@ -2115,7 +2329,7 @@ fn apply_at(
                     ) {
                         continue;
                     }
-                    let (next, delta, edits) = apply_records(
+                    let applied = apply_records(
                         seg,
                         lo,
                         hi,
@@ -2127,7 +2341,7 @@ fn apply_at(
                         gdef,
                         classes,
                     );
-                    return Some(Applied { next, delta, edits });
+                    return Some(applied);
                 }
             }
             None
@@ -2142,30 +2356,21 @@ fn apply_at(
                 let mut cursor = pos;
                 let mut bt_ok = true;
                 for cov in &sub.backtrack_coverages {
-                    let mut found = None;
-                    let mut i = cursor;
-                    while i > lo {
-                        i -= 1;
-                        if !is_ignored(
-                            seg[i].id.0,
-                            plan.flags,
-                            plan.mark_filtering_set,
-                            gdef,
-                            classes,
-                        ) {
-                            found = Some(i);
-                            break;
-                        }
-                    }
-                    match found {
-                        Some(prev) if cov.binary_search(&seg[prev].id.0).is_ok() => {
-                            cursor = prev;
-                        }
-                        _ => {
-                            bt_ok = false;
-                            break;
-                        }
-                    }
+                    let found = next_match(
+                        seg,
+                        (lo..cursor).rev(),
+                        plan.flags,
+                        plan.mark_filtering_set,
+                        gdef,
+                        classes,
+                        |character| state.joiners.skips(character, true),
+                        |item| cov.binary_search(&item.id.0).is_ok(),
+                    );
+                    let Some(index) = found else {
+                        bt_ok = false;
+                        break;
+                    };
+                    cursor = index;
                 }
                 if !bt_ok {
                     continue;
@@ -2174,23 +2379,21 @@ fn apply_at(
                 let mut cursor = pos;
                 let mut la_ok = true;
                 for cov in &sub.lookahead_coverages {
-                    match next_unignored(
+                    let found = next_match(
                         seg,
-                        cursor + 1,
-                        hi,
+                        cursor + 1..hi,
                         plan.flags,
                         plan.mark_filtering_set,
                         gdef,
                         classes,
-                    ) {
-                        Some(nidx) if cov.binary_search(&seg[nidx].id.0).is_ok() => {
-                            cursor = nidx;
-                        }
-                        _ => {
-                            la_ok = false;
-                            break;
-                        }
-                    }
+                        |character| state.joiners.skips(character, true),
+                        |item| cov.binary_search(&item.id.0).is_ok(),
+                    );
+                    let Some(index) = found else {
+                        la_ok = false;
+                        break;
+                    };
+                    cursor = index;
                 }
                 if !la_ok {
                     continue;
@@ -2204,7 +2407,6 @@ fn apply_at(
                 return Some(Applied {
                     next: pos,
                     delta: 0,
-                    edits: Vec::new(),
                 });
             }
             None
@@ -2352,7 +2554,9 @@ pub(crate) mod tests {
             x_offset: 0.0,
             y_offset: 0.0,
             y_advance: 0.0,
+            joined: false,
             uid: byte_index as u32,
+            indic: Default::default(),
         }
     }
 
@@ -2656,12 +2860,33 @@ pub(crate) mod tests {
         assert_eq!(seg[0].id.0, 13);
     }
     #[test]
-    fn multiple_empty_sequence_is_rejected_normatively() {
-        // Spec: deletion via Multiple is prohibited (glyphCount > 0).
+    fn contextual_alternates_are_on_and_letters_that_never_join_stay() {
+        assert!(ENABLED_FEATURES.contains(&b"calt"));
+        // Hamza joins nothing: not even its isolated form applies.
+        let mut seg = vec![item(1, 0), item(2, 2)];
+        seg[0].character = '\u{0621}';
+        seg[1].character = '\u{0628}';
+        assert_eq!(joining_form(&seg, 0, 2, 0), 0);
+        assert_eq!(joining_form(&seg, 0, 2, 1), 1);
+    }
+
+    #[test]
+    fn multiple_empty_sequence_removes_the_glyph() {
+        // OpenType once forbade it, but published fonts use it.
         let data = build_gsub(&[(2, 0, super::multiple_tests::multiple_fmt1(&[10], &[vec![]]))]);
         let table = LayoutTable::parse(&data).unwrap();
         let info = table.lookup(0).unwrap();
-        assert!(plan_for_lookup(&table, 0, &info, 100).is_none());
+        assert!(plan_for_lookup(&table, 0, &info, 100).is_some());
+        let program = program_for(&data);
+        let mut seg = vec![item(20, 0), item(10, 1), item(21, 2)];
+        seg[0].byte_end = 1;
+        seg[1].byte_end = 2;
+        let mut state = ExecState::new(ExecutionBudget::default(), 3);
+        state.reset_paragraph(&seg);
+        let mut adv = |_f: super::super::FontId, _g: GlyphId| 1.0;
+        apply_program(&mut seg, 0, 3, &program, &mut state, &mut adv, None);
+        let glyphs: Vec<_> = seg.iter().map(|item| (item.id.0, item.byte_end)).collect();
+        assert_eq!((glyphs[0], glyphs[1].0, glyphs.len()), ((20, 2), 21, 2));
     }
 
     #[test]
@@ -2728,10 +2953,10 @@ pub(crate) mod tests {
     #[test]
     fn contextual_multiple_then_single_remaps_exactly() {
         // Context [10,11]: record0 = Multiple(10->[20,21]),
-        // record1 = Single(11->99). After expansion the
-        // original 11 item must still be the target (uid map).
+        // record1 = Single(11->99). Both glyphs of the
+        // expansion belong to the sequence, so 11 is now third.
         let data = build_gsub(&[
-            (5, 0, context_fmt3(&[vec![10], vec![11]], &[(0, 1), (1, 2)])),
+            (5, 0, context_fmt3(&[vec![10], vec![11]], &[(0, 1), (2, 2)])),
             (
                 2,
                 0,

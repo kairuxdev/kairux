@@ -7,6 +7,46 @@ in `release.toml`.
 
 ## [Unreleased]
 
+- CFF (`OTTO`) fonts and collections: Korean now renders
+  with the Noto CJK fonts that Android and Linux ship.
+  System discovery also reads `.otf` and `.otc` files.
+- CFF2 variable fonts, drawn at the weight set with
+  `Font::with_weight`.
+- Variable TrueType fonts follow `Font::with_weight` and
+  `Font::with_width`. They were drawn at their default design.
+- Color emoji on the CPU and Vulkan renderers, with skin
+  tones, flags, keycaps and joined families, from `COLR` and
+  `CBDT` fonts such as those of Android and Linux.
+  `Glyph::color` returns the pixels of a color glyph.
+- Drawing a glyph for the first time is several times faster.
+- Glyphs start at the side bearing that the font states.
+- Text with fallback fonts inside a layer uses the right font
+  on the CPU renderer.
+- Devanagari (Hindi, Marathi, Nepali, Sanskrit) is shaped by
+  syllable: conjuncts, reph, half forms, the short i and
+  joiners now follow the font's rules.
+- Marks attach where the font places them in every script,
+  including stacked Arabic vowels and Thai tone marks. They
+  were drawn unattached before.
+- Contextual rules of fonts that call other lookups now
+  apply; many were skipped.
+- Marks stay on their letter when the font also moves the
+  letter, as many Thai and Hebrew fonts do, and Nastaliq
+  fonts for Urdu descend along the word as designed.
+- Contextual alternates (`calt`) are applied, such as the
+  arrows of fonts that draw `->` as one sign.
+- Accents and Korean letters typed apart use the composed
+  glyph of the font.
+- Soft hyphens are invisible inside a line and show a hyphen
+  where the line breaks. They were always drawn before.
+- Letter spacing no longer separates marks from their letter,
+  nor letters that touch in Arabic and Devanagari.
+- The Vulkan renderer no longer erases part of a letter where
+  the next one, or another text, overlaps it.
+- The Vulkan renderer draws every image of a frame; only the
+  first one appeared in the right place before.
+- System fonts with only a few Han ideographs no longer
+  replace single characters inside Chinese or Japanese text.
 - `TextField` is at least 200 logical pixels wide unless the
   available space is narrower. `ComponentStyle::min_width`
   changes the minimum. Fields that relied on shrinking to

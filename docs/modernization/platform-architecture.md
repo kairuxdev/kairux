@@ -154,11 +154,10 @@ Typography engine (`lib/src/typography/`): GSUB ligature subset
 and pair kerning (partial shaping, TYP-02), UAX #29 graphemes
 (TYP-04 fixed), UAX #14 line-break subset (TYP-05 partial),
 ordered cross-font fallback + `.notdef` (TYP-01/21 fixed),
-Unicode 15 tables. By-design limits: no bidi/RTL (TYP-06),
-glyf-only fonts — no CFF/TTC/variable (TYP-13), hinting off by
-default (TYP-16). Color emoji, Arabic joining forms and Indic
-reordering are **not** implemented typography features; they must
-not be claimed from input-side work. M10 must sequence these as
+Unicode 15 tables. Later increments added bidi, Arabic joining,
+Devanagari, CFF and variable fonts, and color emoji; the current
+state and limits are in `typography-contract.md`. Hinting is off by
+default (TYP-16). M10 must sequence these as
 separate increments driven by real application requirements, not
 one bundle.
 

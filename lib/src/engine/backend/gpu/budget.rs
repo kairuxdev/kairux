@@ -23,7 +23,8 @@ pub(crate) struct MemoryBudget {
     pub mask_bytes: usize,
     /// Layer render-target pool bytes.
     pub pool_bytes: usize,
-    /// Glyph atlas pages (1024x1024 R8 each).
+    /// Glyph atlas pages (1024x1024 R8 each), and half as many
+    /// RGBA8 ones for color glyphs.
     pub atlas_pages: usize,
     /// Render-target pool entries.
     pub pool_entries: usize,
@@ -67,11 +68,16 @@ impl MemoryBudget {
     }
 
     /// Documented worst-case aggregate of the bounded
-    /// caches (atlas pages are 1 MiB R8 each). Main/screen
+    /// caches (atlas pages are 1 MiB R8 or 4 MiB RGBA8). Main/screen
     /// targets and staging buffers are on top of this and
     /// sized by the framebuffer extent, not by the budget.
     pub(crate) fn aggregate_bytes(&self) -> usize {
-        self.texture_bytes + self.mask_bytes + self.pool_bytes + self.atlas_pages * MIB
+        let atlas = (self.atlas_pages + self.color_atlas_pages() * 4) * MIB;
+        self.texture_bytes + self.mask_bytes + self.pool_bytes + atlas
+    }
+
+    pub(crate) fn color_atlas_pages(&self) -> usize {
+        self.atlas_pages.div_ceil(2)
     }
 
     pub(crate) fn is_mobile(&self) -> bool {
@@ -106,7 +112,7 @@ mod tests {
         let b = MemoryBudget::desktop();
         assert_eq!(
             b.aggregate_bytes(),
-            b.texture_bytes + b.mask_bytes + b.pool_bytes + b.atlas_pages * MIB
+            b.texture_bytes + b.mask_bytes + b.pool_bytes + (8 + 4 * 4) * MIB
         );
     }
 }

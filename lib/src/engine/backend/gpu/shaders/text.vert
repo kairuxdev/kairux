@@ -1,7 +1,8 @@
 // Kairux GPU glyph vertex shader (Phase 05C).
 // Regenerate SPIR-V (committed next to this source):
 //   glslc -fshader-stage=vert text.vert -o text.vert.spv
-// Vertex layout (8 floats, stride 32): ndc, uv, rgb, gamma.
+// Vertex layout (8 floats, stride 32): ndc, uv, rgb, gamma
+// (0 encoded, 1 linear, 2 color glyph).
 #version 450
 layout(location = 0) in vec2 in_ndc;
 layout(location = 1) in vec2 in_uv;

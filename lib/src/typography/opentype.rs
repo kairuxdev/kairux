@@ -235,7 +235,7 @@ impl<'a> LayoutTable<'a> {
         tags
     }
 
-    /// Select a script (exact tag, else DFLT) and language
+    /// Select a script (exact tag, else DFLT, else Latin) and language
     /// system (exact tag, else default). `None` when the
     /// table has no ScriptList or neither record exists.
     pub(crate) fn select_script(
@@ -247,6 +247,7 @@ impl<'a> LayoutTable<'a> {
         let count = usize::from(scripts.u16(0)?);
         let mut chosen: Option<(u16, usize)> = None;
         let mut dflt: Option<(u16, usize)> = None;
+        let mut latin: Option<(u16, usize)> = None;
         for i in 0..count {
             let pos = 2 + i * 6;
             let tag = scripts.bytes(pos, 4)?;
@@ -258,9 +259,11 @@ impl<'a> LayoutTable<'a> {
             }
             if tag == b"DFLT" {
                 dflt = Some(entry);
+            } else if tag == b"latn" {
+                latin = Some(entry);
             }
         }
-        let (script_index, script_off) = chosen.or(dflt)?;
+        let (script_index, script_off) = chosen.or(dflt).or(latin)?;
         let script = scripts.sub(script_off)?;
         let default_langsys_off = usize::from(script.u16(0)?);
         let lang_count = usize::from(script.u16(2)?);
@@ -540,7 +543,9 @@ pub(crate) fn coverage_glyphs(coverage: &Reader<'_>) -> Option<Vec<GlyphId>> {
                 if end < start {
                     return None;
                 }
-                if prev_end.is_some_and(|prev| start <= prev) {
+                // Published fonts repeat the last glyph of a
+                // range as the first of the next one.
+                if prev_end.is_some_and(|prev| start < prev) {
                     return None;
                 }
                 if coverage_index != glyphs.len() {
@@ -704,11 +709,11 @@ impl<'a> GdefTable<'a> {
         if usize::from(set_index) >= count {
             return None;
         }
-        let cov_off = usize::from(sets.u16(4 + usize::from(set_index) * 2)?);
+        let cov_off = sets.u32(4 + usize::from(set_index) * 4)? as usize;
         if cov_off == 0 {
             return Some(false);
         }
-        let coverage_start = self.mark_glyph_sets_off + cov_off;
+        let coverage_start = self.mark_glyph_sets_off.checked_add(cov_off)?;
         let table = self.data.get(coverage_start..)?;
         Some(coverage_index(table, glyph).is_some())
     }
@@ -873,8 +878,9 @@ mod tests {
         assert_eq!(sel.feature_indices, vec![0]);
         let eng = table.select_script(*b"latn", Some(*b"ENG ")).unwrap();
         assert_eq!(eng.feature_indices, vec![0]);
-        // Unknown script without DFLT record: no selection.
-        assert!(table.select_script(*b"grek", None).is_none());
+        // Unknown script without DFLT record: Latin serves.
+        let other = table.select_script(*b"grek", None).unwrap();
+        assert_eq!(other.feature_indices, vec![0]);
         let lookups = table.all_feature_lookups(b"liga").unwrap();
         assert_eq!(lookups, vec![0, 1]);
         let selected = table.selected_feature_lookups(*b"latn", b"liga").unwrap();
@@ -968,7 +974,7 @@ mod tests {
         let sets_at = gdef.len();
         gdef.extend(u16s(&[1, 1])); // format, count
         let cov_rel_pos = gdef.len();
-        gdef.extend(0u16.to_be_bytes()); // coverage offset (patched rel)
+        gdef.extend(0u32.to_be_bytes()); // coverage offset (patched rel)
         let cov_at = gdef.len();
         gdef.extend(u16s(&[1, 1, 67]));
         let write =
@@ -980,7 +986,7 @@ mod tests {
         write(&mut gdef, 12, sets_at as u16);
         let _ = patch;
         let _ = cov_rel_pos;
-        write(&mut gdef, cov_rel_pos, (cov_at - sets_at) as u16);
+        write(&mut gdef, cov_rel_pos + 2, (cov_at - sets_at) as u16);
         let table = GdefTable::parse(&gdef).unwrap();
         assert_eq!(table.glyph_class(GlyphId(65)), Some(GlyphClass::Base));
         assert_eq!(table.glyph_class(GlyphId(67)), Some(GlyphClass::Mark));

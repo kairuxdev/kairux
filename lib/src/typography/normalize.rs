@@ -49,6 +49,89 @@ impl NormScalar {
     }
 }
 
+/// Puts the marks of each letter in the order fonts expect.
+/// Canonical order (NFC) has shadda after the vowel signs, and
+/// the Hebrew points before the dots inside the letter, but
+/// they are drawn from the letter outwards.
+pub(super) fn order_marks(glyphs: &mut [super::gsub::GlyphItem]) {
+    for index in 1..glyphs.len() {
+        let mut at = index;
+        while at > 0 {
+            let (previous, class) = (
+                drawing_class(glyphs[at - 1].character),
+                drawing_class(glyphs[at].character),
+            );
+            if class == 0 || previous <= class {
+                break;
+            }
+            glyphs.swap(at - 1, at);
+            at -= 1;
+        }
+    }
+}
+
+fn drawing_class(character: char) -> u8 {
+    match canonical_combining_class(character) {
+        // Hebrew: shin and sin dots, dagesh, rafe and holam,
+        // then the vowels.
+        24 => 10,
+        25 => 11,
+        21 => 12,
+        23 => 13,
+        19 => 14,
+        class @ 11..=13 => class + 4,
+        class @ 15..=18 => class + 3,
+        10 => 22,
+        14 => 23,
+        20 => 24,
+        22 => 25,
+        // Arabic: shadda, then the vowel signs.
+        33 => 27,
+        class @ 27..=32 => class + 1,
+        class => class,
+    }
+}
+
+/// Splits Thai and Lao AM into its ring and its vowel, with the
+/// ring under any tone mark typed before it.
+pub(super) fn split_am(cluster: &str, start: usize) -> Option<Vec<NormScalar>> {
+    if !cluster.contains(['\u{0E33}', '\u{0EB3}']) {
+        return None;
+    }
+    let mut out: Vec<NormScalar> = Vec::with_capacity(cluster.len());
+    for (at, character) in cluster.char_indices() {
+        let from = (start + at) as u32;
+        let to = from + character.len_utf8() as u32;
+        let (ring, vowel) = match character {
+            '\u{0E33}' => ('\u{0E4D}', '\u{0E32}'),
+            '\u{0EB3}' => ('\u{0ECD}', '\u{0EB2}'),
+            _ => {
+                out.push(NormScalar::new(character, from, to));
+                continue;
+            }
+        };
+        let above = |scalar: &NormScalar| {
+            matches!(
+                scalar.ch,
+                '\u{0E31}' | '\u{0E34}'..='\u{0E37}' | '\u{0E3B}' | '\u{0E47}'..='\u{0E4E}'
+                    | '\u{0EB1}' | '\u{0EB4}'..='\u{0EB7}' | '\u{0EBB}' | '\u{0EC8}'..='\u{0ECD}'
+            )
+        };
+        let marks = out.iter().rev().take_while(|scalar| above(scalar)).count();
+        out.insert(out.len() - marks, NormScalar::new(ring, from, to));
+        out.push(NormScalar::new(vowel, from, to));
+    }
+    Some(out)
+}
+
+/// Whether canonical normalization can change how the
+/// character is drawn, alone or with its neighbours.
+pub(super) fn may_normalize(ch: char) -> bool {
+    canonical_combining_class(ch) != 0
+        || has_canonical_decomposition(ch)
+        || matches!(ch, '\u{1100}'..='\u{11FF}' | '\u{0E33}' | '\u{0EB3}')
+}
+
 /// Canonical combining class (0 when unlisted).
 pub(crate) fn canonical_combining_class(ch: char) -> u8 {
     let cp = ch as u32;
@@ -309,8 +392,12 @@ pub(crate) fn decompose_stack(input: &[NormScalar], buf: &mut [NormScalar]) -> O
 /// or lower than this scalar's) and a composition pair
 /// exists. Composed scalars span the union of both source
 /// ranges. The write index never passes the read index,
-/// so in-place compaction is sound.
-pub(crate) fn compose_in_place(items: &mut [NormScalar]) -> usize {
+/// so in-place compaction is sound. `accept` can refuse a
+/// composite, for example one that the font does not have.
+pub(crate) fn compose_in_place(
+    items: &mut [NormScalar],
+    mut accept: impl FnMut(char) -> bool,
+) -> usize {
     let mut write = 0usize;
     let mut starter: Option<usize> = None;
     let mut last_cc: u8 = 0;
@@ -320,6 +407,7 @@ pub(crate) fn compose_in_place(items: &mut [NormScalar]) -> usize {
         if let Some(si) = starter
             && (last_cc == 0 || last_cc < cc)
             && let Some(composite) = compose_pair(items[si].ch, item.ch)
+            && accept(composite)
         {
             items[si].ch = composite;
             items[si].start = items[si].start.min(item.start);
@@ -341,7 +429,7 @@ pub(crate) fn compose_in_place(items: &mut [NormScalar]) -> usize {
 /// NFC composition of canonically ordered decomposed input.
 pub(crate) fn compose_annotated(input: &[NormScalar]) -> Vec<NormScalar> {
     let mut out: Vec<NormScalar> = input.to_vec();
-    let len = compose_in_place(&mut out);
+    let len = compose_in_place(&mut out, |_| true);
     out.truncate(len);
     out
 }

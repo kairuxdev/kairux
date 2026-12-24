@@ -103,6 +103,32 @@ fn gpu_texture_cache_keeps_shared_image_identity_alive() {
     );
 }
 
+/// Several different images in one frame must all be drawn.
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_draws_every_shared_image_of_a_column() {
+    use kairux::widgets::{Column, RgbImage};
+
+    let Some(mut gpu) = common::gpu_frame(100, 200, Color(0, 0, 0), "image column") else {
+        return;
+    };
+    let colors = [[240, 32, 16], [16, 240, 32], [32, 16, 240], [200, 200, 40]];
+    let view = colors
+        .iter()
+        .fold(Column::new(), |column, color| {
+            let image = RgbImage::new_shared(color.repeat(60 * 30).into(), 60, 30).unwrap();
+            column.child(image.cover(60, 30).build())
+        })
+        .build();
+    for _ in 0..3 {
+        gpu.render(&view).unwrap();
+        for (index, [r, g, b]) in colors.into_iter().enumerate() {
+            let pixel = gpu.pixels()[(15 + index * 30) * 100 + 30];
+            assert_eq!(pixel, Color(r, g, b), "image {index}");
+        }
+    }
+}
+
 #[cfg(feature = "vulkan")]
 #[test]
 #[ignore = "run explicitly to measure Vulkan resource lifecycle on the local device"]
@@ -569,6 +595,116 @@ fn gpu_text_matches_cpu_and_persists_across_frames() {
         over * 100 < (320 * 120 * 3) * 2,
         "text over tolerance: {over}"
     );
+}
+
+/// Letters that touch must not erase each other, and neither
+/// must one text over another.
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_keeps_text_under_overlapping_glyphs() {
+    struct Overlaid;
+    impl CustomPaint for Overlaid {
+        fn measure(&self) -> (usize, usize) {
+            (320, 60)
+        }
+        fn paint(&self, canvas: &mut dyn PaintSink) {
+            use kairux::typography::{FontFamily, TextStyle};
+            let style = TextStyle {
+                size: 32.0,
+                ..TextStyle::default()
+            };
+            let mut text = |x, value: &str, color| {
+                canvas.draw_text(
+                    value,
+                    Point::new(x, 10.0),
+                    &style,
+                    &FontFamily::Roboto,
+                    color,
+                );
+            };
+            text(10.0, "WWWWWW", Color(255, 60, 60));
+            text(18.0, "OOOOOO", Color(60, 220, 255));
+        }
+    }
+
+    let tight = Text::new("WAVE offset")
+        .size(36.0)
+        .letter_spacing(-8.0)
+        .color(Color(255, 255, 255))
+        .build();
+    for view in [tight, Custom::new(std::sync::Arc::new(Overlaid)).build()] {
+        let Some(mut gpu) = common::gpu_frame(320, 80, Color(10, 10, 10), "text overlap") else {
+            return;
+        };
+        let mut cpu = Frame::new(320, 80, Color(10, 10, 10)).unwrap();
+        for _ in 0..2 {
+            gpu.render(&view).unwrap();
+        }
+        cpu.render(&view).unwrap();
+        let (mean, max_err, _) = channel_error(gpu.pixels(), cpu.pixels());
+        assert!(mean < 0.1 && max_err <= 6, "mean {mean} max {max_err}");
+    }
+}
+
+/// Color glyphs next to letters, over them, rotated and in a
+/// layer look the same on both backends.
+#[cfg(feature = "vulkan")]
+#[test]
+fn gpu_emoji_match_cpu() {
+    use kairux::typography::{Font, FontFamily};
+    const FONTS: [&[u8]; 2] = [
+        include_bytes!("fixtures/fonts/NotoColorEmoji-COLR-Subset.ttf"),
+        include_bytes!("fixtures/fonts/NotoColorEmoji-CBDT-Subset.ttf"),
+    ];
+    let text = |spacing: f32| {
+        Text::new("Va😀W👨\u{200D}👩\u{200D}👧o🇨🇴1\u{FE0F}\u{20E3}j")
+            .size(30.0)
+            .letter_spacing(spacing)
+            .color(Color(255, 200, 200))
+            .build()
+    };
+    let views = [
+        text(0.0),
+        text(-9.0),
+        text(-9.0).opacity(140),
+        kairux::core::transform_view(
+            kairux::core::Transform2D::from_rotation(0.2),
+            kairux::core::TransformOrigin::default(),
+            text(0.0),
+        ),
+    ];
+    for data in FONTS {
+        for (index, view) in views.iter().enumerate() {
+            let name = "gpu_emoji_match_cpu";
+            let Some(mut gpu) = common::gpu_frame(320, 100, Color(20, 30, 40), name) else {
+                return;
+            };
+            let mut cpu = Frame::new(320, 100, Color(20, 30, 40)).unwrap();
+            for frame in [&mut gpu, &mut cpu] {
+                let fonts = frame.typography_mut();
+                let font = Font::new(FontFamily::custom("Emoji"), data);
+                let id = fonts.register(font).unwrap();
+                fonts.register_fallback(id).unwrap();
+                for _ in 0..2 {
+                    frame.render(view).unwrap();
+                }
+            }
+            let (mean, max_err, over) = channel_error(gpu.pixels(), cpu.pixels());
+            println!("view {index}: mean {mean} max {max_err} over {over}");
+            let (mean_limit, max_limit) = match index {
+                // A letter over an emoji is merged with it, which
+                // leaves its edges without the gamma of the text.
+                1 => (0.2, 80),
+                // Rotated text samples its images differently.
+                3 => (2.0, 255),
+                _ => (0.1, 24),
+            };
+            assert!(
+                mean < mean_limit && max_err <= max_limit,
+                "view {index}: mean {mean} max {max_err}"
+            );
+        }
+    }
 }
 
 #[allow(dead_code)] // constructed only in vulkan-gated tests

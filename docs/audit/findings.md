@@ -114,7 +114,7 @@ register as audited; resolution status lives in the table's Status column.
 | RT-26 | Runtime/Android | P3 | Suspicion (driver/OS-sequence dependent; no reproduction in M06.7) | M10 | `attach_native` ignores a new window while a swapchain exists |
 | TYP-21 | Typography | P2 | **Fixed in M06.7** (discovery wired at launch sites); lazy resolution + coverage indexing in KPA-04B | M06 | System font discovery exists but no host/runtime ever called it; fallback chain empty in real apps |
 | TYP-01 | Typography | P1 | **Fixed in M06.5** (ordered cross-font fallback chain + `.notdef` endpoint) | M06 | Missing glyph hard-fails whole frame; no `.notdef`/fallback |
-| TYP-02 | Typography | P2 | Partially resolved in M06.5 (GSUB `liga` subset; other lookups/mark attachment pending) | M06 | No shaping engine (GSUB absent) |
+| TYP-02 | Typography | P2 | Partially resolved: GSUB, GPOS mark attachment, Arabic and Devanagari work; other Indic scripts only on user request | M06 | No shaping engine (GSUB absent) |
 | TYP-03 | Typography | P3 | **Fixed in M06.5** (per-font pair cache in ParsedFont) | M06 | Kerning subset rescanned per pair |
 | TYP-04 | Editing | P2 | **Fixed in M06.5** (UAX #29 grapheme movement/deletion, Unicode 15.0) | M07 | Scalar-only cursor movement (no UAX #29) |
 | TYP-05 | Typography | P2 | Partially resolved in M06.5 (UAX #14 subset: hyphen/solidus breaks, closing-punctuation guard) | M06 | Line breaking is whitespace-run wrap, not UAX #14 |
@@ -125,7 +125,7 @@ register as audited; resolution status lives in the table's Status column.
 | TYP-10 | Platform IME | P2 | Confirmed gap | M10 | Android IME gets no cursor geometry |
 | TYP-11 | Platform IME | P3 | Confirmed gap | M10 | Composing text indistinguishable on Android |
 | TYP-12 | Platform IME | P2 | Confirmed gap | M10 | Linux XIM commit-only, no spot/preedit |
-| TYP-13 | Typography | P2 | By-design limitation | M06 | glyf-only fonts; no CFF/TTC/variable |
+| TYP-13 | Typography | P2 | Resolved (collections 2026-12-19, CFF, CFF2 and `gvar` 2026-12-24) | M06 | None in the audited formats |
 | TYP-14 | Typography | P3 | Confirmed mismatch | M07 | 5 embedded faces vs 9 weights; 54 files unused |
 | TYP-15 | Typography | P3 | Confirmed gap | M09 | Parser robust by inspection, zero malformed-input tests |
 | TYP-16 | Typography | P3 | By-design divergence | M06 | Hinting off by default; gamma differs in layers |
@@ -1125,6 +1125,9 @@ cursor under ibus/fcitx after field scroll.
 loca+hmtx mandatory; no CFF/OTTO/TTC/variable axes. Blocks CJK fallback
 fonts. Fix: TTC face selection + CFF (large) or documented format matrix.
 Acceptance: OTTO/TTC fixtures render or typed `UnsupportedFormat` tested.
+Collections, CFF and CFF2 with its weight axis are implemented
+(`cff.rs`, `variation.rs`, `tests/typography_scripts.rs`), and so are
+the weight and width axes of TrueType fonts (`gvar.rs`).
 
 **TYP-14 — Weight/width resolution mismatch (P3, confirmed, M07).**
 5 faces registered (`manager.rs:550-588`) vs 9 `FontWeight` values; style >

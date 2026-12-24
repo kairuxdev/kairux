@@ -41,6 +41,17 @@ pub enum FontWidth {
     Normal,
 }
 
+impl FontWidth {
+    /// Percentage of the normal width, as in the `wdth` axis.
+    pub const fn percentage(self) -> f32 {
+        match self {
+            Self::Condensed => 75.0,
+            Self::SemiCondensed => 87.5,
+            Self::Normal => 100.0,
+        }
+    }
+}
+
 /// Visual text configuration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {

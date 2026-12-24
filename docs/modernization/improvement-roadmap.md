@@ -83,6 +83,8 @@ rasterization behind the existing glyph cache budgets;
 per codepoint). **Out:** variable fonts and CFF/TTC
 (IMP-6). **Gate:** color emoji renders on Linux and
 Android physical devices; shaping audit published.
+**Status (2026-12-24):** (b) and (c) are implemented, for
+`COLR` and `CBDT` fonts; see typography-contract.md.
 
 ## IMP-4 — Layout contract completion (KCP.02)
 
@@ -127,10 +129,9 @@ Hardware-gated, in order of unblocking value:
   the confirmed pointer double-conversion fix (AppKit
   points must not be divided by backing scale) —
   requires a Mac.
-- **Variable fonts (`fvar`/`gvar`/axes) and CFF/TTC
-  ingestion:** only with a concrete coverage need
-  (macOS system fonts, design-variable axes); both are
-  large and must not precede their demand.
+- **Variable fonts and CFF/TTC ingestion:** implemented
+  2026-12-24 for the weight and width axes; see
+  typography-contract.md.
 - **Camera-relative `f64` spatial paths:** only if
   large-world spatial scenes become a real use case.
 - **KDX.1 declarative expansion** (`ui!` grammar,

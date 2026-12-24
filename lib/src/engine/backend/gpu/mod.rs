@@ -597,7 +597,11 @@ impl GpuBackend {
             text_stencil_pipeline: None,
             text_stencil_format: 0,
             text_pipeline_format: 0,
-            atlas: self::glyph_atlas::GlyphAtlas::with_pages(1024, budget.atlas_pages),
+            atlas: self::glyph_atlas::GlyphAtlas::with_pages(
+                1024,
+                budget.atlas_pages,
+                budget.color_atlas_pages(),
+            ),
             atlas_available: false,
             atlas_config: None,
             text_fb_sets: std::collections::HashMap::new(),
@@ -1958,8 +1962,11 @@ impl GpuBackend {
         let page_dim = page_dim_for_device(self.ctx.info.max_image_dimension_2d);
         self.atlas_available = sampled && page_dim >= 256;
         if self.atlas_available {
-            self.atlas =
-                self::glyph_atlas::GlyphAtlas::with_pages(page_dim, self.budget.atlas_pages);
+            self.atlas = self::glyph_atlas::GlyphAtlas::with_pages(
+                page_dim,
+                self.budget.atlas_pages,
+                self.budget.color_atlas_pages(),
+            );
         }
         Ok(())
     }
@@ -2723,7 +2730,6 @@ impl GpuBackend {
             );
             let base_vert = (self.image_vertices.len() / 12) as u32;
             let first_index = self.image_indices.len() as u32;
-            let byte_offset = (self.image_vertices.len() * 4) as VkDeviceSize;
             let (x, y) = (logical.x, logical.y);
             let (x1, y1) = (logical.x + logical.width, logical.y + logical.height);
             let density = if self.density > 0.0 {
@@ -2777,7 +2783,8 @@ impl GpuBackend {
                 0,
                 1,
                 &vertex_buffer,
-                &byte_offset,
+                // Indices are absolute (`base_vert`).
+                &0,
             );
             let index_buffer = self
                 .image_index_buffer
@@ -2835,6 +2842,7 @@ impl GpuBackend {
             top: i32,
             w: u32,
             h: u32,
+            color: bool,
         }
         let mut builders: Vec<Option<(Vec<Tentative>, Color, Transform2D)>> =
             (0..commands.len()).map(|_| None).collect();
@@ -2877,8 +2885,10 @@ impl GpuBackend {
             let origin_x = scaled_coord(*x, self.density);
             let origin_y = scaled_coord(*y, self.density);
             let clamp_i32 = |v: i128| v.clamp(i32::MIN as i128, i32::MAX as i128) as i32;
-            let mut quads = Vec::new();
+            let mut placed = Vec::new();
+            let mut lines = Vec::with_capacity(managed.layout.lines.len());
             for line in &managed.layout.lines {
+                lines.push(placed.len());
                 for positioned in &line.glyphs {
                     let glyph = fonts
                         .glyph_ref_at(
@@ -2888,8 +2898,7 @@ impl GpuBackend {
                             positioned.position.offset,
                         )
                         .map_err(GpuError::Font)?;
-                    let (w, h) = (glyph.width() as u32, glyph.height() as u32);
-                    if w == 0 || h == 0 {
+                    if glyph.width() == 0 || glyph.height() == 0 {
                         continue;
                     }
                     let key = (
@@ -2898,27 +2907,37 @@ impl GpuBackend {
                         managed.layout.font_size.to_bits(),
                         positioned.position.offset.x_index(),
                         positioned.position.offset.y_index(),
+                        0,
                     );
                     let left = origin_x
                         + i128::from(positioned.position.x)
                         + i128::from(glyph.metrics().bearing_x);
                     let top = origin_y + i128::from(positioned.position.y)
                         - i128::from(glyph.metrics().bearing_y);
-                    if self.atlas.peek(&key).is_none() && !pending_keys.contains(&key) {
-                        // Count the miss (lookup returns None).
-                        self.atlas.lookup(&key);
-                        pending_keys.insert(key);
-                        pending.push((key, glyph.into_owned()));
-                    } else {
-                        self.atlas.lookup(&key);
-                    }
-                    quads.push(Tentative {
+                    placed.push(PlacedGlyph {
                         key,
-                        left: clamp_i32(left),
-                        top: clamp_i32(top),
-                        w,
-                        h,
+                        glyph: glyph.into_owned(),
+                        x: clamp_i32(left),
+                        y: clamp_i32(top),
                     });
+                }
+            }
+            let masks = merge_overlaps(&placed, &lines, *color, |key| {
+                // Counts the hit or the miss.
+                self.atlas.lookup(key).is_some() || !pending_keys.insert(*key)
+            });
+            let mut quads = Vec::with_capacity(placed.len());
+            for (glyph, merged) in placed.into_iter().zip(masks) {
+                quads.push(Tentative {
+                    key: merged.key,
+                    color: merged.color,
+                    left: glyph.x,
+                    top: glyph.y,
+                    w: glyph.glyph.width() as u32,
+                    h: glyph.glyph.height() as u32,
+                });
+                if let Some(image) = merged.image {
+                    pending.push((merged.key, image));
                 }
             }
             builders[idx] = Some((quads, *color, *transform));
@@ -2951,11 +2970,13 @@ impl GpuBackend {
                             y: t.top,
                             w: t.w,
                             h: t.h,
+                            color: t.color,
                         });
                     }
                 }
                 total_quads += quads.len();
                 runs[idx] = Some(PreparedRun {
+                    bounds: self.text_bounds(&quads, transform),
                     quads,
                     color,
                     gamma_linear,
@@ -2965,6 +2986,36 @@ impl GpuBackend {
         }
         self.ensure_text_capacity(total_quads * 4 * 32 + 32, total_quads * 24 + 24)?;
         Ok(runs)
+    }
+
+    /// Physical-space form of a run transform, which applies to
+    /// quads that already are in physical pixels.
+    fn physical_run_transform(&self, transform: Transform2D) -> Transform2D {
+        let density = if self.density > 0.0 && self.density.is_finite() {
+            self.density
+        } else {
+            1.0
+        };
+        Transform2D::from_scale(density, density)
+            .concat(transform)
+            .concat(Transform2D::from_scale(1.0 / density, 1.0 / density))
+    }
+
+    fn text_bounds(&self, quads: &[PreparedGlyphQuad], transform: Transform2D) -> [f32; 4] {
+        let transform = self.physical_run_transform(transform);
+        let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for quad in quads {
+            let (x, y) = (quad.x as f32, quad.y as f32);
+            let (right, bottom) = (x + quad.w as f32, y + quad.h as f32);
+            for (x, y) in [(x, y), (right, y), (right, bottom), (x, bottom)] {
+                let point = transform.map_point(crate::core::Point::new(x, y));
+                bounds[0] = bounds[0].min(point.x);
+                bounds[1] = bounds[1].min(point.y);
+                bounds[2] = bounds[2].max(point.x);
+                bounds[3] = bounds[3].max(point.y);
+            }
+        }
+        bounds
     }
 
     /// Uploads all newly packed glyph masks in one staging
@@ -2996,6 +3047,7 @@ impl GpuBackend {
             match self.atlas.pack(
                 &self.ctx,
                 *key,
+                glyph.color().is_some(),
                 glyph.width() as u32,
                 glyph.height() as u32,
                 self.frame_no,
@@ -3027,9 +3079,15 @@ impl GpuBackend {
         self.staging_scratch.clear();
         let mut offsets: Vec<u64> = Vec::with_capacity(placements.len());
         for &(_, _, idx) in &placements {
+            let glyph = &pending[idx].1;
+            if glyph.color().is_some() {
+                // A copy starts at a whole pixel of the page.
+                let aligned = self.staging_scratch.len().next_multiple_of(4);
+                self.staging_scratch.resize(aligned, 0);
+            }
             offsets.push(self.staging_scratch.len() as u64);
             self.staging_scratch
-                .extend_from_slice(pending[idx].1.coverage());
+                .extend_from_slice(glyph.color().unwrap_or(glyph.coverage()));
         }
         let staging_buffer = self.refill_staging()?;
         // SAFETY: own command resources; pages' layouts are
@@ -3144,11 +3202,7 @@ impl GpuBackend {
         for &page_idx in &touched {
             self.atlas.mark_uploaded(page_idx);
         }
-        let total_bytes: u64 = placements
-            .iter()
-            .map(|&(_, rect, _)| (rect.w as u64) * (rect.h as u64))
-            .sum();
-        self.atlas.note_upload(total_bytes);
+        self.atlas.note_upload(self.staging_scratch.len() as u64);
         Ok(())
     }
 
@@ -3336,19 +3390,7 @@ impl GpuBackend {
             } else {
                 0.0
             };
-            // Physical-space form of the run transform:
-            // S(density) ∘ T ∘ S(1/density) over quad coords,
-            // which are already physical pixels.
-            let phys_transform = {
-                let d = if self.density > 0.0 && self.density.is_finite() {
-                    self.density
-                } else {
-                    1.0
-                };
-                Transform2D::from_scale(d, d)
-                    .concat(run.transform)
-                    .concat(Transform2D::from_scale(1.0 / d, 1.0 / d))
-            };
+            let phys_transform = self.physical_run_transform(run.transform);
             let mut cur_page: Option<usize> = None;
             let mut first_index = 0u32;
             let mut count = 0u32;
@@ -3386,6 +3428,8 @@ impl GpuBackend {
                     cur_page = Some(quad.page);
                     first_index = self.text_indices.len() as u32;
                 }
+                // The shader takes its colors from the atlas.
+                let gamma = if quad.color { 2.0 } else { gamma };
                 let base = (self.text_vertices.len() / 8) as u32;
                 let (x, y) = (quad.x as f32, quad.y as f32);
                 let (x1, y1) = (x + quad.w as f32, y + quad.h as f32);
@@ -5645,6 +5689,8 @@ impl GpuBackend {
             let mut clear_color = self.background;
             let mut started = false;
             let mut in_text = false;
+            // Bounds of the text drawn since the last snapshot.
+            let mut segment_text: Vec<[f32; 4]> = Vec::new();
             let mut b_kind: Option<BKind> = None;
             // Global command index through which the loop
             // is inside a just-recorded layer range (the
@@ -6296,7 +6342,17 @@ impl GpuBackend {
                             .and_then(|run| run.as_ref());
                         match run {
                             Some(run) if !text_pipeline_handle.is_null() && !fb_text.is_null() => {
-                                if !in_text {
+                                // A snapshot holds nothing of the
+                                // runs drawn since, so text over
+                                // other text needs a new one.
+                                let over_text = segment_text.iter().any(|other: &[f32; 4]| {
+                                    run.bounds[0] < other[2]
+                                        && other[0] < run.bounds[2]
+                                        && run.bounds[1] < other[3]
+                                        && other[1] < run.bounds[3]
+                                });
+                                if !in_text || over_text {
+                                    segment_text.clear();
                                     if started {
                                         end_pass!();
                                     } else if first_instance {
@@ -6411,6 +6467,7 @@ impl GpuBackend {
                                     in_text = true;
                                     b_kind = Some(BKind::Text);
                                 }
+                                segment_text.push(run.bounds);
                                 self.draw_text_run(
                                     cmd,
                                     run,
