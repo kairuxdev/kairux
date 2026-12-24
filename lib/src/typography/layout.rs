@@ -176,6 +176,13 @@ pub struct PositionedGlyph {
     /// Vertical position of the baseline.
     pub y: f32,
 
+    /// GPOS placement adjustment in physical pixels. `x` and `y`
+    /// already include these offsets; these fields expose the shaping
+    /// result for custom renderers and diagnostics.
+    pub x_offset: f32,
+    /// Positive values move the glyph up from its baseline.
+    pub y_offset: f32,
+
     /// Original horizontal advance.
     pub advance_x: f32,
     /// Pen position before glyph placement offsets are applied.
@@ -190,6 +197,15 @@ pub struct PositionedGlyph {
 
     /// Quantized physical position.
     pub position: SubpixelPosition,
+}
+
+impl PositionedGlyph {
+    /// Logical UTF-8 byte range consumed by this glyph. For ligatures
+    /// this spans all components; reordered glyphs keep their original
+    /// logical range.
+    pub fn cluster_range(&self) -> std::ops::Range<usize> {
+        self.byte_index..self.byte_end
+    }
 }
 
 /// Crate-internal glyph run (KTE.2): a maximal span of
@@ -408,6 +424,66 @@ impl FontLookup<'_> {
             }
         }
         self.resolve_probe(character)
+    }
+
+    /// Selects the first font that maps every scalar in a grapheme
+    /// cluster. If no single face covers the cluster, callers retain
+    /// the established per-character fallback behavior.
+    fn resolve_cluster_font(&mut self, characters: &[char]) -> Option<FontId> {
+        if characters.is_empty() {
+            return Some(self.primary_id);
+        }
+        let covers_with = |parser: &FontParser<'_>| {
+            characters.iter().all(
+                |&character| matches!(parser.glyph_id(character), Ok(Some(glyph)) if glyph.0 != 0),
+            )
+        };
+        if covers_with(&self.primary) {
+            return Some(self.primary_id);
+        }
+
+        let pre_parsed_ids: Vec<_> = self.pre_parsed.iter().map(|(id, _)| *id).collect();
+        for font_id in pre_parsed_ids {
+            if self
+                .parser_for(font_id)
+                .is_some_and(|parser| covers_with(&parser))
+            {
+                return Some(font_id);
+            }
+        }
+
+        let chain = self.chain.to_vec();
+        for font_id in chain {
+            if font_id == self.primary_id
+                || !characters
+                    .iter()
+                    .all(|&character| (self.covers)(font_id, character))
+            {
+                continue;
+            }
+            if self
+                .parser_for(font_id)
+                .is_some_and(|parser| covers_with(&parser))
+            {
+                return Some(font_id);
+            }
+        }
+        None
+    }
+
+    fn resolve_cluster_text(&mut self, text: &str) -> Option<FontId> {
+        let primary_covers = text.chars().all(|character| {
+            let mapped = if character == '\t' { ' ' } else { character };
+            matches!(self.primary.glyph_id(mapped), Ok(Some(glyph)) if glyph.0 != 0)
+        });
+        if primary_covers {
+            return Some(self.primary_id);
+        }
+        let characters: Vec<char> = text
+            .chars()
+            .map(|character| if character == '\t' { ' ' } else { character })
+            .collect();
+        self.resolve_cluster_font(&characters)
     }
 
     fn resolve_probe(&mut self, character: char) -> Result<(FontId, GlyphId), LayoutError> {
@@ -757,35 +833,74 @@ impl TextLayout {
                     super::normalize::has_canonical_decomposition(c)
                         || super::normalize::canonical_combining_class(c) != 0
                 });
-            if needs_norm
-                && let Some(chosen) = Self::normalized_representation(lookup, cluster, start)
+            if let Some(cluster_font) = lookup.resolve_cluster_text(cluster)
+                && cluster_font != lookup.primary_id
             {
-                let mut first = true;
-                let mut cluster_font = FontId(0);
-                for item in &chosen {
-                    let mapped = if item.ch == '\t' { ' ' } else { item.ch };
-                    let (fid, gid) = if first {
-                        let resolved = lookup.resolve_char(mapped)?;
-                        cluster_font = resolved.0;
-                        first = false;
-                        resolved
-                    } else {
-                        match lookup.parser_for(cluster_font).and_then(|parser| {
-                            match parser.glyph_id(mapped) {
-                                Ok(Some(gid)) => Some(gid),
-                                _ => None,
-                            }
-                        }) {
-                            Some(gid) => (cluster_font, gid),
-                            None => lookup.resolve_char(mapped)?,
-                        }
-                    };
+                let resolved: Vec<_> = {
+                    let parser = lookup
+                        .parser_for(cluster_font)
+                        .expect("selected fallback font remains available");
+                    cluster
+                        .char_indices()
+                        .map(|(rel, original)| {
+                            let mapped = if original == '\t' { ' ' } else { original };
+                            let glyph = parser
+                                .glyph_id(mapped)
+                                .expect("cluster coverage was validated")
+                                .expect("cluster coverage was validated");
+                            (rel, original, mapped, glyph)
+                        })
+                        .collect()
+                };
+                for (rel, original, mapped, glyph) in resolved {
+                    let byte_index = start + rel;
                     Self::push_glyph_item(
                         lookup,
                         &mut paragraph,
                         &mut scale_cache,
                         &mut next_uid,
-                        fid,
+                        cluster_font,
+                        glyph,
+                        mapped,
+                        byte_index,
+                        byte_index + original.len_utf8(),
+                        original,
+                        font_size,
+                        level_of_byte(&bidi_ctx, byte_index),
+                    )?;
+                }
+                continue;
+            }
+            if needs_norm
+                && let Some(chosen) = Self::normalized_representation(lookup, cluster, start)
+            {
+                let chosen_chars: Vec<char> = chosen.iter().map(|item| item.ch).collect();
+                let cluster_font = lookup
+                    .resolve_cluster_font(&chosen_chars)
+                    .expect("normalized representation was checked for one-font coverage");
+                let resolved: Vec<_> = {
+                    let parser = lookup
+                        .parser_for(cluster_font)
+                        .expect("selected fallback font remains available");
+                    chosen
+                        .iter()
+                        .map(|item| {
+                            let mapped = if item.ch == '\t' { ' ' } else { item.ch };
+                            let glyph = parser
+                                .glyph_id(mapped)
+                                .expect("normalized coverage was validated")
+                                .expect("normalized coverage was validated");
+                            (item, mapped, glyph)
+                        })
+                        .collect()
+                };
+                for (item, mapped, gid) in resolved {
+                    Self::push_glyph_item(
+                        lookup,
+                        &mut paragraph,
+                        &mut scale_cache,
+                        &mut next_uid,
+                        cluster_font,
                         gid,
                         mapped,
                         item.start as usize,
@@ -1039,17 +1154,16 @@ impl TextLayout {
             expansion_cap,
         };
         let covered = |lookup: &mut FontLookup<'_>, items: &[NormScalar]| -> bool {
-            items.iter().all(|item| {
-                let mapped = if item.ch == '\t' { ' ' } else { item.ch };
-                matches!(lookup.resolve_char(mapped), Ok((_, gid)) if gid.0 != 0)
-            })
+            let characters: Vec<char> = items
+                .iter()
+                .map(|item| if item.ch == '\t' { ' ' } else { item.ch })
+                .collect();
+            lookup.resolve_cluster_font(&characters).is_some()
         };
-        // Covered originals keep the existing path at zero
-        // extra allocation (the common case).
-        let original_covered = cluster.chars().all(|ch| {
-            let mapped = if ch == '\t' { ' ' } else { ch };
-            matches!(lookup.resolve_char(mapped), Ok((_, gid)) if gid.0 != 0)
-        });
+        // Preserve the source representation when a single face can
+        // shape the complete cluster. Mixed-font coverage may still
+        // choose a canonical representation backed by one face.
+        let original_covered = lookup.resolve_cluster_text(cluster).is_some();
         if original_covered {
             return None;
         }
@@ -1759,6 +1873,8 @@ impl TextLayout {
                 y,
                 advance_x: item.advance,
                 pen_x: x - item.x_offset,
+                x_offset: item.x_offset,
+                y_offset: item.y_offset,
                 byte_index: item.byte_index,
                 byte_end: item.byte_end,
                 bidi_level: bidi
@@ -1920,6 +2036,46 @@ mod tests {
         );
         // Position of the fallback glyph follows the primary advance.
         assert!(close(glyphs[1].x, glyphs[0].advance_x));
+    }
+
+    #[test]
+    fn fallback_prefers_one_font_for_a_complete_grapheme_cluster() {
+        let primary_bytes = synthetic_primary();
+        let primary_font = Font::new(FontFamily::custom("Primary"), primary_bytes);
+        let fallback_font = Font::new(
+            FontFamily::custom("Fallback"),
+            include_bytes!("../../../tests/fixtures/fonts/DejaVuSans.ttf").as_slice(),
+        );
+        let primary = FontParser::parse(&primary_font).unwrap();
+        let fallback = FontParser::parse(&fallback_font).unwrap();
+        let text = "A\u{0345}";
+        assert!(primary.glyph_id('A').unwrap().is_some());
+        assert!(primary.glyph_id('\u{0345}').unwrap().is_none());
+        assert!(
+            fallback
+                .glyph_id('A')
+                .unwrap()
+                .is_some_and(|gid| gid.0 != 0)
+        );
+        assert!(
+            fallback
+                .glyph_id('\u{0345}')
+                .unwrap()
+                .is_some_and(|gid| gid.0 != 0)
+        );
+
+        let result = TextLayout::layout_with_fonts(
+            &[(FontId(1), &primary), (FontId(2), &fallback)],
+            text,
+            &TextStyle::new(20.0),
+            &LayoutConfig::default(),
+        )
+        .unwrap();
+        let glyphs: Vec<_> = result.lines.iter().flat_map(|line| &line.glyphs).collect();
+        assert_eq!(glyphs.len(), 2);
+        assert!(glyphs.iter().all(|glyph| glyph.font_id == FontId(2)));
+        assert_eq!(glyphs[0].cluster_range(), 0..1);
+        assert_eq!(glyphs[1].cluster_range(), 1..3);
     }
 
     #[test]
@@ -2498,6 +2654,9 @@ mod tests {
         assert_ne!(glyphs[0].id, f_id);
         assert_eq!(glyphs[0].character, 'f');
         assert_eq!(glyphs[0].byte_index, 0);
+        assert_eq!(glyphs[0].cluster_range(), 0..2);
+        assert_eq!(glyphs[0].x_offset, 0.0);
+        assert_eq!(glyphs[0].y_offset, 0.0);
     }
 
     #[test]

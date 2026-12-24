@@ -2238,7 +2238,9 @@ fn typography_lab(
     });
     let field_key = WidgetKey::new("gallery-labs", "type-field");
     let field = TextField::new(field_key, ButtonId(2601))
-        .placeholder("Type here (multiline editing in Forms lab)")
+        .initial("Kairux editor: English words around العربية mixed-direction text, followed by another wrapped line for keyboard testing.")
+        .multiline(true)
+        .max_lines(4)
         .build(ctx);
     let d = ctx.diagnostics();
     let mut col = Column::new().spacing(6);
@@ -2264,7 +2266,7 @@ fn typography_lab(
         ))
         .child(hint(
             theme,
-            "Arabic/Indic/bidi shaping: not implemented yet (KTE program) — samples would render without joining or reordering.",
+            "Arabic shaping is partial. Devanagari supports a tested subset: selected conjuncts and U+093F pre-base placement. Full Indic syllable shaping and other Indic scripts are not supported yet.",
         ))
         .child(field)
         .child(row(

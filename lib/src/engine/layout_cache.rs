@@ -30,7 +30,7 @@ pub(crate) struct CachedLayout {
     /// trees retain O(n) unique skeleton memory instead of
     /// O(n^2) duplicated subtrees.
     children: Vec<Arc<CachedLayout>>,
-    text_positions: std::sync::Arc<[(usize, f32, f32)]>,
+    text_positions: std::sync::Arc<[(usize, f32, f32, crate::editing::CaretAffinity)]>,
     text_cells: Arc<[(crate::editing::VisualCell, f32)]>,
     text_height: usize,
     text_line_height: usize,
@@ -71,7 +71,8 @@ impl CachedLayout {
         // accounted under their own entries, not here).
         let mut bytes = size_of::<CachedLayout>()
             + 2 * size_of::<usize>()
-            + layout.text_positions.len() * size_of::<(usize, f32, f32)>()
+            + layout.text_positions.len()
+                * size_of::<(usize, f32, f32, crate::editing::CaretAffinity)>()
             + layout.text_cells.len() * size_of::<(crate::editing::VisualCell, f32)>()
             + layout.children.len() * size_of::<Arc<CachedLayout>>();
         let mut children = Vec::with_capacity(layout.children.len());

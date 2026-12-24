@@ -54,6 +54,21 @@ pub(crate) const ENABLED_FEATURES: &[&[u8; 4]] = &[
     b"abvm", b"blwm", b"ccmp", b"clig", b"dist", b"liga", b"locl", b"rclt",
 ];
 
+/// Ordered Devanagari GSUB stages from the registered OpenType
+/// shaping sequence. Syllable analysis and the intervening glyph
+/// reordering are still required for complete Indic shaping.
+const DEVANAGARI_GSUB_STAGES: &[&[u8; 4]] = &[
+    b"ccmp", b"locl", b"nukt", b"akhn", b"rphf", b"rkrf", b"blwf", b"half", b"vatu", b"cjct",
+    b"pres", b"abvs", b"blws", b"psts", b"haln", b"calt",
+];
+
+fn devanagari_gsub_stage(tag: &[u8; 4]) -> Option<u8> {
+    DEVANAGARI_GSUB_STAGES
+        .iter()
+        .position(|stage| *stage == tag)
+        .and_then(|stage| u8::try_from(stage).ok())
+}
+
 /// Paragraph-scoped execution state (aggregate budget).
 pub(crate) struct ExecState {
     pub guard: LookupGuard,
@@ -1273,6 +1288,7 @@ pub(crate) fn build_program(
     let mut ids = std::collections::BTreeSet::new();
     let mut joining_features = HashMap::new();
     let mut stages = HashMap::<u16, u8>::new();
+    let mut devanagari_order = HashMap::<u16, (u8, u16)>::new();
     let devanagari = script_tag == *b"deva";
     let selection = if devanagari && table.script_tags().contains(b"dev2") {
         table.select_script(*b"dev2", language)
@@ -1288,12 +1304,23 @@ pub(crate) fn build_program(
         }
         for idx in wanted {
             if let Some(tag) = tag_of(idx)
-                && (ENABLED_FEATURES.contains(&&tag)
-                    || (devanagari && matches!(&tag, b"akhn" | b"cjct" | b"half" | b"nukt"))
+                && ((devanagari && devanagari_gsub_stage(&tag).is_some())
+                    || (!devanagari && ENABLED_FEATURES.contains(&&tag))
                     || (script_tag == *b"arab"
                         && matches!(&tag, b"isol" | b"init" | b"medi" | b"fina" | b"rlig")))
                 && let Some(looks) = table.feature_lookups_at(idx)
             {
+                let indic_stage = devanagari.then(|| devanagari_gsub_stage(&tag)).flatten();
+                if let Some(stage) = indic_stage {
+                    for (lookup_order, lookup_id) in looks.iter().copied().enumerate() {
+                        ids.insert(lookup_id);
+                        let rank = (stage, u16::try_from(lookup_order).unwrap_or(u16::MAX));
+                        devanagari_order
+                            .entry(lookup_id)
+                            .and_modify(|old| *old = (*old).min(rank))
+                            .or_insert(rank);
+                    }
+                }
                 if script_tag == *b"arab" {
                     let stage = match &tag {
                         b"ccmp" | b"locl" => 0,
@@ -1320,7 +1347,9 @@ pub(crate) fn build_program(
                         }
                     }
                 }
-                ids.extend(looks);
+                if !devanagari {
+                    ids.extend(looks);
+                }
             }
         }
     } else {
@@ -1333,7 +1362,13 @@ pub(crate) fn build_program(
     let mut plans = Vec::new();
     let mut by_id = HashMap::new();
     let mut ordered: Vec<_> = ids.into_iter().collect();
-    ordered.sort_by_key(|id| (stages.get(id).copied().unwrap_or(0), *id));
+    ordered.sort_by_key(|id| {
+        if devanagari {
+            devanagari_order.get(id).copied().unwrap_or((u8::MAX, *id))
+        } else {
+            (stages.get(id).copied().unwrap_or(0), *id)
+        }
+    });
     for id in ordered {
         if let Some(info) = table.lookup(id)
             && let Some(plan) = plan_for_lookup(&table, id, &info, parser.metrics().glyph_count)
@@ -2218,6 +2253,48 @@ pub(crate) mod tests {
     use crate::typography::{Font, FontFamily, FontParser};
 
     const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto/static/Roboto-Regular.ttf");
+
+    #[test]
+    fn devanagari_gsub_program_uses_registered_feature_stages() {
+        let font = Font::new(
+            FontFamily::custom("Noto Devanagari"),
+            include_bytes!("../../../tests/fixtures/fonts/NotoSansDevanagari-Regular.ttf")
+                .as_slice(),
+        );
+        let parser = FontParser::parse(&font).unwrap();
+        let table = LayoutTable::parse(parser.table(*b"GSUB").unwrap()).unwrap();
+        let selection = table
+            .select_script(*b"dev2", None)
+            .or_else(|| table.select_script(*b"deva", None))
+            .expect("fixture has a Devanagari language system");
+        let program = build_program(&parser, *b"deva", None);
+        let actual: Vec<_> = program.plans.iter().map(|plan| plan.id).collect();
+        let actual_set: std::collections::BTreeSet<_> = actual.iter().copied().collect();
+
+        let mut expected = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for stage in DEVANAGARI_GSUB_STAGES {
+            let mut features = selection.feature_indices.clone();
+            if let Some(required) = selection.required_feature_index {
+                features.push(required);
+            }
+            for feature_index in features {
+                if table.feature_tag_at(feature_index) != Some(**stage) {
+                    continue;
+                }
+                for lookup_id in table
+                    .feature_lookups_at(feature_index)
+                    .expect("selected feature exists")
+                {
+                    if actual_set.contains(&lookup_id) && seen.insert(lookup_id) {
+                        expected.push(lookup_id);
+                    }
+                }
+            }
+        }
+        assert!(!expected.is_empty(), "fixture exercises Indic shaping");
+        assert_eq!(actual, expected);
+    }
 
     pub(crate) fn coverage_fmt1(glyphs: &[u16]) -> Vec<u8> {
         let mut v = vec![1u16, glyphs.len() as u16];

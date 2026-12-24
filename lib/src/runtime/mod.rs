@@ -152,9 +152,25 @@ pub struct AppConfig {
     /// when a host reports one, else the framework fallback.
     locale: Option<String>,
     backend_preference: crate::BackendPreference,
+    initial_route: String,
 }
 
 impl AppConfig {
+    /// Initial named route used by declarative `RouterHost` applications.
+    pub fn initial_route(&self) -> &str {
+        &self.initial_route
+    }
+
+    /// Sets the initial named route. Empty names are ignored, matching the
+    /// parser's validation and preserving the current value.
+    pub fn with_initial_route(mut self, route: impl Into<String>) -> Self {
+        let route = route.into();
+        if !route.trim().is_empty() {
+            self.initial_route = route;
+        }
+        self
+    }
+
     pub fn title(&self) -> &CStr {
         &self.title
     }
@@ -356,6 +372,7 @@ impl Default for AppConfig {
             theme_explicit: false,
             locale: None,
             backend_preference: crate::BackendPreference::Auto,
+            initial_route: "/".to_string(),
         }
     }
 }
@@ -474,6 +491,12 @@ impl FromStr for AppConfig {
                         return Err(invalid("empty locale"));
                     }
                     config.locale = Some(normalized);
+                }
+                "initial_route" => {
+                    if value.trim().is_empty() {
+                        return Err(invalid("initial_route must not be empty"));
+                    }
+                    config.initial_route = value;
                 }
                 "backend" => match value.as_str() {
                     "auto" => config.backend_preference = crate::BackendPreference::Auto,
@@ -648,6 +671,9 @@ impl SurfaceMetrics {
 }
 
 /// Application root. Implementations retain state between clicks.
+// `on_init` stays an `async fn` so applications can implement it with a
+// plain `async fn`; the runtime polls it on the calling thread.
+#[allow(async_fn_in_trait)]
 pub trait Application {
     /// Override to supply custom startup settings.
     fn config(&self) -> io::Result<AppConfig> {
@@ -738,6 +764,13 @@ pub trait Application {
     /// Called once on termination. The runtime continues to own resources until
     /// drop.
     fn on_terminate(&mut self) {}
+
+    /// Asynchronous initialization hook, run by [`run_async`](crate::run_async)
+    /// and [`launch_async`](crate::launch_async) before the runtime starts.
+    /// Defaults to no work.
+    async fn on_init(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Coordinates application execution. Owns configuration, application, persistent

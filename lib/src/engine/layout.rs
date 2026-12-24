@@ -62,8 +62,10 @@ fn child_minimums(
 /// Shared empty text-position slice for the overwhelming
 /// majority of nodes (KPA-03B): avoids a zero-size Arc
 /// allocation per measured node.
-fn empty_text_positions() -> std::sync::Arc<[(usize, f32, f32)]> {
-    static EMPTY: std::sync::OnceLock<std::sync::Arc<[(usize, f32, f32)]>> =
+type TextCaretPosition = (usize, f32, f32, crate::editing::CaretAffinity);
+
+fn empty_text_positions() -> std::sync::Arc<[TextCaretPosition]> {
+    static EMPTY: std::sync::OnceLock<std::sync::Arc<[TextCaretPosition]>> =
         std::sync::OnceLock::new();
     EMPTY.get_or_init(|| std::sync::Arc::from(&[][..])).clone()
 }
@@ -105,7 +107,7 @@ pub(super) struct Layout<'a> {
     /// top, 0 for single-line fields). Shared immutable
     /// storage (KPA-03B): cache hits hand out the skeleton's
     /// slice instead of deep-cloning it per restore.
-    pub(super) text_positions: std::sync::Arc<[(usize, f32, f32)]>,
+    pub(super) text_positions: std::sync::Arc<[TextCaretPosition]>,
     pub(super) text_cells: std::sync::Arc<[(crate::editing::VisualCell, f32)]>,
     /// Natural text height in logical px before any
     /// min/max-line clamping (text fields only; 0 elsewhere).
@@ -330,7 +332,7 @@ impl<'a> Layout<'a> {
         );
         let mut axis = None;
         let mut children = Vec::new();
-        let mut text_positions: Vec<(usize, f32, f32)> = Vec::new();
+        let mut text_positions: Vec<TextCaretPosition> = Vec::new();
         let mut text_cells: Vec<(crate::editing::VisualCell, f32)> = Vec::new();
         let mut text_height = 0usize;
         let mut text_line_height = 0usize;
@@ -444,7 +446,12 @@ impl<'a> Layout<'a> {
                                 })
                                 .unwrap_or(0)
                         };
-                        text_positions.push((byte, line.offset_x / density, y));
+                        text_positions.push((
+                            byte,
+                            line.offset_x / density,
+                            y,
+                            crate::editing::CaretAffinity::Downstream,
+                        ));
                     }
                     for mut cell in cells {
                         cell.left /= density;
@@ -453,11 +460,13 @@ impl<'a> Layout<'a> {
                             cell.start,
                             if cell.rtl { cell.right } else { cell.left },
                             y,
+                            crate::editing::CaretAffinity::Downstream,
                         ));
                         text_positions.push((
                             cell.end,
                             if cell.rtl { cell.left } else { cell.right },
                             y,
+                            crate::editing::CaretAffinity::Upstream,
                         ));
                         text_cells.push((cell, y));
                     }

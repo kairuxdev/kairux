@@ -632,6 +632,7 @@ impl<'list> Compositor<'list> {
                     family,
                     selection,
                     cursor,
+                    cursor_affinity,
                     scroll_x,
                     multiline,
                     min_lines: _,
@@ -649,25 +650,22 @@ impl<'list> Compositor<'list> {
                 } else {
                     text
                 };
-                // Prefer the downstream edge at directional boundaries.
-                let pos_of = |offset: usize| -> (f32, f32) {
-                    if let Some(&(cell, y)) =
-                        layout.text_cells.iter().find(|(c, _)| c.start == offset)
-                    {
-                        return (if cell.rtl { cell.right } else { cell.left }, y);
-                    }
-                    if let Some(&(cell, y)) =
-                        layout.text_cells.iter().find(|(c, _)| c.end == offset)
-                    {
-                        return (if cell.rtl { cell.left } else { cell.right }, y);
-                    }
-                    layout
-                        .text_positions
-                        .iter()
-                        .find(|&&(byte, _, _)| byte == offset)
-                        .map(|&(_, x, y)| (x, y))
-                        .unwrap_or((0.0, 0.0))
-                };
+                let pos_of =
+                    |offset: usize, affinity: crate::editing::CaretAffinity| -> (f32, f32) {
+                        layout
+                            .text_positions
+                            .iter()
+                            .find(|&&(byte, _, _, side)| byte == offset && side == affinity)
+                            .map(|&(_, x, y, _)| (x, y))
+                            .or_else(|| {
+                                layout
+                                    .text_positions
+                                    .iter()
+                                    .find(|&&(byte, _, _, _)| byte == offset)
+                                    .map(|&(_, x, y, _)| (x, y))
+                            })
+                            .unwrap_or((0.0, 0.0))
+                    };
                 // Horizontal scroll is single-line only:
                 // multiline text wraps instead.
                 let eff_x = if *multiline {
@@ -676,12 +674,12 @@ impl<'list> Compositor<'list> {
                     let text_w = layout
                         .text_positions
                         .iter()
-                        .map(|&(_, x, _)| x)
+                        .map(|&(_, x, _, _)| x)
                         .fold(0.0f32, f32::max);
                     let max_scroll = (text_w - inner_w).max(0.0);
                     let mut eff = (*scroll_x as f32).clamp(0.0, max_scroll);
                     if let Some(cursor_offset) = cursor {
-                        let cx = pos_of(*cursor_offset).0;
+                        let cx = pos_of(*cursor_offset, *cursor_affinity).0;
                         if cx < eff {
                             eff = cx;
                         } else if cx >= eff + inner_w {
@@ -698,7 +696,7 @@ impl<'list> Compositor<'list> {
                     let max_scroll = (layout.text_height as f32 - inner_h as f32).max(0.0);
                     let mut eff = (*scroll_y as f32).clamp(0.0, max_scroll);
                     if let Some(cursor_offset) = cursor {
-                        let cy = pos_of(*cursor_offset).1;
+                        let cy = pos_of(*cursor_offset, *cursor_affinity).1;
                         if cy < eff {
                             eff = cy;
                         } else if cy >= eff + inner_h as f32 {
@@ -765,11 +763,12 @@ impl<'list> Compositor<'list> {
                     let positions = layout
                         .text_positions
                         .iter()
-                        .map(|&(byte, x, y)| {
+                        .map(|&(byte, x, y, affinity)| {
                             (
                                 byte,
                                 content_x + x as i128 - eff_x_i,
                                 content_y + y as i128 - eff_y_i,
+                                affinity,
                             )
                         })
                         .collect();
@@ -808,7 +807,7 @@ impl<'list> Compositor<'list> {
                 });
                 // Cursor (over text and selection).
                 if let Some(cursor_offset) = cursor {
-                    let (cx, cy) = pos_of(*cursor_offset);
+                    let (cx, cy) = pos_of(*cursor_offset, *cursor_affinity);
                     let (cursor_y, cursor_h) = if *multiline {
                         (
                             content_y + cy as i128 - eff_y_i,

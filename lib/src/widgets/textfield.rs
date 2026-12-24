@@ -586,12 +586,22 @@ impl TextField {
             state.touched = true;
         }
         state.was_focused = focused;
-        let (text, selection, cursor_offset, scroll_x, scroll_y, touched, validation_requested) = {
+        let (
+            text,
+            selection,
+            cursor_offset,
+            cursor_affinity,
+            scroll_x,
+            scroll_y,
+            touched,
+            validation_requested,
+        ) = {
             let controller = &state.controller;
             (
                 controller.text().to_string(),
                 (controller.selection().start(), controller.selection().end()),
                 controller.cursor(),
+                controller.caret_affinity(),
                 state.scroll_x,
                 state.scroll_y,
                 state.touched,
@@ -705,6 +715,7 @@ impl TextField {
             let text_key = key.clone();
             ctx.bind_text(
                 text_key,
+                self.button_id,
                 move |state: &mut TextFieldState, event: &EditEvent| {
                     state.sync_flags(enabled, readonly);
                     state.sync_mode(multiline);
@@ -777,6 +788,7 @@ impl TextField {
             family,
             selection,
             cursor: if focused { Some(cursor_offset) } else { None },
+            cursor_affinity,
             scroll_x,
             multiline,
             min_lines: effective_min_lines,
@@ -1024,7 +1036,15 @@ fn pointer_edit(
             // can restore it untouched.
             state.drag_restore = Some(state.controller.selection_utf16());
             state.drag_anchor = Some(offset);
-            changed |= state.controller.set_cursor(offset).unwrap_or(false);
+            changed |= state
+                .controller
+                .set_cursor_with_affinity(
+                    offset,
+                    sample
+                        .text_affinity
+                        .unwrap_or(crate::editing::CaretAffinity::Downstream),
+                )
+                .unwrap_or(false);
         }
         PointerPhase::Move => {
             if let Some(anchor) = state.drag_anchor {
@@ -1033,7 +1053,15 @@ fn pointer_edit(
                     .set_selection(anchor, offset)
                     .unwrap_or(false);
             } else {
-                changed |= state.controller.set_cursor(offset).unwrap_or(false);
+                changed |= state
+                    .controller
+                    .set_cursor_with_affinity(
+                        offset,
+                        sample
+                            .text_affinity
+                            .unwrap_or(crate::editing::CaretAffinity::Downstream),
+                    )
+                    .unwrap_or(false);
             }
         }
         PointerPhase::Up => {
@@ -1114,6 +1142,24 @@ fn apply_edit_event(
             let cleaned = sanitize_for_mode(inserted, multiline);
             (state.controller.insert_text(&cleaned), "inserted text")
         }
+        EditEvent::MoveVertical {
+            offset,
+            affinity,
+            preferred_x_bits,
+            extend,
+        } => (
+            state.controller.move_to_visual_position(
+                *offset,
+                *affinity,
+                f32::from_bits(*preferred_x_bits),
+                *extend,
+            ),
+            if *extend {
+                "extend vertical selection"
+            } else {
+                "move vertically"
+            },
+        ),
         EditEvent::Command(command) => match command {
             EditCommand::Backspace => {
                 (!readonly && state.controller.delete_backward(), "backspace")

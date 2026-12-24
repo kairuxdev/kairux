@@ -186,19 +186,22 @@ Platforms: `android`, `linux`, `ios`, `windows`, `macos`
 (alias `mac`).
 
 - **`kairux run android` (development).** With a single
-  authorized physical phone, it builds in **debug** profile
-  (incremental, debuggable APK), signs with the local
+  authorized physical phone, it builds with the **optimized development** profile
+  (`opt-level=2`, incremental, debug assertions retained), signs with the local
   development key, installs and opens the app. It then watches
   the sources and updates reloadable changes saved in `app.rs`
   in the **running process** (see
   [Hot reload on Android](#hot-reload-on-android)). `--once`
   ends after the initial install; with several phones,
   `--serial SERIAL` or `ANDROID_SERIAL`.
+- **Development optimization.** `run` defaults to Rust `opt-level=2` while
+  retaining debug assertions and hot reload. Set `KAIRUX_DEV_OPT_LEVEL=1`
+  for faster builds or `3` for a closer-to-release performance comparison.
 - **`kairux build android` (release).** Leaves the signed APK
   at `target/android/app.apk` without touching the phone.
 - **`kairux run/build linux|windows|macos`.** `build` leaves
   the release binary at `target/release/<app>`; `run` builds in
-  debug and opens the window. Only on a host of that same
+  the optimized development profile (`opt-level=2`) and opens the window. Only on a host of that same
   platform (no cross-compilation yet); on another host the
   error explains so.
 - **`ios`.** Recognized as a platform, but pending: there is

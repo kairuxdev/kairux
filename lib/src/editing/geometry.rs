@@ -15,11 +15,29 @@
 
 use crate::typography::{FontManager, FontManagerError, LayoutConfig, TextWrap};
 
+/// Selects one visual edge when a logical bidi boundary has two
+/// distinct caret positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum CaretAffinity {
+    Upstream,
+    #[default]
+    Downstream,
+}
+
+/// One visual caret stop mapped to a logical UTF-8 offset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CaretPosition {
+    pub byte_offset: usize,
+    pub x: f32,
+    pub affinity: CaretAffinity,
+}
+
 /// Geometry of a single line (the editable field is single-line).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextGeometry {
     /// `(byte_offset, x_logical)` per insertion boundary.
     positions: Vec<(usize, f32)>,
+    caret_positions: Vec<CaretPosition>,
     cells: Vec<VisualCell>,
     /// Total width of the line in logical pixels.
     width: f32,
@@ -32,6 +50,11 @@ impl TextGeometry {
     pub fn empty() -> Self {
         Self {
             positions: vec![(0, 0.0)],
+            caret_positions: vec![CaretPosition {
+                byte_offset: 0,
+                x: 0.0,
+                affinity: CaretAffinity::Downstream,
+            }],
             cells: Vec::new(),
             width: 0.0,
             height: 0.0,
@@ -51,6 +74,12 @@ impl TextGeometry {
         &self.positions
     }
 
+    /// All visual caret stops, including distinct upstream/downstream
+    /// positions for a logical boundary at a direction change.
+    pub fn caret_positions(&self) -> &[CaretPosition] {
+        &self.caret_positions
+    }
+
     /// Logical cursor X for a valid UTF-8 offset.
     /// Offsets with no exact position fall back to the preceding boundary;
     /// beyond the end, to the total width.
@@ -64,6 +93,16 @@ impl TextGeometry {
             }
         }
         best
+    }
+
+    /// Cursor X at an exact logical offset and visual affinity. If the
+    /// requested side is absent, falls back to the deterministic legacy
+    /// cursor position for that offset.
+    pub fn cursor_x_with_affinity(&self, byte_offset: usize, affinity: CaretAffinity) -> f32 {
+        self.caret_positions
+            .iter()
+            .find(|stop| stop.byte_offset == byte_offset && stop.affinity == affinity)
+            .map_or_else(|| self.cursor_x(byte_offset), |stop| stop.x)
     }
 
     /// Insertion offset nearest to `x` (tie-break: smaller offset).
@@ -92,6 +131,27 @@ impl TextGeometry {
             }
         }
         best_offset
+    }
+
+    /// Nearest visual caret stop, preserving affinity at bidi boundaries.
+    pub fn hit_test_with_affinity(&self, x: f32) -> CaretPosition {
+        self.caret_positions
+            .iter()
+            .copied()
+            .min_by(|a, b| {
+                let a_affinity = usize::from(a.affinity != CaretAffinity::Downstream);
+                let b_affinity = usize::from(b.affinity != CaretAffinity::Downstream);
+                (a.x - x)
+                    .abs()
+                    .total_cmp(&(b.x - x).abs())
+                    .then(a_affinity.cmp(&b_affinity))
+                    .then(a.byte_offset.cmp(&b.byte_offset))
+            })
+            .unwrap_or(CaretPosition {
+                byte_offset: 0,
+                x: 0.0,
+                affinity: CaretAffinity::Downstream,
+            })
     }
 
     /// Horizontal extent of a selection. Use selection_ranges for disjoint bidi runs.
@@ -154,6 +214,12 @@ pub(crate) struct VisualCell {
     pub left: f32,
     pub right: f32,
     pub rtl: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct VisualCaretStop {
+    pub byte_offset: usize,
+    pub affinity: CaretAffinity,
 }
 
 /// Build visual cells from source spans. Ligature advances are divided
@@ -222,33 +288,71 @@ fn geometry_for_line_with_bounds(
     bounds: &[usize],
 ) -> TextGeometry {
     let cells = visual_cells_with_bounds(line, bounds);
-    let mut edges = Vec::with_capacity(cells.len() * 2);
+    let mut caret_positions = Vec::with_capacity(cells.len() * 2);
     for c in &cells {
-        edges.push((c.end, if c.rtl { c.left } else { c.right }, false));
-        edges.push((c.start, if c.rtl { c.right } else { c.left }, true));
+        caret_positions.push(CaretPosition {
+            byte_offset: c.end,
+            x: if c.rtl { c.left } else { c.right },
+            affinity: CaretAffinity::Upstream,
+        });
+        caret_positions.push(CaretPosition {
+            byte_offset: c.start,
+            x: if c.rtl { c.right } else { c.left },
+            affinity: CaretAffinity::Downstream,
+        });
     }
-    // Prefer the leading edge of the following logical grapheme at a
-    // directional boundary. This is a deterministic downstream affinity.
-    edges.sort_by_key(|&(byte, _, downstream)| (byte, downstream));
-    let mut positions: Vec<(usize, f32)> = Vec::new();
-    for (byte, x, _) in edges {
-        if let Some(last) = positions.last_mut()
-            && last.0 == byte
-        {
-            *last = (byte, x);
-        } else {
-            positions.push((byte, x));
-        }
-    }
+    normalize_caret_positions(&mut caret_positions);
+    let mut positions = legacy_positions(&caret_positions);
     if positions.is_empty() {
         positions.push((0, line.offset_x));
+        caret_positions.push(CaretPosition {
+            byte_offset: 0,
+            x: line.offset_x,
+            affinity: CaretAffinity::Downstream,
+        });
     }
     TextGeometry {
         positions,
+        caret_positions,
         cells,
         width: line.width,
         height: line.height,
     }
+}
+
+fn normalize_caret_positions(positions: &mut Vec<CaretPosition>) {
+    positions.sort_by(|a, b| {
+        a.byte_offset
+            .cmp(&b.byte_offset)
+            .then(a.affinity.cmp(&b.affinity))
+            .then(a.x.total_cmp(&b.x))
+    });
+    positions.dedup_by(|a, b| {
+        if a.byte_offset == b.byte_offset && a.affinity == b.affinity {
+            // Keep the last visual edge deterministically, matching the
+            // historical downstream edge preference at ordinary joins.
+            a.x = b.x;
+            true
+        } else {
+            false
+        }
+    });
+}
+
+fn legacy_positions(carets: &[CaretPosition]) -> Vec<(usize, f32)> {
+    let mut positions: Vec<(usize, f32)> = Vec::new();
+    for stop in carets {
+        if let Some(last) = positions.last_mut()
+            && last.0 == stop.byte_offset
+        {
+            if stop.affinity == CaretAffinity::Downstream {
+                last.1 = stop.x;
+            }
+        } else {
+            positions.push((stop.byte_offset, stop.x));
+        }
+    }
+    positions
 }
 
 /// Extracts first-line geometry when the original text is unavailable.
@@ -257,14 +361,11 @@ pub fn geometry_from_layout(layout: &crate::typography::LayoutResult) -> TextGeo
     let Some(line) = layout.lines.first() else {
         return TextGeometry::empty();
     };
-    let mut positions: Vec<(usize, f32)> = Vec::new();
     let mut cells = Vec::new();
     for glyph in &line.glyphs {
         let rtl = glyph.bidi_level % 2 == 1;
         let left = glyph.pen_x.min(glyph.pen_x + glyph.advance_x);
         let right = glyph.pen_x.max(glyph.pen_x + glyph.advance_x);
-        positions.push((glyph.byte_index, if rtl { right } else { left }));
-        positions.push((glyph.byte_end, if rtl { left } else { right }));
         cells.push(VisualCell {
             start: glyph.byte_index,
             end: glyph.byte_end,
@@ -273,13 +374,32 @@ pub fn geometry_from_layout(layout: &crate::typography::LayoutResult) -> TextGeo
             rtl,
         });
     }
-    positions.sort_by_key(|p| p.0);
-    positions.dedup_by_key(|p| p.0);
+    let mut caret_positions = Vec::with_capacity(cells.len() * 2);
+    for cell in &cells {
+        caret_positions.push(CaretPosition {
+            byte_offset: cell.start,
+            x: if cell.rtl { cell.right } else { cell.left },
+            affinity: CaretAffinity::Downstream,
+        });
+        caret_positions.push(CaretPosition {
+            byte_offset: cell.end,
+            x: if cell.rtl { cell.left } else { cell.right },
+            affinity: CaretAffinity::Upstream,
+        });
+    }
+    normalize_caret_positions(&mut caret_positions);
+    let mut positions = legacy_positions(&caret_positions);
     if positions.is_empty() {
         positions.push((0, line.offset_x));
+        caret_positions.push(CaretPosition {
+            byte_offset: 0,
+            x: line.offset_x,
+            affinity: CaretAffinity::Downstream,
+        });
     }
     TextGeometry {
         positions,
+        caret_positions,
         cells,
         width: line.width,
         height: line.height,
@@ -347,6 +467,9 @@ impl MultilineTextGeometry {
             for (offset, _) in &mut local.positions {
                 *offset = offset.saturating_sub(start);
             }
+            for stop in &mut local.caret_positions {
+                stop.byte_offset = stop.byte_offset.saturating_sub(start);
+            }
             for cell in &mut local.cells {
                 cell.start = cell.start.saturating_sub(start);
                 cell.end = cell.end.saturating_sub(start);
@@ -413,18 +536,35 @@ impl MultilineTextGeometry {
     /// Logical `(x, y)` position of the cursor for an offset:
     /// `y` is the top edge of its line.
     pub fn cursor_position(&self, byte_offset: usize) -> (f32, f32) {
+        self.cursor_position_with_affinity(byte_offset, CaretAffinity::Downstream)
+    }
+
+    /// Visual cursor position at a logical offset, selecting the upstream
+    /// or downstream side when bidi reordering creates two possible stops.
+    pub fn cursor_position_with_affinity(
+        &self,
+        byte_offset: usize,
+        affinity: CaretAffinity,
+    ) -> (f32, f32) {
         let line = self.line_of(byte_offset);
         let local = byte_offset.saturating_sub(self.line_starts[line]);
-        let x = self.lines[line].cursor_x(local);
+        let x = self.lines[line].cursor_x_with_affinity(local, affinity);
         (x, line as f32 * self.line_height)
     }
 
     /// Insertion offset nearest to the logical `(x, y)`
     /// point (same tie-break rule as `hit_test`).
     pub fn offset_at(&self, x: f32, y: f32) -> usize {
+        self.offset_at_with_affinity(x, y).byte_offset
+    }
+
+    /// Nearest logical cursor stop with its bidi affinity preserved.
+    pub fn offset_at_with_affinity(&self, x: f32, y: f32) -> CaretPosition {
         let line =
             ((y / self.line_height).floor() as i64).clamp(0, self.lines.len() as i64 - 1) as usize;
-        self.line_starts[line] + self.lines[line].hit_test(x)
+        let mut stop = self.lines[line].hit_test_with_affinity(x);
+        stop.byte_offset += self.line_starts[line];
+        stop
     }
 
     /// Rectangles `(x, y, width, height)` of the selection
@@ -460,14 +600,26 @@ impl MultilineTextGeometry {
 
 /// Logical offsets ordered by their downstream visual caret position.
 /// Paragraphs remain in reading order. Soft wraps require layout geometry.
-pub(super) fn visual_caret_order(text: &str) -> Vec<usize> {
+pub(super) fn visual_caret_order(text: &str) -> Vec<VisualCaretStop> {
     use crate::typography::bidi::{self, ParagraphDirection, ResolvedLevel};
     use crate::typography::unicode_props::bidi_class;
     let bounds = crate::typography::grapheme_boundaries(text);
     if !bidi::needs_directional(text, ParagraphDirection::Auto) {
-        return bounds;
+        let last_index = bounds.len().saturating_sub(1);
+        return bounds
+            .into_iter()
+            .enumerate()
+            .map(|(index, byte_offset)| VisualCaretStop {
+                byte_offset,
+                affinity: if index == last_index {
+                    CaretAffinity::Upstream
+                } else {
+                    CaretAffinity::Downstream
+                },
+            })
+            .collect();
     }
-    let mut result = Vec::new();
+    let mut result: Vec<VisualCaretStop> = Vec::new();
     let mut start = 0;
     let mut ends = Vec::new();
     for pair in bounds.windows(2) {
@@ -514,29 +666,56 @@ pub(super) fn visual_caret_order(text: &str) -> Vec<usize> {
             &cluster_classes,
             para,
         );
-        // Each logical boundary is represented by the leading edge of its
-        // following cluster; the paragraph end uses the final cluster's trailing edge.
-        let mut edges = Vec::new();
+        // Emit both logical edges of each cluster in visual order. At a
+        // direction change, one logical offset can therefore occur twice
+        // with distinct affinities and distinct visual positions.
         for &i in &order {
             let (byte, level) = clusters[i];
             let next = clusters.get(i + 1).map_or(end, |c| c.0);
-            if level % 2 == 1 && next == end {
-                edges.push(end);
-            }
-            edges.push(byte);
-            if level % 2 == 0 && next == end {
-                edges.push(end);
-            }
-        }
-        for edge in edges {
-            if result.last() != Some(&edge) {
-                result.push(edge);
+            let (first, second) = if level % 2 == 1 {
+                (
+                    VisualCaretStop {
+                        byte_offset: next,
+                        affinity: CaretAffinity::Upstream,
+                    },
+                    VisualCaretStop {
+                        byte_offset: byte,
+                        affinity: CaretAffinity::Downstream,
+                    },
+                )
+            } else {
+                (
+                    VisualCaretStop {
+                        byte_offset: byte,
+                        affinity: CaretAffinity::Downstream,
+                    },
+                    VisualCaretStop {
+                        byte_offset: next,
+                        affinity: CaretAffinity::Upstream,
+                    },
+                )
+            };
+            for stop in [first, second] {
+                if let Some(previous) = result.last_mut()
+                    && previous.byte_offset == stop.byte_offset
+                {
+                    // Adjacent edges at an ordinary same-direction join
+                    // share one physical caret position. Prefer downstream.
+                    if stop.affinity == CaretAffinity::Downstream {
+                        previous.affinity = CaretAffinity::Downstream;
+                    }
+                } else {
+                    result.push(stop);
+                }
             }
         }
         start = end;
     }
     if result.is_empty() {
-        result.push(0);
+        result.push(VisualCaretStop {
+            byte_offset: 0,
+            affinity: CaretAffinity::Downstream,
+        });
     }
     result
 }

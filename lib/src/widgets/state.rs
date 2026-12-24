@@ -382,6 +382,7 @@ pub(crate) type TextSnapshotHandler = Box<dyn FnMut(&dyn Any) -> Option<TextSnap
 
 pub(crate) struct TextBinding {
     pub(crate) key: WidgetKey,
+    pub(crate) button_id: crate::ButtonId,
     pub(crate) owner: Option<WidgetKey>,
     handler: Option<TextHandler>,
     snapshot: Option<TextSnapshotHandler>,
@@ -452,6 +453,8 @@ pub struct PointerSample {
     /// UTF-8 offset from text hit testing in the last rendered field; `None` for
     /// other controls.
     pub text_offset: Option<usize>,
+    /// Visual side of the logical caret boundary, when the control is text.
+    pub text_affinity: Option<crate::editing::CaretAffinity>,
 }
 
 /// Pointer handler adapted to `dyn Any`.
@@ -1263,6 +1266,7 @@ impl<'store> BuildContext<'store> {
     pub fn bind_text<S: 'static>(
         &mut self,
         key: WidgetKey,
+        button_id: crate::ButtonId,
         mut handler: impl FnMut(&mut S, &crate::editing::EditEvent) -> bool + Send + 'static,
     ) {
         let claimed = self.present.contains(&key);
@@ -1281,6 +1285,7 @@ impl<'store> BuildContext<'store> {
         let owner = self.current_owner();
         self.text_bindings.push(TextBinding {
             key,
+            button_id,
             owner,
             snapshot: None,
             handler: Some(Box::new(move |raw: &mut dyn Any, event| {

@@ -14,9 +14,10 @@ mod common;
 
 use kairux::app::Application;
 use kairux::editing::EditCommand;
+use kairux::gallery::{GalleryApp, GalleryScreen};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, Runtime};
-use kairux::widgets::{BuildContext, Column, TextField, TextFieldState, WidgetKey};
+use kairux::widgets::{BuildContext, Column, SizedBox, TextField, TextFieldState, WidgetKey};
 use kairux::{ButtonId, View};
 
 fn config() -> kairux::app::AppConfig {
@@ -92,6 +93,127 @@ fn type_text<A: Application>(runtime: &mut Runtime<A>, text: &str) {
 fn command<A: Application>(runtime: &mut Runtime<A>, command: EditCommand) {
     common::edit_command(runtime, command);
     runtime.render().unwrap();
+}
+
+struct WrappedMultilineApp;
+
+impl Application for WrappedMultilineApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        let mut ctx = BuildContext::new(&mut store);
+        self.build_with_context(theme, &mut ctx)
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let field = TextField::new(key("wrapped"), ButtonId(914))
+            .initial("abcdefghijklmno\nshort\nabcdefghijklmno")
+            .multiline(true)
+            .max_lines(6)
+            .build(ctx);
+        Column::new()
+            .child(SizedBox::new().size(112, 160).child(field))
+            .build()
+    }
+}
+
+#[test]
+fn wrapped_multiline_vertical_keys_use_rendered_caret_geometry() {
+    let mut runtime = Runtime::new(config(), WrappedMultilineApp).unwrap();
+    let (x, y) = find_point(&mut runtime, ButtonId(914));
+    runtime.pointer_down(x + 70, y + 12);
+    assert!(runtime.pointer_up(x + 70, y + 12));
+    runtime.render().unwrap();
+    let before = runtime
+        .widget_state::<TextFieldState>(&key("wrapped"))
+        .unwrap()
+        .controller()
+        .cursor();
+    command(&mut runtime, EditCommand::MoveDown);
+    let after = runtime
+        .widget_state::<TextFieldState>(&key("wrapped"))
+        .unwrap()
+        .controller()
+        .cursor();
+    assert_ne!(
+        before, after,
+        "ArrowDown should move to the next visual line"
+    );
+    let preferred = runtime
+        .widget_state::<TextFieldState>(&key("wrapped"))
+        .unwrap()
+        .controller()
+        .preferred_visual_x();
+    assert!(
+        preferred.is_some(),
+        "vertical movement stores its visual column"
+    );
+    command(&mut runtime, EditCommand::MoveDown);
+    assert_eq!(
+        runtime
+            .widget_state::<TextFieldState>(&key("wrapped"))
+            .unwrap()
+            .controller()
+            .preferred_visual_x(),
+        preferred,
+        "repeated vertical movement keeps the original visual column"
+    );
+    runtime.resize(360, 360).unwrap();
+    runtime.render().unwrap();
+    command(&mut runtime, EditCommand::MoveUp);
+    assert_eq!(
+        runtime
+            .widget_state::<TextFieldState>(&key("wrapped"))
+            .unwrap()
+            .controller()
+            .preferred_visual_x(),
+        preferred,
+        "resize recomputes line geometry without losing the desired column"
+    );
+    type_text(&mut runtime, "x");
+    assert_eq!(
+        runtime
+            .widget_state::<TextFieldState>(&key("wrapped"))
+            .unwrap()
+            .controller()
+            .preferred_visual_x(),
+        None,
+        "editing invalidates the previous vertical column"
+    );
+}
+
+#[test]
+fn gallery_mixed_arabic_multiline_editor_survives_resize_and_edit() {
+    let cfg = common::config(480, 1400);
+    let mut runtime =
+        Runtime::new(cfg, GalleryApp::with_screen(GalleryScreen::EngineLabs)).unwrap();
+    let (lab_x, lab_y) = find_point(&mut runtime, ButtonId(2106));
+    runtime.pointer_down(lab_x, lab_y);
+    assert!(runtime.pointer_up(lab_x, lab_y));
+    runtime.render().unwrap();
+    let key = WidgetKey::new("gallery-labs", "type-field");
+    let (x, y) = find_point(&mut runtime, ButtonId(2601));
+    runtime.pointer_down(x.saturating_add(60), y.saturating_add(12));
+    assert!(runtime.pointer_up(x.saturating_add(60), y.saturating_add(12)));
+    runtime.render().unwrap();
+    command(&mut runtime, EditCommand::MoveDown);
+    let preferred = runtime
+        .widget_state::<TextFieldState>(&key)
+        .unwrap()
+        .controller()
+        .preferred_visual_x();
+    assert!(preferred.is_some());
+    command(&mut runtime, EditCommand::ExtendSelectionDown);
+    runtime.resize(420, 900).unwrap();
+    runtime.render().unwrap();
+    type_text(&mut runtime, "x");
+    assert_eq!(
+        runtime
+            .widget_state::<TextFieldState>(&key)
+            .unwrap()
+            .controller()
+            .preferred_visual_x(),
+        None
+    );
 }
 
 #[test]

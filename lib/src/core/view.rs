@@ -289,6 +289,8 @@ pub(crate) struct TextFieldContent {
     pub(crate) selection: (usize, usize),
     /// Cursor offset when focused.
     pub(crate) cursor: Option<usize>,
+    /// Visual side for bidi boundaries at the cursor offset.
+    pub(crate) cursor_affinity: crate::editing::CaretAffinity,
     /// Preferred horizontal offset in logical cells. The engine clamps it to
     /// keep the cursor visible.
     pub(crate) scroll_x: usize,
@@ -1762,6 +1764,7 @@ impl View {
                     color: c,
                     selection,
                     cursor,
+                    cursor_affinity,
                     scroll_x,
                     multiline,
                     min_lines,
@@ -1783,6 +1786,7 @@ impl View {
                 color(&mut hasher, Some(*c));
                 mix(&mut hasher, selection);
                 mix(&mut hasher, cursor);
+                mix(&mut hasher, cursor_affinity);
                 mix(&mut hasher, scroll_x);
                 mix(&mut hasher, *multiline);
                 mix(&mut hasher, *min_lines);

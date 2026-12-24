@@ -243,6 +243,15 @@ impl<A: Application> App<A> {
         let config = self.config()?;
         launch_inner(config, self.app)
     }
+
+    /// Asynchronous launch: runs the wrapped application's
+    /// `on_init` hook before starting the runtime, preserving the
+    /// builder overrides (title, theme, backend, ...) applied here.
+    pub async fn run_async(mut self) -> Result<(), AppError> {
+        let config = self.config()?;
+        self.app.on_init().await?;
+        launch_inner(config, self.app)
+    }
 }
 
 /// Flutter-style declarative application entry: the app is
@@ -402,6 +411,28 @@ where
         // of truth used by `ui!(ctx; ...)`.
         (self.home)(ctx)
     }
+}
+
+/// Asynchronous launch: runs the application's `on_init` hook
+/// before starting the runtime. This is the async counterpart
+/// to [`launch`] and [`launch_inner`].
+pub async fn launch_async<A: Application>(mut application: A) -> Result<(), AppError> {
+    // 1. Resolve configuration from the application.
+    let config = application.config()?;
+
+    // 2. Run async initialization hook before creating the Runtime.
+    // This allows apps to set up databases, load remote config,
+    // initialize caches, etc. before the first build.
+    application.on_init().await?;
+
+    // 3. Launch the runtime with the initialized application.
+    launch_inner(config, application)
+}
+
+/// Convenience entry point for `async fn main()`.
+/// Equivalent to `launch_async(app).await`.
+pub async fn run_async<A: Application>(app: A) -> Result<(), AppError> {
+    launch_async(app).await
 }
 
 #[cfg(test)]

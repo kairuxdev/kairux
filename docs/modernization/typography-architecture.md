@@ -16,16 +16,16 @@ implies specification conformance.
 | Font discovery (system dirs) | Implemented + validated | `manager.rs`, 256-face cap, per-face byte budget |
 | Embedded faces | Implemented | Roboto family under `lib/assets/fonts/` |
 | Cross-font fallback + `.notdef` | Implemented + validated | ordered chain in `layout.rs` (`FontLookup`) |
-| Grapheme segmentation (UAX #29) | Implemented + validated | Unicode 15.0.0 tables (`unicode_tables.rs`), grapheme tests |
+| Grapheme segmentation (UAX #29) | Implemented + validated subset | Unicode 15.0.0 GCB/emoji tables plus Unicode 16.0 GB9c Indic-conjunct data; the official 15.0 GraphemeBreakTest corpus passes |
 | Line breaking | Implemented + validated | Unicode 15 UAX #14 with numeric tailoring, verified against LineBreakTest; layout also uses grapheme-safe emergency wrapping |
 | Kerning | Partial | GPOS `kern` PairPos (types 2 + extension 9) formats 1–2 with value-format filtering; legacy `kern` format 0 fallback (`kerning.rs`) |
-| GSUB shaping | Partial | `liga` feature, lookup type 4 format 1 only (`shaping.rs`) |
-| GPOS positioning beyond kern | Partial | mark and cursive positioning in gpos.rs |
+| GSUB shaping | Partial | Checked single, multiple, alternate, ligature, contextual, chained and reverse lookups; script/language feature selection; supported formats are limited |
+| GPOS positioning | Partial | Single, pair, cursive and mark-to-base/ligature/mark plus contextual/chained lookups; unsupported formats/features are skipped |
 | Bidi / RTL | Partial | Unicode bidi resolution and line reordering; caret validation remains open |
 | Arabic joining/shaping | Partial | Unicode 16 joining types, contextual GSUB and GPOS; script tests |
-| Indic shaping | Partial | dev2 selection, short-i positioning and GB9c segmentation; syllable shaping remains open |
-| Script itemization | Missing | fallback resolves per codepoint, not per script run |
-| Combining-mark positioning | Missing | marks render as spacing glyphs via fallback |
+| Indic shaping | Partial, Devanagari only | `dev2` selection, ordered GSUB/GPOS feature stages, selected lookups, explicit U+093F pre-base placement, and GB9c editing clusters; syllable-level shaping is missing |
+| Script itemization | Implemented + validated | Script runs feed GSUB/GPOS selection; fallback prefers a single face per grapheme, then falls back per scalar |
+| Combining-mark positioning | Partial | GPOS mark lookup types exist; script-specific attachment coverage and fallback behavior are not complete |
 | Color glyphs (COLR/CBDT/SVG) | Missing | monochrome coverage only |
 | CFF/CFF2 outlines | Missing (rejected at parse) | version gate above |
 | Font collections (TTC) | Partial | TrueType faces can be selected with `Font::with_face_index`; discovery registers collection faces within its existing size and count budgets |
@@ -44,10 +44,10 @@ Font bytes ──► FontManager (discovery, budgets)
 Text (&str, logical, authoritative in editing controller)
   └─► TextLayout::layout_resolved
         grapheme segmentation (unicode.rs)
-        per-codepoint fallback resolution (FontLookup chain)
+        script-run itemization + per-codepoint fallback resolution (FontLookup chain)
         glyph run assembly (PositionedGlyph per glyph)
-        ligature collapse (GSUB liga, longest match)
-        kern adjustment (GPOS pair / kern table, cached per font)
+        script-selected GSUB substitutions
+        GPOS positioning and legacy kern fallback
         line breaking + alignment
       └─► LayoutResult { lines: [TextLine { glyphs, width, ... }] }
             ├─► DisplayList (CPU rasterizer consumes glyph ids)
@@ -66,74 +66,62 @@ Findings:
   insufficient for cluster-accurate shaping output (§6).
 - Layout-cache `text_positions` are `Arc<[(usize, f32, f32)]>`
   shared between cache and result (no copy on restore) ✓.
-- Fallback resolution is per codepoint with a resolution
-  cache keyed by char; shaping-relevant neighbors (marks,
-  joining letters) can land in different fonts — the main
-  structural blocker for complex shaping (§4).
+- Fallback caches individual character resolutions, but cluster
+  composition now first searches for one font covering all scalars.
+  Neighbors can still split across fonts only when no face covers the
+  whole cluster; script-run font resolution remains future work (§4).
 - No second pipeline exists; both backends consume the same
   `LayoutResult` glyphs. Any shaping evolution must keep
   that single output contract.
 
 ## 3. Unicode version and data provenance
 
-Current data: **Unicode 15.0.0**, generated tables for
-GraphemeBreakProperty + emoji-data merged into sorted
-non-overlapping ranges (`unicode_tables.rs` header records
-provenance, regeneration rule, and license). No bidi,
-script, joining, or line-break property tables exist.
+Current data is mixed by property: Unicode 15.0.0 tables provide
+grapheme breaks, emoji, bidi, scripts, joining and line-break
+properties; Unicode 16.0.0 supplies the separate
+`Indic_Conjunct_Break` property used by GB9c. Source headers and
+vendored UCD checksums record provenance. The tables do not yet share
+one Unicode version; this mismatch must be resolved as a versioned
+upgrade, not hidden behind a generic version claim.
 
 Required additional official data (same generation
 discipline: pinned version, recorded source files, sorted
-range tables, tests regenerated together):
+range tables, tests regenerated together). Unicode 16.0.0
+`IndicSyllabicCategory.txt` and `IndicPositionalCategory.txt` plus
+script-specific shaping fixtures are still needed for a general
+Indic syllable parser. `IndicConjunctBreak.txt` is present only as
+the separately pinned Unicode 16.0.0 GB9c input.
 
-- `DerivedBidiClass.txt`, `UnicodeData.txt` (bidi types,
-  mirrored glyphs), `DerivedJoiningType.txt` +
-  `ArabicShaping.txt` (joining types/groups),
-  `Scripts.txt` + `ScriptExtensions.txt` (itemization),
-  `LineBreak.txt` (UAX #14), `EastAsianWidth.txt` (display
-  widths), `IndicSyllabicCategory.txt` +
-  `IndicPositionalCategory.txt` + `IndicConjunctBreak.txt`
-  (later, Indic increment).
+Version policy: converge on one pinned Unicode version across all
+tables per release; upgrades are atomic (data plus segmentation and
+conformance tests together). Current tables do not meet that policy
+because GB9c uses Unicode 16.0.0 while base property tables remain at
+15.0.0.
 
-Version policy: one pinned Unicode version across all tables
-per release; upgrades are atomic (data + segmentation/
-conformance tests together), never mixed silently. Current
-target for the KTE program: stay on 15.0.0 until the bidi
-increment lands, then evaluate a single jump.
+## 4. Itemization and glyph-run evolution
 
-## 4. Itemization + glyph-run evolution (prerequisite design)
+Script itemization and bidi line reordering are implemented. The
+runtime resolves script runs, groups shaping by font/script, selects
+OpenType script/language systems, then wraps and reorders display glyphs
+per line. Fallback first searches for one face that covers every scalar
+in a grapheme cluster. Per-scalar fallback remains the last resort when
+no single face covers that cluster; this can still split base and mark
+across fonts and remains a limitation for complex shaping.
 
-New pipeline stages inserted between segmentation and glyph
-assembly, reusing existing structures:
+Indic syllable parsing is not part of this itemization yet. A script run
+can contain several syllables, and the Devanagari U+093F exception runs
+after line construction. It does not replace general syllable analysis
+or final reordering.
 
-1. **Paragraph split** (bidi base direction per paragraph).
-2. **Script/directional itemization**: maximal runs of
-   constant script (Scripts.txt; Common resolved via
-   ScriptExtensions/context, Inherited attached to the
-   preceding run) *and* constant bidi level after UBA
-   resolution. Runs never split grapheme clusters; a
-   shaping cluster (base + marks) stays in one run.
-3. **Font resolution per run** against the existing
-   fallback chain (replacing per-codepoint resolution
-   inside a run; per-codepoint fallback remains only as
-   intra-run rescue for missing glyphs, preserving today's
-   `.notdef` policy).
-4. **Shaping per run** (§5–§6), producing glyphs with
-   cluster mapping.
-5. **Line breaking on logical order**, then **visual
-   reordering per line** (UBA L2) for display; logical
-   storage/order is never mutated.
-
-`PositionedGlyph` evolution (smallest coherent change):
-replace the single-`char` projection with an explicit
-cluster range `(byte_start, byte_end)` into the logical
-text (ligatures and reordered clusters map many-to-one
-cleanly), and add `x_offset/y_offset` (GPOS positioning is
-not always representable as advance/x alone) plus the
-resolved bidi `level` for caret affinity. `font_id`,
-advances and subpixel position stay. Both backends already
-consume `id + font_id + position`, so CPU/GPU rendering
-needs no new shaping output path.
+`PositionedGlyph` now exposes `cluster_range()` over its
+logical UTF-8 `byte_index..byte_end` span and public GPOS
+`x_offset/y_offset` values. The final `x`/`y` positions still
+include those offsets for existing renderers. Ligatures span all
+consumed source bytes; reordered glyphs retain logical source ranges.
+The `character` field remains a compatibility projection of the
+first source scalar, not a complete description of the cluster.
+Both backends continue to consume `id + font_id + position`, so the
+new metadata does not add a separate CPU/GPU rendering path.
 
 ## 5. Bidi and RTL design (UBA)
 
@@ -147,95 +135,69 @@ Resolved levels annotate runs (§4); line breaking operates
 on logical text with level-aware break opportunities
 (no break inside isolates/level runs beyond UAX #14 rules);
 visual order is computed per line at composition.
-Caret affinity: at a level boundary the same logical
-offset has two visual positions (upstream/downstream
-affinity) — the editing geometry must carry affinity, and
-hit-testing must invert visual→logical through the same
-level runs. Reversing strings is explicitly rejected;
-the editing controller keeps logical `String` storage.
+Caret affinity: a level boundary can expose two visual
+positions for one logical offset. `TextGeometry` and
+`MultilineTextGeometry` retain upstream/downstream stops;
+hit-testing returns the affinity, and the editing controller
+keeps it while moving through visual order. Reversing strings
+is explicitly rejected; the controller retains logical `String`
+storage. Coincident visual stops use a deterministic tie-break.
 Conformance: `BidiTest.txt` / `BidiCharacterTest.txt`
 (§11).
 
-## 6. OpenType shaping engine design
+## 6. OpenType shaping engine design and current scope
 
-Current state, precisely: GSUB lookups of type 4
-(ligature substitution) format 1 under feature `liga`;
-GPOS PairPos (type 2, formats 1–2; extension type 9
-unwrapped) under feature `kern`, plus legacy `kern` table
-format 0. Everything else is absent.
+The implementation has moved beyond the initial KTE design baseline.
+The checked GSUB executor supports lookup types 1–6 and 8, with
+extension lookup type 7 dispatching to supported inner types. The
+checked GPOS executor supports lookup types 1–8 and extension lookup
+type 9. Supported subtable formats remain a subset of OpenType; invalid
+or unsupported plans are dropped under the parser and execution budgets.
+Script, language-system and feature selection are implemented per
+font/script run. Arabic joining has contextual feature handling and
+fixtures. This does not make every script fully shaped.
 
-Extension design (one lookup-application engine behind the
-existing checked `Reader`, reusing coverage/classdef
-parsing shared with kerning):
+Indic is currently a Devanagari-only subset. The engine selects `dev2`
+when the font exposes it and schedules selected GSUB features in the
+registered order (`ccmp`, `locl`, then the basic and presentation-form
+stages through `calt`). GPOS positioning features are likewise ordered
+as `kern`, `dist`, `abvm`, then `blwm` and supported additional mark
+features. It retains an explicit U+093F pre-base placement rule after
+line breaking. Tests cover the `क्ष` conjunct, U+093F before a base and
+conjunct, repeated syllables, and preserved source offsets. Unicode GB9c
+keeps conjuncts together for editing and segmentation.
 
-| Lookup | Current | Required work |
-|---|---|---|
-| GSUB 1 Single | absent | format 1/2 mapping |
-| GSUB 2 Multiple | absent | 1→n expansion with cluster propagation + output caps |
-| GSUB 4 Ligature | fmt 1 only | formats via selected features beyond `liga` (locl, rlig, calt ordering per script) |
-| GSUB 5 Contextual | absent | rule application with backtrack/input/lookahead |
-| GSUB 6 Chained | absent | as 5 + nested lookup application, cycle/depth caps |
-| GPOS 1 SinglePos | absent | format 1/2 value application |
-| GPOS 2 PairPos | implemented | keep; add contextual application in engine |
-| GPOS 4 MarkBase | absent | mark attachment classes from GDEF |
-| GPOS 5 MarkLig | absent | ligature component attachment |
-| GPOS 6 MarkMark | absent | as 4/5 |
-| GPOS 8 ChainCtx | absent | as GSUB 5/6 |
-| GDEF | absent | glyph class defs (marks, ligatures, bases, components) required by 4–8 |
-
-Feature/script/language selection: script system
-(`DFLT`/real scripts) → language system → feature list per
-run, driven by itemization (§4), with required features
-(`locl`, `rlig`, `ccmp`, script-mandated sets) always on.
-Lookup flags (ignoreMarks/base/ligatures, mark-attachment
-type) must be honored exactly; the current kern code
-already demonstrates the flag-checking pattern.
-
-Arabic (own increment): joining-type-driven contextual
-substitution (`init/medi/fina/isol` via `ccmp`/`locl`
-lookups in practice), transparent marks (joining-transparent
-skip rules), mandatory ligatures (`liga` on by default for
-Arabic), mark positioning over shaped clusters, RTL runs
-feeding §5 levels. Indic (own increment): syllable
-analysis (orthographic syllables), pre-base reordering
-(`rphf`), conjunct formation (`blwf`/`half`/`pstf`/`abvf`
-family), split matras (`split`), reordering (`pref`
-positioning) — GSUB support alone is explicitly not
-sufficient for either script.
+The current Indic path does not analyze orthographic syllables or the
+base consonant. It does not generally reorder pre-base matras, split
+matras, form/reposition reph, or validate Bengali, Gurmukhi, Gujarati,
+Odia, Tamil, Telugu, Kannada, Malayalam and Sinhala fonts. Do not describe
+it as full Indic shaping. Full support needs pinned
+`IndicSyllabicCategory`/`IndicPositionalCategory` data, syllable
+analysis, stage-scoped lookup execution and reordering boundaries, final
+glyph reordering, and fixtures for each script family.
 
 ## 7. Paragraph layout and editing contracts
 
-- **Logical indices authoritative**: editing controller
-  already stores logical `String` + grapheme-aware movement
-  (UAX #29); selection/caret stay logical byte offsets.
-- **Caret affinity** (§5) is the one new concept editing
-  geometry must learn: `cursor_x`/`hit_test` in
-  `editing/geometry.rs` currently map byte offset ↔ x
-  monotonically; with levels they must consult the line's
-  level runs and affinity.
-- **Hit testing** inverts visual order through the same
-  runs; **selection rectangles** may be discontiguous in
-  bidi text (visual rects per level run, unioned by the
-  painter as multiple rects).
+- **Logical indices authoritative**: editing stores logical
+  `String` data and grapheme-aware byte offsets. Geometry maps
+  those offsets through visual cells after bidi reordering and
+  preserves upstream/downstream affinity at direction boundaries.
+- **Hit testing and movement** follow visual order for resolved
+  direction runs; selection may produce multiple visual rectangles
+  when a logical range crosses bidi runs.
 - **IME composing ranges** are logical byte ranges in the
   controller — compatible unchanged; preedit *display*
   follows the same shaping/levels path.
 - **UTF-16 conversion** for platform APIs already exists
   (`editing/unicode.rs`); bidi must not change its contract.
-- Alignment: `TextAlign` gains logical Start/End semantics
-  under RTL once levels exist (Start = right in RTL
-  paragraphs); currently LTR-only.
+- Alignment: `TextAlign::Start` and `End` follow paragraph direction;
+  Start is right-aligned for RTL paragraphs.
 
 ## 8. Font format expansion requirements
 
-Parser today accepts only version `0x00010000` with
-`glyf` outlines. Separate, individually testable additions:
+The parser currently accepts TrueType `glyf` outlines and indexed
+TrueType Collection faces. Separate, individually testable additions:
 
-- **Collections (TTC/OTC)**: index selection at parse
-  (`FontParser::parse` takes a face index; collection
-  header validation, per-face table bounds). Discovery
-  must enumerate faces inside collections (several system
-  CJK fonts ship as `.ttc`).
 - **CFF/CFF2**: CharStrings interpreter behind the existing
   glyph-outline API (same `GlyphId → outline` boundary),
   charset/fdselect parsing, bounds-checked anywhere the
@@ -1094,10 +1056,10 @@ hyphen display are not implemented.
 
 The editing geometry derives visual grapheme extents from shaped source
 spans and resolved bidi levels. Selection can cover multiple visual
-ranges. Arrow movement uses paragraph-level visual order with a
-deterministic downstream caret policy. Soft-wrap-aware keyboard movement
-and persistent dual caret affinity remain open. Ligature caret positions
-are interpolated across graphemes.
+ranges. Arrow movement uses paragraph-level visual stops and retains
+dual caret affinity at bidi boundaries. Soft-wrap-aware keyboard
+movement remains open. Ligature caret positions are interpolated across
+graphemes.
 
 TrueType collections support explicit face selection and bounded system
 discovery. Each discovered face is registered independently. Collection

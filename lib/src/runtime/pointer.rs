@@ -43,6 +43,7 @@ impl<A: Application> Runtime<A> {
             y: self.hover_pos.1,
             rect,
             text_offset: None,
+            text_affinity: None,
         };
         self.pointer_bindings[position].invoke(&mut self.store, &sample)
     }
@@ -578,6 +579,41 @@ impl<A: Application> Runtime<A> {
         else {
             return Ok(EventOutcome::default());
         };
+        let event = if let crate::editing::EditEvent::Command(command) = event {
+            let direction_extend = match command {
+                crate::editing::EditCommand::MoveUp => Some((-1, false)),
+                crate::editing::EditCommand::MoveDown => Some((1, false)),
+                crate::editing::EditCommand::ExtendSelectionUp => Some((-1, true)),
+                crate::editing::EditCommand::ExtendSelectionDown => Some((1, true)),
+                _ => None,
+            };
+            if let Some((direction, extend)) = direction_extend {
+                let binding = &self.text_bindings[position];
+                let Some(state) = self.store.get_ref::<crate::widgets::TextFieldState>(&key) else {
+                    return Ok(EventOutcome::default());
+                };
+                let controller = state.controller();
+                let Some((target, preferred_x)) = self.frame.vertical_text_target(
+                    binding.button_id,
+                    controller.cursor(),
+                    controller.caret_affinity(),
+                    direction,
+                    controller.preferred_visual_x(),
+                ) else {
+                    return Ok(EventOutcome::default());
+                };
+                crate::editing::EditEvent::MoveVertical {
+                    offset: target.byte_offset,
+                    affinity: target.affinity,
+                    preferred_x_bits: preferred_x.to_bits(),
+                    extend,
+                }
+            } else {
+                crate::editing::EditEvent::Command(command)
+            }
+        } else {
+            event
+        };
         if !self.text_bindings[position].invoke(&mut self.store, &event) {
             return Ok(EventOutcome::default());
         }
@@ -800,15 +836,16 @@ impl<A: Application> Runtime<A> {
         y: usize,
         rect: (usize, usize, usize, usize),
     ) -> bool {
-        let text_offset = self
+        let text_position = self
             .frame
-            .text_hit_offset(self.pointer_bindings[index].id(), x, y);
+            .text_hit_position(self.pointer_bindings[index].id(), x, y);
         let sample = PointerSample {
             phase,
             x,
             y,
             rect,
-            text_offset,
+            text_offset: text_position.map(|position| position.byte_offset),
+            text_affinity: text_position.map(|position| position.affinity),
         };
         self.pointer_bindings[index].invoke(&mut self.store, &sample)
     }

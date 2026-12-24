@@ -145,17 +145,20 @@ all desktop/Android hosts; composing/preedit exists in the Event
 contract and partially in Android, absent in Windows/Linux feeds;
 candidate-window positioning exists nowhere (TYP-10/11/12).
 
-Typography engine (`lib/src/typography/`): GSUB ligature subset
-and pair kerning (partial shaping, TYP-02), UAX #29 graphemes
-(TYP-04 fixed), UAX #14 line-break subset (TYP-05 partial),
-ordered cross-font fallback + `.notdef` (TYP-01/21 fixed),
-Unicode 15 tables. By-design limits: no bidi/RTL (TYP-06),
-glyf-only fonts — no CFF/TTC/variable (TYP-13), hinting off by
-default (TYP-16). Color emoji, Arabic joining forms and Indic
-reordering are **not** implemented typography features; they must
-not be claimed from input-side work. M10 must sequence these as
-separate increments driven by real application requirements, not
-one bundle.
+Typography engine (`lib/src/typography/`): script itemization,
+Unicode bidi resolution and per-line visual reordering, a checked
+subset of OpenType GSUB/GPOS, partial Arabic joining, UAX #29 grapheme
+segmentation with Unicode 16.0 GB9c conjunct handling, a UAX #14
+line-break subset, cross-font fallback and `.notdef`. Indic shaping is
+partial and currently limited to Devanagari `dev2` selection, ordered
+GSUB/GPOS feature stages, selected conjunct features and explicit U+093F
+pre-base placement. General Indic syllable analysis, reph, intermediate
+reordering and other Indic scripts are not implemented. GPOS mark
+attachment is partial. TrueType `glyf`
+outlines and indexed TrueType collections are supported; CFF/CFF2 and
+variable axes are not. Color glyphs are not supported. These limits are
+shaping/rendering limits, not input-side limits; see the
+[typography contract](typography-contract.md).
 
 ## 5. Physical acceptance matrix
 

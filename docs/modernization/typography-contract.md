@@ -9,9 +9,10 @@ claimed.
 - Extended grapheme clusters follow UAX #29 against pinned
   **Unicode 15.0.0** property data (`GraphemeBreakProperty.txt`,
   `emoji-data.txt`), including Hangul syllable sequences,
-  regional-indicator pairs and emoji ZWJ sequences (GB11).
-  GB9c Indic conjuncts arrived in Unicode 15.1 and are a
-  documented limitation at this pinned version.
+  regional-indicator pairs and emoji ZWJ sequences (GB11). GB9c
+  conjunct breaking uses the separately pinned Unicode 16.0.0
+  `Indic_Conjunct_Break` data. The mixed data versions are an
+  explicit upgrade debt.
 - Conformance: the full official `GraphemeBreakTest-15.0.0`
   suite (602 cases, retained in `tests/fixtures/`) passes.
 - One segmentation implementation (`typography::unicode`)
@@ -50,27 +51,39 @@ claimed.
   first ASCII layout ~0.12 ms (was ~14.7 ms of eager chain
   parsing), first missing-glyph layout ~2.8 ms one-time
   (coverage extractions until the covering face), repeats
-  ~0.02 ms. Grapheme clusters prefer a single covering font
-  when one exists (remaining characters still fall back
-  per-character otherwise). On Android all 188 system faces
+  ~0.02 ms. Fallback first selects one face that covers every
+  scalar in a grapheme cluster, preserving base/mark font
+  consistency when such a face exists. If no face covers the
+  whole cluster, missing scalars still use the established
+  per-character fallback and `.notdef` behavior. Canonical
+  normalization may select an equivalent representation only
+  when one face covers that complete representation. On Android
+  all 188 system faces
   are in the chain and U+2713 now resolves (verified on
   device); color emoji remains unsupported (glyf-only).
 - Kerning is never applied across a font switch.
-- Font formats: glyf-outline TrueType (sfnt `0x00010000`)
-  with cmap formats 4/12 only. CFF/OTTO, TTC collections and
-  variable-font axes are unsupported and fail to register
-  with a typed parse error (TYP-13 remains open).
+- Font formats: glyf-outline TrueType (`0x00010000`) with cmap
+  formats 4/12; indexed TrueType Collection faces are supported.
+  CFF/OTTO outlines and variable-font axes are unsupported and
+  return typed parse errors (TYP-13 remains open).
 
 ## Shaping
 
-- Character→glyph mapping, advances, GPOS `kern` PairPos
-  (XAdvance only, with legacy `kern` table fallback), and
-  GSUB `liga` ligature substitution (lookup type 4, format 1,
-  greedy longest match).
-- Explicitly **not** implemented: other GSUB lookup types,
-  GPOS mark-to-base/ligature attachment, Arabic joining
-  forms, Indic reordering, bidi reordering (logical order is
-  rendered as-is), and justification.
+- Character-to-glyph mapping and script-run itemization feed a
+  checked OpenType GSUB/GPOS subset. GSUB supports selected single,
+  multiple, alternate, ligature, contextual, chained and reverse
+  lookup plans; GPOS supports selected single, pair, cursive and mark
+  attachment plans. Unsupported lookup formats are skipped. Unicode
+  bidi resolution and per-line visual reordering are implemented;
+  Arabic joining is partial and uses script-selected contextual
+  features.
+- Indic support is **partial and limited to Devanagari**: `dev2`
+  selection, ordered GSUB and GPOS feature stages, selected font
+  features, and a specific U+093F pre-base placement rule. Tests cover `क्ष`, `कि`,
+  `क्षि` and repeated `कि` syllables with preserved source offsets.
+  General syllable analysis, reph, intermediate reordering, split matras,
+  other pre-base signs and the other Indic scripts are not implemented.
+  Do not claim full Indic shaping. Justification remains unsupported.
 
 ## Line breaking
 

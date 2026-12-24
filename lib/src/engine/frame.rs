@@ -58,7 +58,7 @@ pub(super) struct HitArea {
 /// boundary, `y` being the visual line top.
 pub(super) struct TextHitArea {
     pub(super) id: ButtonId,
-    pub(super) positions: Vec<(usize, i128, i128)>,
+    pub(super) positions: Vec<(usize, i128, i128, crate::editing::CaretAffinity)>,
     /// Visual line height in logical px (at least 1).
     pub(super) line_height: i128,
     /// Device→layout inverse under a render transform.
@@ -971,7 +971,22 @@ impl Frame {
             self.backend.density(),
         );
         if before != after {
-            self.invalidate_incremental_caches();
+            // Resize-only path: invalidate only what must change when the
+            // surface geometry changes. `layout_cache` is cleared because the
+            // parent constraints changed and cached entries are keyed by View
+            // hash alone (they don't include the new box constraints).
+            // `backend.trim_scratch_caches()` releases temporary GPU/CPU
+            // scratch buffers from the previous surface size.
+            // Input areas (hit/detector/scroll/text) are cleared because they
+            // are keyed by absolute physical coordinates.
+            //
+            // Intentionally NOT cleared: `prev_bounds`, `prev_retained_commands`,
+            // `prev_retained_bytes`, `prev_scroll_offsets` and retained paint
+            // keys. These are damage-tracking / retained-frame structures that
+            // don't depend on surface dimensions and can be reused across the
+            // resize, reducing the work of the next paint.
+            self.backend.trim_scratch_caches();
+            self.layout_cache.clear();
             self.hit_areas.clear();
             self.detector_areas.clear();
             self.scroll_areas.clear();
@@ -1842,7 +1857,12 @@ impl Frame {
     /// UTF-8 offset closest to `(x, y)` in the typographic area
     /// of the indicated button (tie-break: smaller offset). `None` if the
     /// button is not a text field registered in the last render.
-    pub fn text_hit_offset(&self, id: ButtonId, x: usize, y: usize) -> Option<usize> {
+    pub fn text_hit_position(
+        &self,
+        id: ButtonId,
+        x: usize,
+        y: usize,
+    ) -> Option<crate::editing::CaretPosition> {
         let area = self.text_areas.iter().rev().find(|area| area.id == id)?;
         // Under a render transform the query point is mapped
         // back into layout space before nearest-boundary lookup.
@@ -1859,8 +1879,8 @@ impl Frame {
         // Single-line areas have one line, so this reduces
         // to the historical nearest-x rule.
         let line_height = area.line_height.max(1);
-        let mut best: Option<(usize, i128, i128)> = None;
-        for &(offset, pos_x, pos_y) in &area.positions {
+        let mut best: Option<(crate::editing::CaretPosition, i128, i128)> = None;
+        for &(offset, pos_x, pos_y, affinity) in &area.positions {
             let dy = if target.1 < pos_y {
                 pos_y - target.1
             } else if target.1 >= pos_y + line_height {
@@ -1871,13 +1891,101 @@ impl Frame {
             let dx = (pos_x - target.0).abs();
             let better = match best {
                 None => true,
-                Some((_, best_dy, best_dx)) => (dy, dx) < (best_dy, best_dx),
+                Some((best_position, best_dy, best_dx)) => {
+                    (
+                        dy,
+                        dx,
+                        affinity != crate::editing::CaretAffinity::Downstream,
+                        offset,
+                    ) < (
+                        best_dy,
+                        best_dx,
+                        best_position.affinity != crate::editing::CaretAffinity::Downstream,
+                        best_position.byte_offset,
+                    )
+                }
             };
             if better {
-                best = Some((offset, dy, dx));
+                best = Some((
+                    crate::editing::CaretPosition {
+                        byte_offset: offset,
+                        x: pos_x as f32,
+                        affinity,
+                    },
+                    dy,
+                    dx,
+                ));
             }
         }
-        best.map(|(offset, _, _)| offset)
+        best.map(|(position, _, _)| position)
+    }
+
+    /// Compatibility helper for callers that only need the logical offset.
+    pub fn text_hit_offset(&self, id: ButtonId, x: usize, y: usize) -> Option<usize> {
+        self.text_hit_position(id, x, y)
+            .map(|position| position.byte_offset)
+    }
+
+    pub(crate) fn vertical_text_target(
+        &self,
+        id: ButtonId,
+        offset: usize,
+        affinity: crate::editing::CaretAffinity,
+        direction: i8,
+        preferred_x: Option<f32>,
+    ) -> Option<(crate::editing::CaretPosition, f32)> {
+        let area = self.text_areas.iter().rev().find(|area| area.id == id)?;
+        let current = area
+            .positions
+            .iter()
+            .find(|&&(byte, _, _, side)| byte == offset && side == affinity)
+            .or_else(|| {
+                area.positions
+                    .iter()
+                    .find(|&&(byte, _, _, _)| byte == offset)
+            })?;
+        let x = preferred_x.unwrap_or(current.1 as f32);
+        let current_y = current.2;
+        let target_y = area
+            .positions
+            .iter()
+            .map(|stop| stop.2)
+            .filter(|&y| {
+                if direction < 0 {
+                    y < current_y
+                } else {
+                    y > current_y
+                }
+            })
+            .reduce(|best, y| {
+                if (y - current_y).abs() < (best - current_y).abs() {
+                    y
+                } else {
+                    best
+                }
+            })?;
+        let (offset, x_pos, _, side) = area
+            .positions
+            .iter()
+            .copied()
+            .filter(|stop| stop.2 == target_y)
+            .min_by(|a, b| {
+                ((a.1 as f32 - x).abs())
+                    .total_cmp(&((b.1 as f32 - x).abs()))
+                    .then(
+                        (a.3 != crate::editing::CaretAffinity::Downstream)
+                            .cmp(&(b.3 != crate::editing::CaretAffinity::Downstream)),
+                    )
+                    .then(a.0.cmp(&b.0))
+            })?;
+        Some((
+            crate::editing::CaretPosition {
+                byte_offset: offset,
+                x: x_pos as f32,
+                affinity: side,
+            },
+            x,
+        ))
     }
 
     /// Cancels a press when a gesture starts or the pointer is lost.
@@ -3302,6 +3410,30 @@ mod layout_fit_tests {
                 .unwrap();
         assert!(natural.width > 300, "intrinsic probe keeps natural width");
         let _ = &mut frame;
+    }
+
+    #[test]
+    fn text_hit_testing_preserves_bidi_caret_affinity() {
+        use crate::editing::CaretAffinity;
+
+        let mut frame = super::Frame::new(100, 40, crate::Color(255, 255, 255)).unwrap();
+        frame.text_areas.push(super::TextHitArea {
+            id: crate::ButtonId(7),
+            positions: vec![
+                (1, 12, 5, CaretAffinity::Upstream),
+                (1, 28, 5, CaretAffinity::Downstream),
+            ],
+            line_height: 18,
+            inverse: None,
+        });
+
+        let upstream = frame.text_hit_position(crate::ButtonId(7), 12, 8).unwrap();
+        assert_eq!(upstream.byte_offset, 1);
+        assert_eq!(upstream.affinity, CaretAffinity::Upstream);
+
+        let downstream = frame.text_hit_position(crate::ButtonId(7), 28, 8).unwrap();
+        assert_eq!(downstream.byte_offset, 1);
+        assert_eq!(downstream.affinity, CaretAffinity::Downstream);
     }
 
     #[test]

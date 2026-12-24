@@ -28,7 +28,10 @@ pub use controller::{
     Clipboard, ClipboardService, EditCommand, EditError, EditEvent, MAX_PASTE_BYTES,
     TextEditingController,
 };
-pub use geometry::{MultilineTextGeometry, TextGeometry, geometry_from_layout, layout_geometry};
+pub use geometry::{
+    CaretAffinity, CaretPosition, MultilineTextGeometry, TextGeometry, geometry_from_layout,
+    layout_geometry,
+};
 pub use selection::TextSelection;
 pub use unicode::{
     clamp_to_boundary, grapheme_boundaries, is_valid_offset, next_grapheme_boundary,

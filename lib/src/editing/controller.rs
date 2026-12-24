@@ -9,6 +9,7 @@
 
 use std::fmt;
 
+use super::geometry::CaretAffinity;
 use super::selection::TextSelection;
 use super::unicode::clamp_to_boundary;
 
@@ -106,6 +107,13 @@ pub const MAX_PASTE_BYTES: usize = 262_144;
 pub enum EditEvent {
     Text(String),
     Command(EditCommand),
+    /// Cursor target selected from the last rendered multiline geometry.
+    MoveVertical {
+        offset: usize,
+        affinity: CaretAffinity,
+        preferred_x_bits: u32,
+        extend: bool,
+    },
     /// IME commit (replaces any composing region).
     ImeCommit {
         text: String,
@@ -152,6 +160,8 @@ pub struct TextEditingController {
     text: String,
     selection: TextSelection,
     composing: Option<std::ops::Range<usize>>,
+    caret_affinity: CaretAffinity,
+    preferred_visual_x: Option<f32>,
 }
 
 impl TextEditingController {
@@ -160,6 +170,8 @@ impl TextEditingController {
             text: String::new(),
             selection: TextSelection::collapsed(0),
             composing: None,
+            caret_affinity: CaretAffinity::Downstream,
+            preferred_visual_x: None,
         }
     }
 
@@ -170,6 +182,8 @@ impl TextEditingController {
             text,
             selection: TextSelection::collapsed(end),
             composing: None,
+            caret_affinity: CaretAffinity::Downstream,
+            preferred_visual_x: None,
         }
     }
 
@@ -192,6 +206,38 @@ impl TextEditingController {
     /// Active cursor in bytes (`focus` end of the selection).
     pub fn cursor(&self) -> usize {
         self.selection.focus()
+    }
+
+    /// Visual side used when this logical cursor offset is ambiguous in
+    /// bidirectional text.
+    pub fn caret_affinity(&self) -> CaretAffinity {
+        self.caret_affinity
+    }
+
+    pub fn preferred_visual_x(&self) -> Option<f32> {
+        self.preferred_visual_x
+    }
+
+    pub fn move_to_visual_position(
+        &mut self,
+        offset: usize,
+        affinity: CaretAffinity,
+        preferred_x: f32,
+        extend: bool,
+    ) -> bool {
+        let offset = clamp_to_boundary(&self.text, offset);
+        let next = if extend {
+            TextSelection::new(self.selection.anchor(), offset)
+        } else {
+            TextSelection::collapsed(offset)
+        };
+        let changed = self.selection != next
+            || self.caret_affinity != affinity
+            || self.preferred_visual_x != Some(preferred_x);
+        self.selection = next;
+        self.caret_affinity = affinity;
+        self.preferred_visual_x = Some(preferred_x);
+        changed
     }
 
     pub fn selected_text(&self) -> &str {
@@ -225,10 +271,23 @@ impl TextEditingController {
     /// Sets the cursor (collapsing the selection). Error without
     /// mutating if the offset is not a valid boundary.
     pub fn set_cursor(&mut self, offset: usize) -> Result<bool, EditError> {
+        self.set_cursor_with_affinity(offset, CaretAffinity::Downstream)
+    }
+
+    /// Sets the cursor and its visual side for a bidi boundary.
+    pub fn set_cursor_with_affinity(
+        &mut self,
+        offset: usize,
+        affinity: CaretAffinity,
+    ) -> Result<bool, EditError> {
         self.validate(offset)?;
         let next = TextSelection::collapsed(offset);
-        let changed = self.selection != next;
+        let changed = self.selection != next
+            || self.caret_affinity != affinity
+            || self.preferred_visual_x.is_some();
         self.selection = next;
+        self.caret_affinity = affinity;
+        self.preferred_visual_x = None;
         Ok(changed)
     }
 
@@ -236,8 +295,10 @@ impl TextEditingController {
     pub fn set_cursor_clamped(&mut self, offset: usize) -> bool {
         let clamped = clamp_to_boundary(&self.text, offset);
         let next = TextSelection::collapsed(clamped);
-        let changed = self.selection != next;
+        let changed = self.selection != next || self.caret_affinity != CaretAffinity::Downstream;
         self.selection = next;
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         changed
     }
 
@@ -247,8 +308,14 @@ impl TextEditingController {
         self.validate(anchor)?;
         self.validate(focus)?;
         let next = TextSelection::new(anchor, focus);
-        let changed = self.selection != next;
+        let changed = self.selection != next
+            || next.is_collapsed() && self.caret_affinity != CaretAffinity::Downstream
+            || self.preferred_visual_x.is_some();
         self.selection = next;
+        self.preferred_visual_x = None;
+        if next.is_collapsed() {
+            self.caret_affinity = CaretAffinity::Downstream;
+        }
         Ok(changed)
     }
 
@@ -262,6 +329,8 @@ impl TextEditingController {
         let end = text.len();
         self.text = text;
         self.selection = TextSelection::collapsed(end);
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         self.composing = None;
         true
     }
@@ -280,6 +349,8 @@ impl TextEditingController {
         }
         self.text.replace_range(start..end, replacement);
         self.selection = TextSelection::collapsed(start + replacement.len());
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         // Any direct edit invalidates a previous composition
         // (the IME must restart it explicitly).
         self.composing = None;
@@ -303,6 +374,8 @@ impl TextEditingController {
         };
         self.text.replace_range(prev..cursor, "");
         self.selection = TextSelection::collapsed(prev);
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         self.composing = None;
         true
     }
@@ -318,17 +391,27 @@ impl TextEditingController {
         }
         let next = next_boundary(&self.text, cursor);
         self.text.replace_range(cursor..next, "");
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         self.composing = None;
         true
     }
 
-    fn visual_neighbor(&self, right: bool, offset: usize) -> Option<usize> {
+    fn visual_neighbor(&self, right: bool, offset: usize) -> Option<(usize, CaretAffinity)> {
         let order = super::geometry::visual_caret_order(&self.text);
-        let index = order.iter().position(|&byte| byte == offset)?;
+        let index = order
+            .iter()
+            .position(|stop| stop.byte_offset == offset && stop.affinity == self.caret_affinity)
+            .or_else(|| order.iter().position(|stop| stop.byte_offset == offset))?;
         if right {
-            order.get(index + 1).copied()
+            order
+                .get(index + 1)
+                .map(|stop| (stop.byte_offset, stop.affinity))
         } else {
-            index.checked_sub(1).and_then(|i| order.get(i)).copied()
+            index
+                .checked_sub(1)
+                .and_then(|i| order.get(i))
+                .map(|stop| (stop.byte_offset, stop.affinity))
         }
     }
 
@@ -341,13 +424,20 @@ impl TextEditingController {
             let target = order
                 .iter()
                 .copied()
-                .find(|&b| b == anchor || b == focus)
-                .unwrap_or(self.selection.start());
-            self.selection = TextSelection::collapsed(target);
+                .find(|stop| stop.byte_offset == anchor || stop.byte_offset == focus)
+                .unwrap_or(super::geometry::VisualCaretStop {
+                    byte_offset: self.selection.start(),
+                    affinity: CaretAffinity::Downstream,
+                });
+            self.selection = TextSelection::collapsed(target.byte_offset);
+            self.caret_affinity = target.affinity;
+            self.preferred_visual_x = None;
             return true;
         }
-        if let Some(target) = self.visual_neighbor(false, self.cursor()) {
+        if let Some((target, affinity)) = self.visual_neighbor(false, self.cursor()) {
             self.selection = TextSelection::collapsed(target);
+            self.caret_affinity = affinity;
+            self.preferred_visual_x = None;
             true
         } else {
             false
@@ -364,13 +454,20 @@ impl TextEditingController {
                 .iter()
                 .copied()
                 .rev()
-                .find(|&b| b == anchor || b == focus)
-                .unwrap_or(self.selection.end());
-            self.selection = TextSelection::collapsed(target);
+                .find(|stop| stop.byte_offset == anchor || stop.byte_offset == focus)
+                .unwrap_or(super::geometry::VisualCaretStop {
+                    byte_offset: self.selection.end(),
+                    affinity: CaretAffinity::Downstream,
+                });
+            self.selection = TextSelection::collapsed(target.byte_offset);
+            self.caret_affinity = target.affinity;
+            self.preferred_visual_x = None;
             return true;
         }
-        if let Some(target) = self.visual_neighbor(true, self.cursor()) {
+        if let Some((target, affinity)) = self.visual_neighbor(true, self.cursor()) {
             self.selection = TextSelection::collapsed(target);
+            self.caret_affinity = affinity;
+            self.preferred_visual_x = None;
             true
         } else {
             false
@@ -397,8 +494,13 @@ impl TextEditingController {
         let target = target_line_offset(&self.text, focus, LineDirection::Up);
         let next = TextSelection::collapsed(target);
         let changed = self.selection != next;
+        if !changed {
+            return false;
+        }
         self.selection = next;
-        changed
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
+        true
     }
 
     /// Moves the cursor to the same scalar column on the
@@ -408,8 +510,13 @@ impl TextEditingController {
         let target = target_line_offset(&self.text, focus, LineDirection::Down);
         let next = TextSelection::collapsed(target);
         let changed = self.selection != next;
+        if !changed {
+            return false;
+        }
         self.selection = next;
-        changed
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
+        true
     }
 
     /// Extends the selection focus to the same scalar
@@ -438,22 +545,32 @@ impl TextEditingController {
 
     pub fn move_start(&mut self) -> bool {
         let next = TextSelection::collapsed(0);
-        let changed = self.selection != next;
+        let changed = self.selection != next || self.caret_affinity != CaretAffinity::Downstream;
+        if self.selection == next {
+            return false;
+        }
         self.selection = next;
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         changed
     }
 
     pub fn move_end(&mut self) -> bool {
         let next = TextSelection::collapsed(self.text.len());
-        let changed = self.selection != next;
+        let changed = self.selection != next || self.caret_affinity != CaretAffinity::Upstream;
+        if self.selection == next {
+            return false;
+        }
         self.selection = next;
+        self.caret_affinity = CaretAffinity::Upstream;
         changed
     }
 
     /// Extend the selection toward the visually preceding boundary.
     pub fn extend_selection_left(&mut self) -> bool {
         self.visual_neighbor(false, self.cursor())
-            .is_some_and(|target| {
+            .is_some_and(|(target, affinity)| {
+                self.caret_affinity = affinity;
                 self.set_selection(self.selection.anchor(), target)
                     .unwrap_or(false)
             })
@@ -462,7 +579,8 @@ impl TextEditingController {
     /// Extend the selection toward the visually following boundary.
     pub fn extend_selection_right(&mut self) -> bool {
         self.visual_neighbor(true, self.cursor())
-            .is_some_and(|target| {
+            .is_some_and(|(target, affinity)| {
+                self.caret_affinity = affinity;
                 self.set_selection(self.selection.anchor(), target)
                     .unwrap_or(false)
             })
@@ -502,6 +620,8 @@ impl TextEditingController {
         }
         self.text.clear();
         self.selection = TextSelection::collapsed(0);
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         self.composing = None;
         true
     }
@@ -525,6 +645,8 @@ impl TextEditingController {
         };
         self.text.replace_range(range.start..range.end, "");
         self.selection = TextSelection::collapsed(range.start);
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         self.composing = None;
         true
     }
@@ -543,6 +665,8 @@ impl TextEditingController {
         let new_end = start + text.len();
         let cursor = cursor_from_android_position(start, new_end, new_cursor_position, &self.text);
         self.selection = TextSelection::collapsed(cursor);
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         if text.is_empty() {
             self.composing = None;
         } else {
@@ -587,6 +711,8 @@ impl TextEditingController {
         let new_end = start + text.len();
         let cursor = cursor_from_android_position(start, new_end, new_cursor_position, &self.text);
         self.selection = TextSelection::collapsed(cursor);
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         self.composing = None;
         true
     }
@@ -614,6 +740,8 @@ impl TextEditingController {
         new.push_str(&self.text[end..]);
         self.text = new;
         self.selection = TextSelection::new(start, start + (sel_end - sel_start));
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         self.composing = None;
         true
     }
@@ -647,6 +775,8 @@ impl TextEditingController {
         new.push_str(&self.text[end..]);
         self.text = new;
         self.selection = TextSelection::new(start, start + (sel_end - sel_start));
+        self.caret_affinity = CaretAffinity::Downstream;
+        self.preferred_visual_x = None;
         self.composing = None;
         true
     }
@@ -673,6 +803,9 @@ impl TextEditingController {
         let next = TextSelection::new(start, end);
         let changed = self.selection != next;
         self.selection = next;
+        if next.is_collapsed() {
+            self.caret_affinity = CaretAffinity::Downstream;
+        }
         Ok(changed)
     }
 

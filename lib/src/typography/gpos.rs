@@ -29,6 +29,17 @@ pub(crate) const ENABLED_GPOS_FEATURES: &[&[u8; 4]] = &[
     b"abvm", b"blwm", b"curs", b"dist", b"kern", b"mark", b"mkmk",
 ];
 
+const DEVANAGARI_GPOS_STAGES: &[&[u8; 4]] = &[
+    b"kern", b"dist", b"abvm", b"blwm", b"mark", b"mkmk", b"curs",
+];
+
+fn devanagari_gpos_stage(tag: &[u8; 4]) -> Option<u8> {
+    DEVANAGARI_GPOS_STAGES
+        .iter()
+        .position(|stage| *stage == tag)
+        .and_then(|stage| u8::try_from(stage).ok())
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct ValueRecord {
     pub x_placement: i16,
@@ -779,14 +790,23 @@ pub(crate) fn build_gpos_program(
     };
     // (lookup id, from_kern)
     let mut wanted: std::collections::BTreeMap<u16, bool> = std::collections::BTreeMap::new();
+    let devanagari = script_tag == *b"deva";
+    let mut devanagari_order = HashMap::<u16, (u8, u16)>::new();
     let mut add_feature = |idx: u16, tag: [u8; 4]| {
         if ENABLED_GPOS_FEATURES.contains(&&tag)
             && let Some(looks) = table.feature_lookups_at(idx)
         {
             let kern = tag == *b"kern";
-            for id in looks {
+            for (lookup_order, id) in looks.iter().copied().enumerate() {
                 let e = wanted.entry(id).or_insert(false);
                 *e = *e || kern;
+                if devanagari && let Some(stage) = devanagari_gpos_stage(&tag) {
+                    let rank = (stage, u16::try_from(lookup_order).unwrap_or(u16::MAX));
+                    devanagari_order
+                        .entry(id)
+                        .and_modify(|old| *old = (*old).min(rank))
+                        .or_insert(rank);
+                }
             }
         }
     };
@@ -819,7 +839,11 @@ pub(crate) fn build_gpos_program(
     let mut plans = Vec::new();
     let mut by_id = HashMap::new();
     let mut has_kern = false;
-    for (id, from_kern) in wanted {
+    let mut ordered: Vec<_> = wanted.into_iter().collect();
+    if devanagari {
+        ordered.sort_by_key(|(id, _)| devanagari_order.get(id).copied().unwrap_or((u8::MAX, *id)));
+    }
+    for (id, from_kern) in ordered {
         if let Some(info) = table.lookup(id)
             && let Some(plan) = plan_for_lookup(&table, id, &info, from_kern)
         {
@@ -1500,6 +1524,48 @@ mod tests {
     use super::super::gsub::tests::{build_gsub, item};
     use super::super::opentype::ExecutionBudget;
     use super::*;
+
+    #[test]
+    fn devanagari_gpos_program_uses_positioning_feature_stages() {
+        let font = super::super::Font::new(
+            super::super::FontFamily::custom("Noto Devanagari"),
+            include_bytes!("../../../tests/fixtures/fonts/NotoSansDevanagari-Regular.ttf")
+                .as_slice(),
+        );
+        let parser = super::super::FontParser::parse(&font).unwrap();
+        let table = LayoutTable::parse(parser.table(*b"GPOS").unwrap()).unwrap();
+        let selection = table
+            .select_script(*b"dev2", None)
+            .or_else(|| table.select_script(*b"deva", None))
+            .expect("fixture has a Devanagari language system");
+        let program = build_gpos_program(&parser, *b"deva", None);
+        let actual: Vec<_> = program.plans.iter().map(|plan| plan.id).collect();
+        let actual_set: std::collections::BTreeSet<_> = actual.iter().copied().collect();
+
+        let mut expected = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for stage in DEVANAGARI_GPOS_STAGES {
+            let mut features = selection.feature_indices.clone();
+            if let Some(required) = selection.required_feature_index {
+                features.push(required);
+            }
+            for feature_index in features {
+                if table.feature_tag_at(feature_index) != Some(**stage) {
+                    continue;
+                }
+                for lookup_id in table
+                    .feature_lookups_at(feature_index)
+                    .expect("selected feature exists")
+                {
+                    if actual_set.contains(&lookup_id) && seen.insert(lookup_id) {
+                        expected.push(lookup_id);
+                    }
+                }
+            }
+        }
+        assert!(!expected.is_empty(), "fixture exercises GPOS positioning");
+        assert_eq!(actual, expected);
+    }
 
     pub(super) fn u16s_bytes(vals: &[u16]) -> Vec<u8> {
         vals.iter().flat_map(|v| v.to_be_bytes()).collect()

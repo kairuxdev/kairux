@@ -23,7 +23,7 @@
 #
 # Usage: build.sh project [root] | build.sh run [serial] | build.sh probe|host|counter
 #   project: release profile, signed APK without installing (app.apk).
-#   run:     debug profile (debuggable, incremental APK) for development;
+#   run:     optimized development profile (debug assertions, incremental APK);
 #            signs, installs, and opens on the phone (app-debug.apk).
 # Exit codes: 0 = verified signed APK; 3 = aligned unsigned APK
 # (only when signing is impossible: no JDK or no password for an
@@ -84,12 +84,16 @@ if [ "$MODE" = "run" ]; then
     DEVICE_SERIAL="$(bash "$SCRIPT_DIR/install.sh" --select "${2:-}")"
 fi
 
-# Build profile: run = development (debug, incremental and fast for
-# the CLI hot-reload cycle); project/build and others = release.
+# Build profile: run = optimized development (opt-level 2, incremental,
+# debug assertions retained); project/build and others = release.
 if [ "$MODE" = "run" ]; then
     CARGO_PROFILE="debug"
     PROFILE_DIR="debug"
     PREFIX="app-debug"
+    # Keep debug assertions/live reload, while compiling the runtime
+    # with an optimized dev profile. Override for profiling experiments.
+    export CARGO_PROFILE_DEV_OPT_LEVEL="${KAIRUX_DEV_OPT_LEVEL:-2}"
+    export CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true
 else
     CARGO_PROFILE="release"
     PROFILE_DIR="release"

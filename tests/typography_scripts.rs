@@ -42,6 +42,31 @@ fn devanagari_short_i_precedes_base_visually() {
 }
 
 #[test]
+fn devanagari_subset_shapes_conjuncts_and_reorders_prebase_i() {
+    let conjunct = shape(DEVANAGARI, "क्ष");
+    assert_eq!(conjunct.len(), 1, "akhand conjunct should form one glyph");
+    assert_ne!(conjunct[0].0, 0);
+
+    let conjunct_with_i = shape(DEVANAGARI, "क्षि");
+    assert_eq!(
+        conjunct_with_i
+            .iter()
+            .map(|(_, byte)| *byte)
+            .collect::<Vec<_>>(),
+        [9, 0],
+        "pre-base i should draw before its conjunct while preserving source offsets"
+    );
+
+    let repeated = shape(DEVANAGARI, "किकि");
+    assert_eq!(
+        repeated.iter().map(|(_, byte)| *byte).collect::<Vec<_>>(),
+        [3, 0, 9, 6],
+        "each pre-base i should stay with its own consonant"
+    );
+    assert!(repeated.iter().all(|(id, _)| *id != 0));
+}
+
+#[test]
 fn persian_letters_join_contextually() {
     let joined = shape(ARABIC, "پپ");
     let isolated = shape(ARABIC, "پ");
@@ -58,6 +83,29 @@ fn noto_arabic_joins_contextually() {
     let isolated = shape(noto, "ب");
     let cluster: Vec<_> = joined.iter().filter(|(_, offset)| *offset == 0).collect();
     assert_ne!(cluster, isolated.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn positioned_glyph_exposes_cluster_and_gpos_offsets() {
+    use kairux::typography::TextLayout;
+    let bytes = include_bytes!("fixtures/fonts/NotoSansArabic-Regular.ttf");
+    let font = Font::new(FontFamily::custom("Arabic marks"), bytes.as_slice());
+    let parser = kairux::typography::FontParser::parse(&font).unwrap();
+    let result = TextLayout::layout(
+        &parser,
+        "بَب",
+        &TextStyle::new(28.0),
+        &LayoutConfig::default(),
+    )
+    .unwrap();
+    let glyphs: Vec<_> = result.lines.iter().flat_map(|line| &line.glyphs).collect();
+
+    assert!(glyphs.iter().all(|glyph| !glyph.cluster_range().is_empty()));
+    assert!(
+        glyphs
+            .iter()
+            .all(|glyph| { (glyph.x - glyph.pen_x - glyph.x_offset).abs() < 0.001 })
+    );
 }
 
 #[test]
@@ -148,6 +196,55 @@ fn mixed_direction_selection_uses_visual_ranges() {
     let ranges = geo.selection_rects(0, "abc א".len());
     assert_eq!(ranges.len(), 2, "{ranges:?}");
     assert!(ranges.iter().all(|r| r.2 > 0.0));
+}
+
+#[test]
+fn mixed_direction_caret_keeps_both_visual_sides_of_boundary() {
+    use kairux::editing::{CaretAffinity, MultilineTextGeometry, TextEditingController};
+    let mut fonts = FontManager::new();
+    let font = fonts
+        .register(Font::new(FontFamily::custom("Mixed bidi"), ARABIC))
+        .unwrap();
+    let text = "aאבb";
+    let layout = fonts
+        .layout_with_font(font, text, &TextStyle::new(24.0), &LayoutConfig::default())
+        .unwrap()
+        .layout;
+    let geo = MultilineTextGeometry::from_layout_result(&layout, text);
+    let boundary = "a".len();
+    let upstream = geo.cursor_position_with_affinity(boundary, CaretAffinity::Upstream);
+    let downstream = geo.cursor_position_with_affinity(boundary, CaretAffinity::Downstream);
+    assert_ne!(
+        upstream.0, downstream.0,
+        "bidi boundary has two visual sides"
+    );
+    let upstream_hit = geo.offset_at_with_affinity(upstream.0, upstream.1);
+    let downstream_hit = geo.offset_at_with_affinity(downstream.0, downstream.1);
+    assert_eq!(
+        upstream_hit.byte_offset,
+        boundary,
+        "stops={:?}",
+        geo.line_geometry(0).unwrap().caret_positions()
+    );
+    assert_eq!(upstream_hit.affinity, CaretAffinity::Upstream);
+    assert_eq!(
+        downstream_hit.byte_offset,
+        boundary,
+        "stops={:?}",
+        geo.line_geometry(0).unwrap().caret_positions()
+    );
+    assert_eq!(downstream_hit.affinity, CaretAffinity::Downstream);
+
+    let mut editor = TextEditingController::with_text(text);
+    editor
+        .set_cursor_with_affinity(boundary, CaretAffinity::Upstream)
+        .unwrap();
+    assert!(editor.move_right());
+    assert_eq!(editor.cursor(), 5);
+    assert_eq!(editor.caret_affinity(), CaretAffinity::Upstream);
+    assert!(editor.move_left());
+    assert_eq!(editor.cursor(), boundary);
+    assert_eq!(editor.caret_affinity(), CaretAffinity::Upstream);
 }
 
 #[test]
