@@ -29,8 +29,8 @@ use super::vulkan::pipeline::{create_framebuffer, shader_module};
 /// arrays are serialized explicitly, never aliased as a
 /// shader ABI.
 pub(crate) const SPATIAL_VERTEX_STRIDE: usize = 24;
-/// Instance: the rows of its transform and its color.
-const SPATIAL_INSTANCE_FLOATS: usize = 16;
+/// Instance: the rows of its transform and its material.
+const SPATIAL_INSTANCE_FLOATS: usize = 20;
 /// Bytes from the lighting of a view to that of the next: the
 /// largest offset alignment a device may ask for is 256.
 const SPATIAL_LIGHTING_STRIDE: usize = 512;
@@ -1560,7 +1560,7 @@ impl GpuBackend {
                 data.extend_from_slice(&[x.x, y.x, z.x, place.x]);
                 data.extend_from_slice(&[x.y, y.y, z.y, place.y]);
                 data.extend_from_slice(&[x.z, y.z, z.z, place.z]);
-                data.extend_from_slice(&super::color_to_f32(entry.color));
+                data.extend_from_slice(&entry.material.packed());
             }
         }
         Ok(draws)

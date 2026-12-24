@@ -14,6 +14,7 @@
 //! second Runtime, StateStore, widget tree, or event loop.
 
 use crate::core::light::{MAX_LIGHTS, SpatialLight};
+use crate::core::material::SpatialMaterial;
 use crate::core::mesh::{MAX_MESH_BYTES, MeshBounds, MeshData, MeshError};
 use crate::core::spatial::{
     Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Ray3D, Vec3, ray_aabb_t,
@@ -362,8 +363,6 @@ impl SpatialResources {
     }
 }
 
-const DEFAULT_INSTANCE_COLOR: crate::Color = crate::Color(200, 200, 204);
-
 /// One spatial instance: mesh reference + world transform
 /// + visibility. Data only; no widget involvement.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -372,8 +371,7 @@ pub struct SpatialInstance {
     pub mesh: MeshId,
     pub transform: Affine3D,
     pub visible: bool,
-    /// Color of the whole instance.
-    pub color: crate::Color,
+    pub material: SpatialMaterial,
 }
 
 /// Change-kind generations of a scene (§16). Exhaustion
@@ -436,7 +434,7 @@ impl SpatialScene {
             mesh,
             transform,
             visible,
-            color: DEFAULT_INSTANCE_COLOR,
+            material: SpatialMaterial::default(),
         });
         self.generations.structure += 1;
         Ok(id)
@@ -478,15 +476,25 @@ impl SpatialScene {
         true
     }
 
-    /// Colors an instance (light gray at first).
+    /// Changes the color of an instance (light gray at first)
+    /// and keeps the rest of its material.
     pub fn set_color(&mut self, id: InstanceId, color: crate::Color) -> bool {
+        self.get(id)
+            .map(|inst| SpatialMaterial {
+                color,
+                ..inst.material
+            })
+            .is_some_and(|material| self.set_material(id, material))
+    }
+
+    pub fn set_material(&mut self, id: InstanceId, material: SpatialMaterial) -> bool {
         if self.generations.appearance.checked_add(1).is_none() {
             return false;
         }
         let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) else {
             return false;
         };
-        inst.color = color;
+        inst.material = material;
         self.generations.appearance += 1;
         true
     }
@@ -604,7 +612,7 @@ impl SpatialScene {
                 mesh_generation: resolved,
                 mesh_revision: resources.revision_of(inst.mesh),
                 transform: inst.transform,
-                color: inst.color,
+                material: inst.material,
                 world_aabb,
                 world_sphere,
                 classification,
@@ -682,7 +690,7 @@ pub struct PreparedInstance {
     /// (KGA.2 §7). `None` when the mesh does not resolve.
     pub mesh_revision: Option<u64>,
     pub transform: Affine3D,
-    pub color: crate::Color,
+    pub material: SpatialMaterial,
     /// `None` = unbounded/unrepresentable (never culled).
     pub world_aabb: Option<Aabb3d>,
     pub world_sphere: BoundingSphere,
@@ -931,8 +939,9 @@ impl SpatialContent {
             instance.mesh.hash(&mut hasher);
             resources.revision_of(instance.mesh).hash(&mut hasher);
             instance.visible.hash(&mut hasher);
-            let color = instance.color;
-            (color.0, color.1, color.2).hash(&mut hasher);
+            for value in instance.material.packed() {
+                value.to_bits().hash(&mut hasher);
+            }
             let t = &instance.transform;
             for column in [
                 t.linear.col(0),
@@ -1809,9 +1818,9 @@ mod tests {
     fn type_sizes_are_compact() {
         assert_eq!(size_of::<MeshId>(), 8);
         assert_eq!(size_of::<InstanceId>(), 8);
-        assert_eq!(size_of::<SpatialInstance>(), 72);
-        // Packet budget: <= 144 B per prepared instance.
-        assert!(size_of::<PreparedInstance>() <= 144);
+        assert_eq!(size_of::<SpatialInstance>(), 88);
+        // Packet budget: <= 160 B per prepared instance.
+        assert!(size_of::<PreparedInstance>() <= 160);
         assert_eq!(size_of::<SceneGenerations>(), 32);
     }
 }

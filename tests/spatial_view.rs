@@ -12,31 +12,24 @@ use kairux::prelude::*;
 use kairux::widgets::GestureDetector;
 use kairux::{
     Affine3D, Camera, CameraProjection, Frame, MeshData, MeshId, SceneError, SpatialLight,
-    SpatialPlacement, SpatialResources, SpatialScene, SpatialView, Transform2D, TransformOrigin,
-    Vec3, transform_view,
+    SpatialMaterial, SpatialPlacement, SpatialResources, SpatialScene, SpatialView, Transform2D,
+    TransformOrigin, Vec3, transform_view,
 };
 
 const BACK: Color = Color(10, 20, 30);
 const RED: Color = Color(220, 30, 40);
 const BLUE: Color = Color(20, 60, 230);
 
-/// A scene that shows the colors as they are.
-fn flat_scene() -> SpatialScene {
-    let mut scene = SpatialScene::new();
-    scene.set_ambient(Color(255, 255, 255), 1.0).unwrap();
-    scene
-}
-
 /// A red square over the middle half of the view and a blue one
 /// in its top left corner.
 fn squares() -> (Arc<SpatialResources>, Arc<SpatialScene>) {
     let mut meshes = SpatialResources::new();
     let quad = meshes.insert(fixtures::quad()).unwrap();
-    let mut scene = flat_scene();
+    let mut scene = SpatialScene::new();
     let red = scene
         .add_instance(&meshes, quad, Affine3D::IDENTITY, true)
         .unwrap();
-    scene.set_color(red, RED);
+    scene.set_material(red, SpatialMaterial::unlit(RED));
     let blue = scene
         .add_instance(
             &meshes,
@@ -48,7 +41,7 @@ fn squares() -> (Arc<SpatialResources>, Arc<SpatialScene>) {
             true,
         )
         .unwrap();
-    scene.set_color(blue, BLUE);
+    scene.set_material(blue, SpatialMaterial::unlit(BLUE));
     (Arc::new(meshes), Arc::new(scene))
 }
 
@@ -214,7 +207,7 @@ fn a_gesture_finds_what_the_view_shows() {
             .pick(&meshes, &scene, &camera(0.0), (x, y))
             .and_then(|report| report.hit)
             .and_then(|hit| scene.get(hit.instance))
-            .map(|instance| instance.color)
+            .map(|instance| instance.material.color)
     };
     let mut frame = Frame::new(200, 200, BACK).unwrap();
     frame.render(&placed(build(&placement))).unwrap();
@@ -281,7 +274,7 @@ fn edges_are_smooth() {
     };
     let mut meshes = SpatialResources::new();
     let mesh = meshes.insert(fixtures::triangle()).unwrap();
-    let mut scene = flat_scene();
+    let mut scene = SpatialScene::new();
     let id = scene
         .add_instance(
             &meshes,
@@ -290,7 +283,7 @@ fn edges_are_smooth() {
             true,
         )
         .unwrap();
-    scene.set_color(id, RED);
+    scene.set_material(id, SpatialMaterial::unlit(RED));
     let view = SpatialView::new(meshes, scene, camera(0.0)).size(100, 100);
     gpu.render(&placed(view.build())).unwrap();
     // Every row crosses a slanted edge of the triangle. Four
@@ -324,12 +317,12 @@ fn depth_mirrors_and_distance_are_right() {
     let triangle = meshes.insert(fixtures::triangle()).unwrap();
     let meshes = Arc::new(meshes);
     let mut show = |instances: &[(MeshId, Affine3D, Color)]| {
-        let mut scene = flat_scene();
+        let mut scene = SpatialScene::new();
         for (mesh, transform, color) in instances {
             let id = scene
                 .add_instance(&meshes, *mesh, *transform, true)
                 .unwrap();
-            scene.set_color(id, *color);
+            scene.set_material(id, SpatialMaterial::unlit(*color));
         }
         let view = SpatialView::new(meshes.clone(), scene, camera(0.0)).size(100, 100);
         gpu.render(&view.build()).unwrap();
@@ -360,7 +353,7 @@ fn scenes_far_from_the_origin_do_not_shake() {
     let mut show = |far: f32| {
         let mut meshes = SpatialResources::new();
         let quad = meshes.insert(fixtures::quad()).unwrap();
-        let mut scene = flat_scene();
+        let mut scene = SpatialScene::new();
         let place = Affine3D::from_translation(Vec3::new(far, 0.0, far));
         scene.add_instance(&meshes, quad, place, true).unwrap();
         let camera = Camera::look_at(
@@ -378,27 +371,83 @@ fn scenes_far_from_the_origin_do_not_shake() {
     assert_eq!(show(0.0), show(1_000_000.0));
 }
 
-/// The gray that a white matte surface shows when it receives
-/// this part of the light, by the sRGB definition.
-fn gray(light: f64) -> Color {
-    let value = if light <= 0.0031308 {
-        light * 12.92
+/// Light of a stored color, by the sRGB definition.
+fn light_of(value: u8) -> f64 {
+    let value = f64::from(value) / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
     } else {
-        1.055 * light.powf(1.0 / 2.4) - 0.055
-    };
-    let value = (value * 255.0).round() as u8;
-    Color(value, value, value)
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
 }
 
-/// What the middle of a white shape in front of the camera
-/// shows, 5 units away, under these lights and nothing else.
-fn lit(gpu: &mut Frame, mesh: MeshData, place: Affine3D, lights: &[SpatialLight]) -> Color {
+/// The stored color of this light, by the sRGB definition.
+fn shown(light: [f64; 3]) -> Color {
+    let [r, g, b] = light.map(|light| {
+        let light = light.min(1.0);
+        let value = if light <= 0.0031308 {
+            light * 12.92
+        } else {
+            1.055 * light.powf(1.0 / 2.4) - 0.055
+        };
+        (value * 255.0).round() as u8
+    });
+    Color(r, g, b)
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// What a surface sends to a viewer at +z when it receives
+/// `light` from `from`: the equations of the glTF 2.0
+/// specification (appendix B), written apart from the shader.
+fn sent(material: &SpatialMaterial, normal: [f64; 3], from: [f64; 3], light: f64) -> [f64; 3] {
+    let pi = std::f64::consts::PI;
+    let eye = [0.0, 0.0, 1.0];
+    let sum = [0, 1, 2].map(|i| from[i] + eye[i]);
+    let half = sum.map(|v| v / dot(sum, sum).sqrt());
+    let (n_l, n_v, n_h) = (dot(normal, from), dot(normal, eye), dot(normal, half));
+    if n_l <= 0.0 {
+        return [0.0; 3];
+    }
+    let a2 = f64::from(material.roughness).powi(4);
+    let spots = a2 / (pi * (n_h * n_h * (a2 - 1.0) + 1.0).powi(2));
+    let hidden = |n_x: f64| 2.0 * n_x / (n_x + (a2 + (1.0 - a2) * n_x * n_x).sqrt());
+    // Smith with correlated heights, from the two separate terms.
+    let (one, other) = (hidden(n_l), hidden(n_v));
+    let shadow = one * other / (one + other - one * other);
+    let metallic = f64::from(material.metallic);
+    let color = [material.color.0, material.color.1, material.color.2].map(light_of);
+    color.map(|base| {
+        let fresnel = |f0: f64| f0 + (1.0 - f0) * (1.0 - dot(eye, half)).powi(5);
+        let mirrored = |f0| fresnel(f0) * spots * shadow / (4.0 * n_l * n_v);
+        let plastic = (1.0 - fresnel(0.04)) * base / pi + mirrored(0.04);
+        let metal = mirrored(base);
+        // A light of 1 is one that a white surface shows white.
+        (plastic * (1.0 - metallic) + metal * metallic) * light * pi * n_l
+    })
+}
+
+const WHITE: Color = Color(255, 255, 255);
+const FACING: [f64; 3] = [0.0, 0.0, 1.0];
+
+/// What the middle of a shape in front of the camera shows, 5
+/// units away.
+fn lit(
+    gpu: &mut Frame,
+    mesh: MeshData,
+    place: Affine3D,
+    material: SpatialMaterial,
+    ambient: f32,
+    lights: &[SpatialLight],
+) -> Color {
     let mut meshes = SpatialResources::new();
     let mesh = meshes.insert(mesh).unwrap();
     let mut scene = SpatialScene::new();
     let id = scene.add_instance(&meshes, mesh, place, true).unwrap();
-    scene.set_color(id, Color(255, 255, 255));
-    scene.set_ambient(Color(0, 0, 0), 0.0).unwrap();
+    scene.set_material(id, material);
+    scene.set_ambient(WHITE, ambient).unwrap();
     for light in lights {
         scene.add_light(*light).unwrap();
     }
@@ -412,38 +461,39 @@ fn light_follows_angle_distance_and_shape() {
     let Some(mut gpu) = common::gpu_frame(100, 100, BACK, "3D light") else {
         return;
     };
-    let mut show = |mesh: MeshData, place, lights: &[SpatialLight], light: f64| {
-        let got = lit(&mut gpu, mesh, place, lights);
-        assert!(close(got, gray(light)), "{got:?}, not {:?}", gray(light));
+    let matte = SpatialMaterial::new(WHITE).roughness(1.0);
+    let mut show = |mesh: MeshData, place, lights: &[SpatialLight], light: [f64; 3]| {
+        let got = lit(&mut gpu, mesh, place, matte, 0.0, lights);
+        assert!(close(got, shown(light)), "{got:?}, not {:?}", shown(light));
     };
     let here = Affine3D::IDENTITY;
     let ahead = SpatialLight::directional(Vec3::new(0.0, 0.0, -2.0));
+    let faced = |light: f64| sent(&matte, FACING, FACING, light);
 
     // The cosine of the angle, and nothing from behind.
-    show(fixtures::quad(), here, &[ahead], 1.0);
-    show(fixtures::quad(), here, &[ahead.intensity(0.3)], 0.3);
+    show(fixtures::quad(), here, &[ahead.intensity(0.3)], faced(0.3));
     let slanted = SpatialLight::directional(Vec3::new(0.0, -(3f32.sqrt()), -1.0));
-    show(fixtures::quad(), here, &[slanted], 0.5);
+    let above = [0.0, 0.75f64.sqrt(), 0.5];
+    let from_above = sent(&matte, FACING, above, 1.0);
+    assert!((0.4..0.6).contains(&from_above[0]));
+    show(fixtures::quad(), here, &[slanted], from_above);
     let behind = SpatialLight::directional(Vec3::UNIT_Z);
-    show(fixtures::quad(), here, &[behind], 0.0);
+    show(fixtures::quad(), here, &[behind], [0.0; 3]);
+    let both = [0, 1, 2].map(|i| from_above[i] + faced(0.2)[i]);
     show(
         fixtures::quad(),
         here,
-        &[slanted.intensity(0.6), ahead.intensity(0.2)],
-        0.5,
+        &[slanted, ahead.intensity(0.2)],
+        both,
     );
 
     // The square of the distance, faded out at the range.
     let lamp = |z: f32, range: f32| SpatialLight::point(Vec3::new(0.0, 0.0, z), range);
-    show(fixtures::quad(), here, &[lamp(2.0, 1000.0)], 0.25);
+    show(fixtures::quad(), here, &[lamp(2.0, 1000.0)], faced(0.25));
     let window = 1.0 - (2.0f64 / 3.0).powi(4);
-    show(
-        fixtures::quad(),
-        here,
-        &[lamp(2.0, 3.0)],
-        0.25 * window * window,
-    );
-    show(fixtures::quad(), here, &[lamp(2.0, 1.9)], 0.0);
+    let faded = faced(0.25 * window * window);
+    show(fixtures::quad(), here, &[lamp(2.0, 3.0)], faded);
+    show(fixtures::quad(), here, &[lamp(2.0, 1.9)], [0.0; 3]);
 
     // A plane that leans back 45 degrees, made three times as
     // tall, leans 18.4: normals do not stretch like positions.
@@ -453,7 +503,7 @@ fn light_follows_angle_distance_and_shape() {
     }
     let half = std::f32::consts::FRAC_1_SQRT_2;
     leaning.normals = Some(vec![Vec3::new(0.0, half, half); 4]);
-    let light = (0.9f64).sqrt() * 0.8;
+    let light = sent(&matte, [0.0, 0.1f64.sqrt(), 0.9f64.sqrt()], FACING, 0.8);
     let ahead = ahead.intensity(0.8);
     for x in [1.0, -1.0] {
         let tall = Affine3D::from_scale(Vec3::new(x, 3.0, 1.0));
@@ -464,6 +514,72 @@ fn light_follows_angle_distance_and_shape() {
         };
         show(bare, tall, &[ahead], light);
     }
+}
+
+#[test]
+fn materials_answer_to_light_as_specified() {
+    let Some(mut gpu) = common::gpu_frame(100, 100, BACK, "3D materials") else {
+        return;
+    };
+    let mut show = |material, ambient, lights: &[SpatialLight]| {
+        let here = Affine3D::IDENTITY;
+        lit(&mut gpu, fixtures::quad(), here, material, ambient, lights)
+    };
+    let copper = Color(230, 140, 90);
+    // The first angle mirrors the light into the camera.
+    let mut seen = Vec::new();
+    for degrees in [0.0f64, 25.0, 60.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let light = SpatialLight::directional(Vec3::new(-sin as f32, 0.0, -cos as f32));
+        for metallic in [0.0, 0.5, 1.0] {
+            for roughness in [0.3, 0.6, 1.0] {
+                let material = SpatialMaterial::new(copper)
+                    .metallic(metallic)
+                    .roughness(roughness);
+                let got = show(material, 0.0, &[light.intensity(0.5)]);
+                let expected = shown(sent(&material, FACING, [sin, 0.0, cos], 0.5));
+                assert!(
+                    close(got, expected),
+                    "{degrees} degrees, {material:?}: {got:?}, not {expected:?}"
+                );
+                seen.push(got);
+            }
+        }
+    }
+    // Polished plastic, polished metal and matte, at 25 degrees.
+    assert!(!close(seen[9], seen[15]) && !close(seen[9], seen[11]));
+
+    // Ambient light is that of lights in every direction.
+    for metallic in [0.0, 1.0] {
+        for roughness in [0.3, 0.6, 1.0] {
+            let material = SpatialMaterial::new(copper)
+                .metallic(metallic)
+                .roughness(roughness);
+            let mut around = [0.0; 3];
+            let (rings, turns) = (200, 32);
+            for ring in 0..rings {
+                let cos = (f64::from(ring) + 0.5) / f64::from(rings);
+                let sin = (1.0 - cos * cos).sqrt();
+                for turn in 0..turns {
+                    let turn = f64::from(turn) / f64::from(turns) * std::f64::consts::TAU;
+                    let from = [sin * turn.cos(), sin * turn.sin(), cos];
+                    let light = 0.6 * 2.0 / f64::from(rings * turns);
+                    let part = sent(&material, FACING, from, light);
+                    around = [0, 1, 2].map(|i| around[i] + part[i]);
+                }
+            }
+            let (got, expected) = (show(material, 0.6, &[]), shown(around));
+            let off = got.0.abs_diff(expected.0).max(got.2.abs_diff(expected.2));
+            assert!(off <= 8, "{material:?}: {got:?}, not {expected:?}");
+        }
+    }
+
+    // Its own light needs no other; unlit ignores them all.
+    let black = SpatialMaterial::new(Color(0, 0, 0));
+    assert!(close(show(black.emissive(copper), 0.0, &[]), copper));
+    let light = SpatialLight::directional(-Vec3::UNIT_Z);
+    let unlit = SpatialMaterial::unlit(copper).emissive(WHITE);
+    assert_eq!(show(unlit, 1.0, &[light]), copper);
 }
 
 #[test]
@@ -499,7 +615,7 @@ fn a_new_light_draws_the_view_again() {
         let id = scene
             .add_instance(&meshes, quad, Affine3D::IDENTITY, true)
             .unwrap();
-        scene.set_color(id, Color(255, 255, 255));
+        scene.set_material(id, SpatialMaterial::new(WHITE).roughness(1.0));
         if let Some(light) = light {
             scene.add_light(light).unwrap();
         }
@@ -509,12 +625,12 @@ fn a_new_light_draws_the_view_again() {
     };
     // The default light shows that the object is not flat.
     let (default, drawn) = show(None);
-    assert_ne!(default, Color(255, 255, 255));
+    assert_ne!(default, WHITE);
     assert_eq!(show(None), (default, drawn));
     let red = SpatialLight::directional(Vec3::new(0.0, 0.0, -1.0)).color(Color(255, 0, 0));
     let (color, again) = show(Some(red));
     assert_eq!(again, drawn + 1);
-    assert!(color.0 == 255 && close(color, Color(255, gray(0.2).1, gray(0.2).2)));
+    assert!(color.0 > 240 && color.1 < 140, "{color:?}");
 }
 
 #[test]
@@ -524,7 +640,7 @@ fn instances_share_one_upload() {
     };
     let mut meshes = SpatialResources::new();
     let cube = meshes.insert(fixtures::cube()).unwrap();
-    let mut scene = flat_scene();
+    let mut scene = SpatialScene::new();
     for i in 0..1000u32 {
         let (x, y) = ((i % 32) as f32 * 0.1, (i / 32) as f32 * 0.1);
         let place = Affine3D::from_linear_translation(

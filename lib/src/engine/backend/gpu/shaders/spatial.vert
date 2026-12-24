@@ -9,14 +9,17 @@ layout(location = 1) in vec3 normal;
 layout(location = 2) in vec4 row_x;
 layout(location = 3) in vec4 row_y;
 layout(location = 4) in vec4 row_z;
-layout(location = 5) in vec4 color;
+// Color and metallic; emissive and roughness.
+layout(location = 5) in vec4 surface;
+layout(location = 6) in vec4 glow;
 layout(push_constant) uniform Push {
     // Column-major, without the place of the camera.
     mat4 view_proj;
 } pc;
-layout(location = 0) flat out vec4 out_color;
+layout(location = 0) flat out vec4 out_surface;
 layout(location = 1) out vec3 out_position;
 layout(location = 2) out vec3 out_normal;
+layout(location = 3) flat out vec4 out_glow;
 
 void main() {
     vec4 local = vec4(position, 1.0);
@@ -24,7 +27,8 @@ void main() {
     gl_Position = pc.view_proj * vec4(place, 1.0);
     // The camera looks with y up; Vulkan has it down.
     gl_Position.y = -gl_Position.y;
-    out_color = color;
+    out_surface = surface;
+    out_glow = glow;
     out_position = place;
     // Normals follow the cofactors of the transform, which also
     // holds for uneven scales. Mirrored instances flip them.
