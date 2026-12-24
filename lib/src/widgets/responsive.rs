@@ -34,6 +34,8 @@
 //! insets/keyboard metrics into each build's diagnostics
 //! snapshot, and `BuildContext::viewport()` reads them.
 
+use crate::core::clean_length;
+
 /// Orientation of the window viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Orientation {
@@ -104,7 +106,7 @@ impl Breakpoints {
     }
 
     pub fn size_class(&self, width: f32) -> SizeClass {
-        let width = clean(width);
+        let width = clean_length(width);
         if width < self.compact_max_width {
             SizeClass::Compact
         } else if width < self.medium_max_width {
@@ -125,14 +127,6 @@ fn valid_bound(value: f32, fallback: f32) -> f32 {
         value
     } else {
         fallback
-    }
-}
-
-fn clean(value: f32) -> f32 {
-    if value.is_finite() && value > 0.0 {
-        value
-    } else {
-        0.0
     }
 }
 
@@ -180,14 +174,14 @@ impl ViewportInfo {
         keyboard_height: f32,
     ) -> Self {
         let insets = WindowInsets {
-            top: clean(insets.top),
-            left: clean(insets.left),
-            bottom: clean(insets.bottom),
-            right: clean(insets.right),
+            top: clean_length(insets.top),
+            left: clean_length(insets.left),
+            bottom: clean_length(insets.bottom),
+            right: clean_length(insets.right),
         };
         Self {
-            logical_width: clean(frame_width) + insets.horizontal(),
-            logical_height: clean(frame_height) + insets.vertical(),
+            logical_width: clean_length(frame_width) + insets.horizontal(),
+            logical_height: clean_length(frame_height) + insets.vertical(),
             density: if density.is_finite() && density > 0.0 {
                 density
             } else {
@@ -195,7 +189,7 @@ impl ViewportInfo {
             },
             insets,
             keyboard_visible,
-            keyboard_height: clean(keyboard_height),
+            keyboard_height: clean_length(keyboard_height),
             reduced_motion: false,
             text_scale: 1.0,
         }
@@ -361,7 +355,7 @@ impl HeightBreakpoints {
     }
 
     pub fn size_class(&self, height: f32) -> HeightClass {
-        let height = clean(height);
+        let height = clean_length(height);
         if height < self.compact_max_height {
             HeightClass::Compact
         } else if height < self.medium_max_height {
@@ -417,8 +411,8 @@ impl AspectClass {
     /// a zero width with positive height is `Portrait`;
     /// a collapsed rect is `Square` (no adaptation bias).
     pub fn from_dimensions(width: f32, height: f32) -> Self {
-        let width = clean(width);
-        let height = clean(height);
+        let width = clean_length(width);
+        let height = clean_length(height);
         if width <= 0.0 && height <= 0.0 {
             return AspectClass::Square;
         }

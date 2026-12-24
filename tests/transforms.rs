@@ -5,9 +5,9 @@
 
 #[path = "common/mod.rs"]
 mod common;
+use common::{primary_touch::down, primary_touch::move_to, primary_touch::up};
 
 use kairux::prelude::*;
-use kairux::runtime::{Event, KeyModifiers, PointerButton, PointerDevice, PointerId};
 use kairux::widgets::{Custom, ScrollController, ScrollView, Transform};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,45 +25,6 @@ fn config() -> AppConfig {
 fn pixel(rt: &Runtime<impl Application>, x: usize, y: usize) -> Color {
     let (w, _) = rt.dimensions();
     rt.frame().pixels()[y * w + x]
-}
-
-fn down(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerDown {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId::PRIMARY,
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn move_to(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerMove {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId::PRIMARY,
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn up(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerUp {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId::PRIMARY,
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
 }
 
 struct BoxApp {

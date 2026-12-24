@@ -1,7 +1,7 @@
 //! Native GPU vector coverage (Phase 06D).
 //!
 //! Geometry preparation stays shared with the CPU
-//! rasterizer (`engine::raster::prepare_path_geometry`:
+//! rasterizer (`engine::raster::prepare_path_contours`:
 //! adaptive flattening, stroke outlines, bounds); only the
 //! per-pixel coverage evaluation moves to a compute shader
 //! (`shaders/vector_coverage.comp`). The shader writes

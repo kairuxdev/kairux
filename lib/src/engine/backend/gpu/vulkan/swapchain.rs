@@ -10,8 +10,6 @@
 //! recreation follows the spec pattern (create with the old
 //! swapchain chained, then destroy it).
 
-#![allow(dead_code)]
-
 use std::ptr;
 
 use super::ffi::*;
@@ -153,10 +151,8 @@ pub(crate) struct Swapchain {
 struct SwapFns {
     destroy_surface: Option<super::loader::PFN_vkDestroySurfaceKHR>,
     destroy_swapchain: Option<super::loader::PFN_vkDestroySwapchainKHR>,
-    get_swapchain_images: Option<super::loader::PFN_vkGetSwapchainImagesKHR>,
     destroy_image_view: Option<super::loader::PFN_vkDestroyImageView>,
     destroy_framebuffer: Option<super::loader::PFN_vkDestroyFramebuffer>,
-    create_semaphore: Option<super::loader::PFN_vkCreateSemaphore>,
     destroy_semaphore: Option<super::loader::PFN_vkDestroySemaphore>,
 }
 
@@ -243,10 +239,8 @@ impl Swapchain {
             let fns = SwapFns {
                 destroy_surface: lib.destroy_surface,
                 destroy_swapchain: lib.destroy_swapchain,
-                get_swapchain_images: lib.get_swapchain_images,
                 destroy_image_view: lib.destroy_image_view,
                 destroy_framebuffer: lib.destroy_framebuffer,
-                create_semaphore: lib.create_semaphore,
                 destroy_semaphore: lib.destroy_semaphore,
             };
 

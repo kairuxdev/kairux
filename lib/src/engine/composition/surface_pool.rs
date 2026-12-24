@@ -88,7 +88,7 @@ impl SurfacePool {
         self.retained_bytes
     }
 
-    #[allow(dead_code)] // used by pool unit tests
+    #[cfg(test)]
     pub(crate) fn retained_count(&self) -> usize {
         self.retained.len()
     }

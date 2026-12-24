@@ -10,8 +10,6 @@
 //! Vulkan object and frees its memory exactly once, which
 //! keeps partial-initialization cleanup trivially correct.
 
-#![allow(dead_code)]
-
 use std::ptr;
 
 use super::ffi::*;

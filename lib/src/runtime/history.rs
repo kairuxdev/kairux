@@ -100,14 +100,9 @@ impl FrameHistory {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.samples.len()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.samples.is_empty()
     }
 
     /// Samples oldest -> newest.

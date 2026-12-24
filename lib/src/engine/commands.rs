@@ -411,9 +411,8 @@ pub(super) fn borrowed_retained_bytes(command: &DrawCommand) -> usize {
 /// output. Returns `(hash, eligible)`; eligibility is
 /// false when the range contains backdrop blur (reads
 /// the destination — retained content would go stale).
-/// Used by the Vulkan layer cache; CPU builds keep it for
-/// API parity (retention accounting does not hash).
-#[allow(dead_code)]
+/// Used by the Vulkan layer cache.
+#[cfg(any(test, feature = "vulkan"))]
 pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
     use std::hash::{Hash, Hasher};
     fn mix<H: Hasher>(h: &mut H, v: impl Hash) {

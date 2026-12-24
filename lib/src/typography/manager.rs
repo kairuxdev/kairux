@@ -651,7 +651,6 @@ impl FontManager {
     /// back owned. The raster is identical to `glyph_at`.
     // Used by the engine backends; the isolated typography
     // test crate compiles this module without them.
-    #[allow(dead_code)]
     pub(crate) fn glyph_ref_at(
         &mut self,
         font_id: FontId,
@@ -799,7 +798,6 @@ impl FontManager {
     }
 
     // The typography test binary includes this module without the engine.
-    #[allow(dead_code)]
     pub(crate) fn text_scale(&self) -> f32 {
         self.text_scale
     }
@@ -807,7 +805,6 @@ impl FontManager {
     /// Bumps the generation: engine caches hold results measured
     /// at the previous scale.
     // The typography test binary includes this module without the engine.
-    #[allow(dead_code)]
     pub(crate) fn set_text_scale(&mut self, scale: f32) {
         self.text_scale = scale;
         self.generation.set(self.generation.get() + 1);

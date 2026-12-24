@@ -38,13 +38,13 @@ impl DisplayList {
 
     // Used by the module tests; cross-frame reuse does not apply
     // because of the borrowed texts (see the module doc above).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.commands.is_empty()
     }
 
     /// Empties the list while retaining its reserved capacity.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.commands.clear();
     }

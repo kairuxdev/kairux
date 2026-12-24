@@ -4,6 +4,10 @@
 //! Select-inside-Dialog nesting with focus containment
 //! and restoration.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::activate;
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, Runtime};
@@ -11,31 +15,12 @@ use kairux::widgets::{
     AccessibilityRole, BuildContext, Button, Column, ComponentVariant, Dialog, DialogAction,
     Select, SelectState, SizedBox, Text, TextField, WidgetKey, overlay_host,
 };
-use kairux::{ButtonId, ScrollId, SemanticsAction, View};
+use kairux::{ButtonId, ScrollId, View};
 
 fn config(width: usize, height: usize) -> AppConfig {
     format!("width = {width}\nheight = {height}\ntheme = light\nfont = roboto\nbackend = cpu")
         .parse()
         .unwrap()
-}
-
-fn activate<A: Application>(rt: &mut Runtime<A>, label: &str) -> bool {
-    let node = rt
-        .semantics_tree()
-        .iter()
-        .filter(|node| node.label.as_deref() == Some(label))
-        .find(|node| node.button_id.is_some())
-        .or_else(|| {
-            rt.semantics_tree()
-                .iter()
-                .find(|node| node.label.as_deref() == Some(label))
-        })
-        .unwrap_or_else(|| panic!("missing node {label}"))
-        .clone();
-    let result = rt.perform_semantics_action(node.id, SemanticsAction::Activate);
-    rt.flush().unwrap();
-    rt.render().unwrap();
-    result
 }
 
 fn node_bounds<A: Application>(rt: &Runtime<A>, label: &str) -> (f32, f32, f32, f32) {

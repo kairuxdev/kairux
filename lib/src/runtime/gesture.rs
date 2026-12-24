@@ -196,15 +196,12 @@ impl GestureRecognizer for TapRecognizer {
 /// (slider/text capture). Vertical-dominant travel rejects it so
 /// the scroll participant can win (GST-08 policy, ADR-012).
 pub(crate) struct AxisDragRecognizer {
-    #[allow(dead_code)]
-    pub button: ButtonId,
     state: GestureState,
 }
 
 impl AxisDragRecognizer {
-    pub(crate) fn new(button: ButtonId) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            button,
             state: GestureState::Pending,
         }
     }
@@ -949,15 +946,10 @@ impl GestureArena {
 
 /// One tracked pointer contact and its arena.
 pub(crate) struct PointerSequence {
-    /// Map key is authoritative; kept for sequence debugging/state.
-    #[allow(dead_code)]
-    pub(crate) pointer: PointerId,
-    #[allow(dead_code)]
     pub(crate) device: PointerDevice,
     pub(crate) is_primary: bool,
     pub(crate) start: (usize, usize),
-    #[allow(dead_code)]
-    pub(crate) start_time_us: u64,
+
     pub(crate) last: (usize, usize),
     pub(crate) arena: GestureArena,
     /// Whether the winner acceptance was already counted.

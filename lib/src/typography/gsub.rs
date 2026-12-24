@@ -260,7 +260,6 @@ pub(crate) enum PosMatcher {
 }
 
 impl PosMatcher {
-    #[allow(dead_code)] // contextual matching lands in KTE.3B.4
     fn matches(&self, gid: u16, classes: &ClassPlan) -> bool {
         match self {
             Self::Glyph(g) => *g == gid,
@@ -278,7 +277,6 @@ pub(crate) enum ClassPlan {
 }
 
 impl ClassPlan {
-    #[allow(dead_code)] // contextual matching lands in KTE.3B.4
     pub(crate) fn class_of(&self, gid: u16) -> u16 {
         match self {
             Self::Format1 { start, classes } => match gid.checked_sub(*start) {
@@ -679,7 +677,7 @@ impl LookupPlan {
     }
 }
 
-fn parse_class_plan(reader: &Reader<'_>) -> Option<ClassPlan> {
+pub(crate) fn parse_class_plan(reader: &Reader<'_>) -> Option<ClassPlan> {
     match reader.u16(0)? {
         1 => {
             let start = reader.u16(2)?;

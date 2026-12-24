@@ -5,8 +5,6 @@
 //! path; the readback copy in `finish_frame` is the explicit
 //! CPU-sync exception documented in the backend).
 
-#![allow(dead_code)]
-
 use std::ptr;
 
 use super::ffi::*;

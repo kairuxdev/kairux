@@ -1,6 +1,5 @@
 #version 450
-// KGA.2 execution-probe vertex shader (infrastructure
-// validation only, not a production 3D pipeline).
+// Vertex shader of the spatial pipelines.
 // CPU side uploads a column-major Mat4 (KMF.9 layout:
 // cols in order) plus one flat color as push constants.
 layout(location = 0) in vec3 position;

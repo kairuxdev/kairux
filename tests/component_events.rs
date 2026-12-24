@@ -1,6 +1,10 @@
+#[path = "common/mod.rs"]
+mod common;
+
+use common::{node, node_prefix};
+use kairux::SemanticsAction;
 use kairux::gallery::{GalleryApp, GalleryScreen};
 use kairux::prelude::*;
-use kairux::{SemanticsAction, SemanticsNode};
 use std::cell::Cell;
 use std::sync::{
     Arc,
@@ -8,39 +12,13 @@ use std::sync::{
 };
 
 fn runtime<A: Application>(app: A) -> Runtime<A> {
-    Runtime::new(
-        "width = 640\nheight = 900\ntheme = light\nfont = roboto\nbackend = cpu"
-            .parse()
-            .unwrap(),
-        app,
-    )
-    .unwrap()
-}
-
-fn node<A: Application>(rt: &Runtime<A>, label: &str) -> SemanticsNode {
-    rt.semantics_tree()
-        .iter()
-        .find(|n| n.label.as_deref() == Some(label))
-        .unwrap_or_else(|| panic!("missing {label}"))
-        .clone()
+    common::runtime(app, 640, 900)
 }
 
 fn click<A: Application>(rt: &mut Runtime<A>, label: &str) {
     let id = node(rt, label).id;
     assert!(rt.perform_semantics_action(id, SemanticsAction::Activate));
     rt.flush().unwrap();
-}
-
-fn node_prefix<A: Application>(rt: &Runtime<A>, prefix: &str) -> SemanticsNode {
-    rt.semantics_tree()
-        .iter()
-        .find(|n| {
-            n.label
-                .as_deref()
-                .is_some_and(|label| label.starts_with(prefix))
-        })
-        .unwrap_or_else(|| panic!("missing node with prefix {prefix}"))
-        .clone()
 }
 
 fn click_prefix<A: Application>(rt: &mut Runtime<A>, prefix: &str) {

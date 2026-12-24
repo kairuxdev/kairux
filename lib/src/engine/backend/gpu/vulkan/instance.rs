@@ -29,7 +29,6 @@ pub(crate) struct DeviceInfo {
     pub(crate) name: String,
     pub(crate) device_type: i32,
     pub(crate) api_version: u32,
-    pub(crate) vendor_id: u32,
     pub(crate) queue_family: u32,
     pub(crate) max_image_dimension_2d: u32,
     /// Depth/stencil format chosen for this device (the
@@ -38,11 +37,9 @@ pub(crate) struct DeviceInfo {
     /// example, reports zero features for D24S8, so the
     /// format must never be assumed).
     pub(crate) depth_stencil_format: u32,
-    pub(crate) max_push_constants_size: u32,
     /// Queried compute limits (KMF.8A dispatch safety).
     pub(crate) max_compute_workgroup_count: [u32; 3],
     pub(crate) max_compute_workgroup_invocations: u32,
-    pub(crate) max_compute_workgroup_size: [u32; 3],
     /// The selected graphics queue family also advertises
     /// compute work (06D coverage dispatches run on the
     /// same queue; never assume graphics implies compute).
@@ -60,10 +57,6 @@ impl DeviceInfo {
             VK_PHYSICAL_DEVICE_TYPE_CPU => "Software (CPU)",
             _ => "Other",
         }
-    }
-
-    pub(crate) fn is_software(&self) -> bool {
-        self.device_type == VK_PHYSICAL_DEVICE_TYPE_CPU
     }
 
     pub(crate) fn api_version_string(&self) -> String {
@@ -169,7 +162,6 @@ pub(crate) struct VulkanContext {
     pub(crate) queue: VkQueue,
     pub(crate) info: DeviceInfo,
     pub(crate) memory_props: VkPhysicalDeviceMemoryProperties,
-    pub(crate) validation_enabled: bool,
     /// Debug messenger handle (0 when validation is off or
     /// the extension is unavailable).
     pub(crate) debug_messenger: VkDebugUtilsMessengerEXT,
@@ -465,13 +457,7 @@ impl VulkanContext {
                 }
             }
             let destroy_messenger_fn = lib.destroy_debug_messenger;
-            let chosen = Self::choose_and_create(
-                lib,
-                instance,
-                validation_enabled,
-                debug_messenger,
-                surface_supported,
-            );
+            let chosen = Self::choose_and_create(lib, instance, debug_messenger, surface_supported);
             match chosen {
                 Ok(context) => Ok(context),
                 Err(error) => {
@@ -495,7 +481,6 @@ impl VulkanContext {
     unsafe fn choose_and_create(
         mut lib: VulkanLib,
         instance: VkInstance,
-        validation_enabled: bool,
         debug_messenger: VkDebugUtilsMessengerEXT,
         surface_supported: bool,
     ) -> GpuResult<VulkanContext> {
@@ -616,14 +601,11 @@ impl VulkanContext {
                 name,
                 device_type,
                 api_version,
-                vendor_id,
                 queue_family: queue_family as u32,
                 max_image_dimension_2d: max_dim_2d,
                 depth_stencil_format,
-                max_push_constants_size: max_push,
                 max_compute_workgroup_count: compute_count,
                 max_compute_workgroup_invocations: compute_invocations,
-                max_compute_workgroup_size: compute_size,
                 compute_supported: families[queue_family].queue_flags & VK_QUEUE_COMPUTE_BIT != 0,
                 timestamp_period,
             };
@@ -734,7 +716,6 @@ impl VulkanContext {
             queue,
             info,
             memory_props,
-            validation_enabled,
             debug_messenger,
             surface_supported,
             swapchain_supported,

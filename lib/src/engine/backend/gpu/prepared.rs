@@ -17,6 +17,7 @@ use crate::engine::surface::Clip;
 /// truth for strict-GPU rejection, diagnostics and tests.
 /// (`density` is kept for signature stability with older
 /// callers; support no longer depends on it.)
+#[cfg(test)]
 pub(crate) fn scene_unsupported_op(
     commands: &[DrawCommand],
     density: f32,

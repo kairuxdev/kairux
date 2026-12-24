@@ -244,7 +244,8 @@ pub struct WindowInsets {
     pub right: f32,
 }
 
-fn clean_inset(value: f32) -> f32 {
+/// A length that is finite and not negative.
+pub(crate) fn clean_length(value: f32) -> f32 {
     if value.is_finite() && value > 0.0 {
         value
     } else {
@@ -261,11 +262,11 @@ impl WindowInsets {
     };
 
     pub fn horizontal(&self) -> f32 {
-        (clean_inset(self.left) + clean_inset(self.right)).max(0.0)
+        (clean_length(self.left) + clean_length(self.right)).max(0.0)
     }
 
     pub fn vertical(&self) -> f32 {
-        (clean_inset(self.top) + clean_inset(self.bottom)).max(0.0)
+        (clean_length(self.top) + clean_length(self.bottom)).max(0.0)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -279,10 +280,10 @@ impl WindowInsets {
     /// system-bar area.
     pub fn saturating_sub(&self, consumed: WindowInsets) -> Self {
         Self {
-            top: (clean_inset(self.top) - clean_inset(consumed.top)).max(0.0),
-            left: (clean_inset(self.left) - clean_inset(consumed.left)).max(0.0),
-            bottom: (clean_inset(self.bottom) - clean_inset(consumed.bottom)).max(0.0),
-            right: (clean_inset(self.right) - clean_inset(consumed.right)).max(0.0),
+            top: (clean_length(self.top) - clean_length(consumed.top)).max(0.0),
+            left: (clean_length(self.left) - clean_length(consumed.left)).max(0.0),
+            bottom: (clean_length(self.bottom) - clean_length(consumed.bottom)).max(0.0),
+            right: (clean_length(self.right) - clean_length(consumed.right)).max(0.0),
         }
     }
 }
@@ -331,14 +332,6 @@ pub enum Length {
     Percent(f32),
 }
 
-fn sanitize_length_value(value: f32) -> f32 {
-    if value.is_finite() && value > 0.0 {
-        value
-    } else {
-        0.0
-    }
-}
-
 impl Length {
     pub const AUTO: Self = Self::Auto;
     pub const FILL: Self = Self::Fill;
@@ -346,12 +339,12 @@ impl Length {
     /// Fixed logical pixels (fractional allowed;
     /// sanitized per the type docs).
     pub fn fixed(value: f32) -> Self {
-        Self::Fixed(sanitize_length_value(value))
+        Self::Fixed(clean_length(value))
     }
 
     /// Fraction (`1.0` = 100%) of the reference size.
     pub fn percent(fraction: f32) -> Self {
-        Self::Percent(sanitize_length_value(fraction))
+        Self::Percent(clean_length(fraction))
     }
 
     /// Resolves against `reference` (the offered max on
@@ -368,10 +361,10 @@ impl Length {
         }
         match self {
             Self::Auto => intrinsic,
-            Self::Fixed(value) => round_px(sanitize_length_value(value)),
+            Self::Fixed(value) => round_px(clean_length(value)),
             Self::Fill => reference.unwrap_or(intrinsic),
             Self::Percent(fraction) => match reference {
-                Some(reference) => round_px(reference as f32 * sanitize_length_value(fraction)),
+                Some(reference) => round_px(reference as f32 * clean_length(fraction)),
                 None => intrinsic,
             },
         }

@@ -5,8 +5,12 @@
 //! construction bounds across collection sizes, and physics
 //! sampling-rate equivalence. Deterministic event sequences only.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::{primary_touch::down, primary_touch::move_to, primary_touch::up, wheel};
 use kairux::prelude::*;
-use kairux::runtime::{Event, KeyModifiers, PointerButton, PointerDevice, PointerId};
+use kairux::runtime::{Event, PointerDevice, PointerId};
 use kairux::widgets::{
     GestureDetector, ScrollController, ScrollView, Slider, SliderState, TextField, TextFieldState,
     Tooltip, VerticalScroll, VirtualList, VirtualListState,
@@ -23,55 +27,6 @@ fn config() -> AppConfig {
 
 fn key(name: &str) -> WidgetKey {
     WidgetKey::new("acceptance", name)
-}
-
-fn down(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerDown {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId::PRIMARY,
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn move_to(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerMove {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId::PRIMARY,
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn up(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerUp {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId::PRIMARY,
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn wheel(rt: &mut Runtime<impl Application>, x: usize, y: usize, dy: isize, dx: isize) {
-    rt.dispatch(Event::Scroll {
-        x,
-        y,
-        delta: dy,
-        horizontal_delta: dx,
-    })
-    .unwrap();
 }
 
 fn find_button(rt: &mut Runtime<impl Application>, id: ButtonId) -> (usize, usize) {

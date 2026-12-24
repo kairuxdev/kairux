@@ -5,6 +5,10 @@
 //! text-field guard), slider arrow keys, disabled-control
 //! rules, and the dispatcher pending-rebuild regression.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::find_button_point as find_button;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -27,23 +31,6 @@ fn config() -> AppConfig {
 
 fn key(name: &str) -> WidgetKey {
     WidgetKey::new("test-interaction", name)
-}
-
-/// Finds a button's press point by scanning (same helper
-/// strategy as the gallery tests), then cancels the scan
-/// press so no click leaks into the scenario.
-fn find_button<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize, usize) {
-    let (width, height) = runtime.dimensions();
-    for y in 0..height {
-        for x in 0..width {
-            runtime.pointer_down(x, y);
-            if runtime.pressed_button() == Some(id) {
-                runtime.pointer_cancel();
-                return (x, y);
-            }
-        }
-    }
-    panic!("button {id:?} not found");
 }
 
 fn ctrl(ch: char) -> KeyChord {

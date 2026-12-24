@@ -4,6 +4,10 @@
 //! by position), stale-selection removal, header alignment,
 //! and scroll/selection validity across viewport resizes.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::activate;
 use std::time::Instant;
 
 use kairux::app::{AppConfig, Application};
@@ -13,7 +17,7 @@ use kairux::widgets::{
     BuildContext, Button, Column, DataColumn, DataTable, DataTableState, SortDirection, Text,
     WidgetKey,
 };
-use kairux::{ButtonId, ScrollId, SemanticsAction, View};
+use kairux::{ButtonId, ScrollId, View};
 
 const HEADER_BASE: ButtonId = ButtonId(200);
 const ROW_BASE: ButtonId = ButtonId(1000);
@@ -175,25 +179,6 @@ fn user_rows(rt: &Runtime<TableApp>) -> Vec<(usize, (f32, f32, f32, f32))> {
         .collect();
     rows.sort_by_key(|row| row.0);
     rows
-}
-
-fn activate<A: Application>(rt: &mut Runtime<A>, label: &str) -> bool {
-    let node = rt
-        .semantics_tree()
-        .iter()
-        .filter(|node| node.label.as_deref() == Some(label))
-        .find(|node| node.button_id.is_some())
-        .or_else(|| {
-            rt.semantics_tree()
-                .iter()
-                .find(|node| node.label.as_deref() == Some(label))
-        })
-        .unwrap_or_else(|| panic!("missing node {label}"))
-        .clone();
-    let result = rt.perform_semantics_action(node.id, SemanticsAction::Activate);
-    rt.flush().unwrap();
-    rt.render().unwrap();
-    result
 }
 
 fn tap_label(rt: &mut Runtime<TableApp>, label: &str) {

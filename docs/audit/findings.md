@@ -908,6 +908,8 @@ hybrid/CPU; surface missing-glyph count. Acceptance: >1024px glyph asserts
 explicit unsupported/transition, not blank.
 
 **REN-13 — Dead code/duplicated scans/stale docs (P3, confirmed, M06).**
+Dead code removed on 2026-12-24; the compiler now reports it again,
+because the file-wide `allow(dead_code)` are gone. The rest stands.
 `layer_compat_error` production-dead (planner.rs:277-354);
 `scene_unsupported_op` test-only wrapper; ≥4 full-command scans per GPU
 frame (pre-check, prepare counts, prepare masks/textures/glyphs, planner,

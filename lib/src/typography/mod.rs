@@ -55,7 +55,9 @@ pub use quality::{RasterConfig, RasterQuality};
 
 pub use style::{FontStyle, FontWeight, FontWidth, TextStyle};
 
-pub use unicode::{grapheme_boundaries, next_grapheme_boundary, prev_grapheme_boundary};
+pub use unicode::{
+    clamp_to_boundary, grapheme_boundaries, next_grapheme_boundary, prev_grapheme_boundary,
+};
 
 pub use family::FontFamily;
 

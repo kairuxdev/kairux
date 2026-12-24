@@ -229,13 +229,6 @@ fn gradient_factors_2stop_avx2(
 }
 
 impl MaskEntry {
-    /// Resolves a gradient mask entry (path masks are built by
-    /// the backend, which owns density/clip rasterization).
-    #[allow(dead_code)] // exercised by mask unit tests
-    pub(crate) fn from_gradient(paint: Paint) -> Self {
-        Self::Gradient(paint, GradientInverse::Identity)
-    }
-
     /// Mask factor at a device pixel given in both physical
     /// (raster masks) and logical (gradient masks) coordinates.
     pub(crate) fn factor_at(&self, device_physical: (i64, i64), device_logical: Point) -> u8 {
@@ -552,17 +545,20 @@ mod tests {
 
     #[test]
     fn gradient_mask_fades_across_the_layer() {
-        let mask = MaskEntry::from_gradient(Paint {
-            brush: crate::core::Brush::linear_multi(
-                Point::new(0.0, 0.0),
-                Point::new(10.0, 0.0),
-                vec![
-                    GradientStop::new(0.0, Color(255, 255, 255)),
-                    GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
-                ],
-            ),
-            ..Paint::default()
-        });
+        let mask = MaskEntry::Gradient(
+            Paint {
+                brush: crate::core::Brush::linear_multi(
+                    Point::new(0.0, 0.0),
+                    Point::new(10.0, 0.0),
+                    vec![
+                        GradientStop::new(0.0, Color(255, 255, 255)),
+                        GradientStop::with_alpha(1.0, Color(255, 255, 255), 0),
+                    ],
+                ),
+                ..Paint::default()
+            },
+            GradientInverse::Identity,
+        );
         let factor_left = mask.factor_at((0, 0), Point::new(0.0, 5.0));
         let factor_right = mask.factor_at((9, 0), Point::new(9.5, 5.0));
         assert_eq!(factor_left, 255);

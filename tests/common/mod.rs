@@ -471,3 +471,109 @@ pub fn write_frame_ppm(frame: &Frame, path: &Path) -> std::io::Result<()> {
     frame.write_ppm(&mut file)?;
     file.flush()
 }
+
+/// Center of the node with this label.
+pub fn center<A: Application>(rt: &Runtime<A>, label: &str) -> (usize, usize) {
+    let node = rt
+        .semantics_tree()
+        .iter()
+        .find(|n| n.label.as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("missing {label}"))
+        .clone();
+    let (x, y, w, h) = node.bounds;
+    ((x + w / 2.0) as usize, (y + h / 2.0) as usize)
+}
+
+/// The first node with this label.
+pub fn node<A: Application>(rt: &Runtime<A>, label: &str) -> kairux::SemanticsNode {
+    rt.semantics_tree()
+        .iter()
+        .find(|n| n.label.as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("missing {label}"))
+        .clone()
+}
+
+/// The first node whose label starts with `prefix`.
+pub fn node_prefix<A: Application>(rt: &Runtime<A>, prefix: &str) -> kairux::SemanticsNode {
+    rt.semantics_tree()
+        .iter()
+        .find(|n| {
+            n.label
+                .as_deref()
+                .is_some_and(|label| label.starts_with(prefix))
+        })
+        .unwrap_or_else(|| panic!("missing node with prefix {prefix}"))
+        .clone()
+}
+
+/// One wheel step.
+pub fn wheel(rt: &mut Runtime<impl Application>, x: usize, y: usize, dy: isize, dx: isize) {
+    rt.dispatch(Event::Scroll {
+        x,
+        y,
+        delta: dy,
+        horizontal_delta: dx,
+    })
+    .unwrap();
+}
+
+/// Touch contacts with explicit pointers and times.
+pub mod touch {
+    use super::*;
+
+    pub fn down(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
+        rt.dispatch(Event::PointerDown {
+            button: PointerButton::Primary,
+            x,
+            y,
+            pointer: PointerId(pointer),
+            device: PointerDevice::Touch,
+            time_us: t,
+            modifiers: kairux::runtime::KeyModifiers::default(),
+        })
+        .unwrap();
+    }
+
+    pub fn move_to(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
+        rt.dispatch(Event::PointerMove {
+            button: PointerButton::Primary,
+            x,
+            y,
+            pointer: PointerId(pointer),
+            device: PointerDevice::Touch,
+            time_us: t,
+            modifiers: kairux::runtime::KeyModifiers::default(),
+        })
+        .unwrap();
+    }
+
+    pub fn up(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
+        rt.dispatch(Event::PointerUp {
+            button: PointerButton::Primary,
+            x,
+            y,
+            pointer: PointerId(pointer),
+            device: PointerDevice::Touch,
+            time_us: t,
+            modifiers: kairux::runtime::KeyModifiers::default(),
+        })
+        .unwrap();
+    }
+}
+
+/// The same with the primary pointer.
+pub mod primary_touch {
+    use super::*;
+
+    pub fn down(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
+        touch::down(rt, PointerId::PRIMARY.0, x, y, t);
+    }
+
+    pub fn move_to(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
+        touch::move_to(rt, PointerId::PRIMARY.0, x, y, t);
+    }
+
+    pub fn up(rt: &mut Runtime<impl Application>, x: usize, y: usize, t: u64) {
+        touch::up(rt, PointerId::PRIMARY.0, x, y, t);
+    }
+}

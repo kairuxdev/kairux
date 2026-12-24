@@ -52,7 +52,8 @@ thread_local! {
 /// thread; entering the same cell again while marked is a
 /// reentrant access that would deadlock on its non-reentrant
 /// mutex (asserted in debug builds).
-#[allow(dead_code)] // read only by the debug-assertions tracking below
+// Read only by the debug-assertions tracking below.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 struct AccessGuard {
     id: u64,
 }

@@ -41,14 +41,12 @@ pub struct Prop {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)] // spans retained for diagnostics
 pub enum Child {
     Node(Box<Node>),
     If {
         cond: TokenStream,
         then_body: Vec<Child>,
         else_body: Option<Vec<Child>>,
-        span: Span,
     },
     For {
         pattern: TokenStream,

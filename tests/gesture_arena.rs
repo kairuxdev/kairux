@@ -2,8 +2,12 @@
 //! sequences (stable ids, devices, monotonic timestamps) arbitrated
 //! by the runtime between tap, axis-drag and scroll participants.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::{center, touch::down, touch::move_to, touch::up};
 use kairux::prelude::*;
-use kairux::runtime::{Event, PointerButton, PointerDevice, PointerId};
+use kairux::runtime::{Event, PointerDevice, PointerId};
 use kairux::widgets::{Slider, SliderState, VerticalScroll};
 use std::sync::{
     Arc,
@@ -14,56 +18,6 @@ fn config() -> AppConfig {
     "width = 480\nheight = 640\ntheme = light\nfont = roboto\nbackend = cpu"
         .parse()
         .unwrap()
-}
-
-fn center<A: Application>(rt: &Runtime<A>, label: &str) -> (usize, usize) {
-    let node = rt
-        .semantics_tree()
-        .iter()
-        .find(|n| n.label.as_deref() == Some(label))
-        .unwrap_or_else(|| panic!("missing {label}"))
-        .clone();
-    let (x, y, w, h) = node.bounds;
-    ((x + w / 2.0) as usize, (y + h / 2.0) as usize)
-}
-
-fn down(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerDown {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId(pointer),
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn move_to(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerMove {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId(pointer),
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn up(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerUp {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId(pointer),
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
 }
 
 fn tall_rows(count: usize) -> View {

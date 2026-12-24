@@ -1,6 +1,10 @@
 //! Phase 8.6: virtual lists — real lazy construction,
 //! persistence off-viewport, and identity by item.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::find_button_point as find_point;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -165,20 +169,6 @@ impl Application for PersistApp {
             )
             .build()
     }
-}
-
-fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize, usize) {
-    let (width, height) = runtime.dimensions();
-    for y in 0..height {
-        for x in 0..width {
-            runtime.pointer_down(x, y);
-            if runtime.pressed_button() == Some(id) {
-                runtime.pointer_cancel();
-                return (x, y);
-            }
-        }
-    }
-    panic!("button {id:?} not found");
 }
 
 fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {

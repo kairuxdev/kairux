@@ -23,6 +23,7 @@
 //! occlusion, and anchored menus clamp/flip inside the
 //! viewport instead of overflowing.
 
+use super::style::logical_px;
 use crate::core::{Content, Flow};
 use crate::{BoxConstraints, ButtonId, Color, HorizontalAlignment, View, Widget};
 
@@ -270,14 +271,6 @@ const SCRIM_OPACITY: u8 = 110;
 const MENU_ESTIMATE_W: f32 = 280.0;
 const MENU_ESTIMATE_H: f32 = 180.0;
 
-fn to_usize(value: f32) -> usize {
-    if value.is_finite() && value > 0.0 {
-        value.round() as usize
-    } else {
-        0
-    }
-}
-
 fn full_wrapper(width: usize, height: usize, viewport: &ViewportInfo, child: View) -> View {
     // The overlay layer itself is arranged over the full
     // node rect by the engine (Flow::Overlay), so wrappers
@@ -298,9 +291,9 @@ fn full_wrapper(width: usize, height: usize, viewport: &ViewportInfo, child: Vie
 fn constrained(content: View, max_width: f32, max_height: f32) -> View {
     ConstrainedBox::new(BoxConstraints {
         min_width: 0,
-        max_width: (max_width > 0.0).then_some(to_usize(max_width)),
+        max_width: (max_width > 0.0).then_some(logical_px(max_width)),
         min_height: 0,
-        max_height: (max_height > 0.0).then_some(to_usize(max_height)),
+        max_height: (max_height > 0.0).then_some(logical_px(max_height)),
     })
     .child(content)
     .build()
@@ -388,11 +381,11 @@ fn place_panel(overlay: OverlayView, viewport: &ViewportInfo, width: usize, heig
             let panel = constrained(content, MENU_ESTIMATE_W, (avail_h - py - 8.0).max(48.0));
             let anchored = Column::new()
                 .spacing(0)
-                .child(SizedBox::new().height(to_usize(py)))
+                .child(SizedBox::new().height(logical_px(py)))
                 .child(
                     Row::new()
                         .spacing(0)
-                        .child(SizedBox::new().width(to_usize(px)))
+                        .child(SizedBox::new().width(logical_px(px)))
                         .child(panel),
                 )
                 .build();
@@ -420,8 +413,8 @@ pub fn overlay_host(
     if overlays.is_empty() {
         return base;
     }
-    let width = to_usize(viewport.available_width());
-    let height = to_usize(viewport.visible_height());
+    let width = logical_px(viewport.available_width());
+    let height = logical_px(viewport.visible_height());
     let mut children = vec![base];
     for overlay in overlays {
         if overlay.modal {
@@ -469,8 +462,8 @@ pub fn overlay_host_animated(
     if overlays.is_empty() {
         return base;
     }
-    let width = to_usize(viewport.available_width());
-    let height = to_usize(viewport.visible_height());
+    let width = logical_px(viewport.available_width());
+    let height = logical_px(viewport.visible_height());
     let mut children = vec![base];
     for overlay in overlays {
         let mut overlay = overlay;

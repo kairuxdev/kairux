@@ -131,7 +131,7 @@ pub(super) struct EffectiveClip {
 
 impl EffectiveClip {
     // Used by raster tests; kept as the canonical constructor.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn axis_only(axis: Clip) -> Self {
         Self {
             axis,
@@ -290,7 +290,6 @@ impl Surface {
     /// Sets the logical dimensions with a fractional density
     /// (validated, with the physical count checked before
     /// modifying the current surface).
-    #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
     pub(super) fn resize_with_density(
         &mut self,
         width: usize,
@@ -307,7 +306,6 @@ impl Surface {
     /// window of 1080×2400 at 2.75×): the logical dimensions are
     /// derived by rounding `physical / density` and may not
     /// exactly reconstruct the physical dimensions when fed back.
-    #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
     pub(super) fn resize_physical_with_density(
         &mut self,
         physical_width: usize,
@@ -465,10 +463,6 @@ pub(super) struct RgbaSurface {
     background: Premultiplied,
 }
 
-// The density-based constructors/accessors below mirror
-// `Surface` and are exercised by unit tests (PAM alpha
-// validation); the layer path uses the physical-size API.
-#[allow(dead_code)]
 impl RgbaSurface {
     /// Transparent surface of an exact physical size (layer
     /// targets and the surface pool; density stays 1.0 because
@@ -570,137 +564,8 @@ impl RgbaSurface {
         })
     }
 
-    #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
-    pub(super) fn resize_with_density(
-        &mut self,
-        width: usize,
-        height: usize,
-        density: f32,
-    ) -> io::Result<()> {
-        validate_density(density)?;
-        let physical_width = physical_dimension(width, density)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "surface too large"))?;
-        let physical_height = physical_dimension(height, density)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "surface too large"))?;
-        self.resize_checked(width, height, physical_width, physical_height, density)
-    }
-
-    #[allow(dead_code)] // Surface-parity API validated by unit tests; layers use resize_physical
-    pub(super) fn resize_physical_with_density(
-        &mut self,
-        physical_width: usize,
-        physical_height: usize,
-        density: f32,
-    ) -> io::Result<()> {
-        validate_density(density)?;
-        let width = logical_dimension(physical_width, density)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "surface too large"))?;
-        let height = logical_dimension(physical_height, density)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "surface too large"))?;
-        self.resize_checked(width, height, physical_width, physical_height, density)
-    }
-
-    fn resize_checked(
-        &mut self,
-        width: usize,
-        height: usize,
-        physical_width: usize,
-        physical_height: usize,
-        density: f32,
-    ) -> io::Result<()> {
-        Surface::pixel_count(width, height)?;
-        let count = Surface::pixel_count(physical_width, physical_height)?;
-        if (width, height, physical_width, physical_height, density)
-            == (
-                self.logical_width,
-                self.logical_height,
-                self.physical_width,
-                self.physical_height,
-                self.density,
-            )
-        {
-            return Ok(());
-        }
-        self.pixels
-            .try_reserve(count.saturating_sub(self.pixels.len()))
-            .map_err(io::Error::other)?;
-        // Resize-only path: preserve existing pixels so the previous frame is
-        // not erased before the next render paints over it. This avoids the
-        // visible flicker of a solid background color during window resize.
-        // New pixels (when the surface grows) are initialized with `background`;
-        // existing pixels are kept intact.
-        self.pixels.resize(count, self.background);
-        self.logical_width = width;
-        self.logical_height = height;
-        self.physical_width = physical_width;
-        self.physical_height = physical_height;
-        self.density = density;
-        Ok(())
-    }
-
-    pub(super) fn dimensions(&self) -> (usize, usize) {
-        (self.logical_width, self.logical_height)
-    }
-
     pub(super) fn pixel_dimensions(&self) -> (usize, usize) {
         (self.physical_width, self.physical_height)
-    }
-
-    pub(super) fn density(&self) -> f32 {
-        self.density
-    }
-
-    /// Straight-alpha pixel at physical coordinates, or `None`
-    /// outside the buffer (no panics on bad coordinates).
-    pub(super) fn pixel(&self, x: usize, y: usize) -> Option<ColorA> {
-        (x < self.physical_width && y < self.physical_height)
-            .then(|| self.pixels[y * self.physical_width + x].to_color_a())
-    }
-
-    /// Source-over blend of a premultiplied source at one pixel.
-    /// Out-of-bounds writes are ignored.
-    pub(super) fn blend_over(&mut self, x: usize, y: usize, source: Premultiplied) {
-        if x >= self.physical_width || y >= self.physical_height {
-            return;
-        }
-        let index = y * self.physical_width + x;
-        self.pixels[index] = source.source_over(self.pixels[index]);
-    }
-
-    /// Composites the whole surface over an opaque background
-    /// into an RGB `Surface` of the same physical size.
-    pub(super) fn composite_over_rgb(
-        &self,
-        background: Color,
-        out: &mut Surface,
-    ) -> io::Result<()> {
-        if out.pixel_dimensions() != self.pixel_dimensions() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "RGBA/RGB surface size mismatch",
-            ));
-        }
-        for (index, pixel) in self.pixels.iter().enumerate() {
-            let y = index / self.physical_width;
-            let x = index % self.physical_width;
-            *out.pixel_mut(x, y) = pixel.over_opaque(background);
-        }
-        Ok(())
-    }
-
-    /// Binary PAM (P7) with straight RGBA bytes — the alpha
-    /// validation format (PPM cannot represent transparency).
-    pub(super) fn write_pam(&self, mut output: impl Write) -> io::Result<()> {
-        write!(
-            output,
-            "P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
-            self.physical_width, self.physical_height
-        )?;
-        for pixel in &self.pixels {
-            let straight = pixel.to_color_a();
-            output.write_all(&[straight.r, straight.g, straight.b, straight.a])?;
-        }
-        output.flush()
     }
 }
 
@@ -790,18 +655,6 @@ mod tests {
         surface.resize_with_density(2, 2, 1.0).unwrap();
         assert_eq!(surface.pixels().len(), 4);
         assert_eq!(surface.pixels()[0], Color(255, 255, 255));
-
-        let mut rgba = RgbaSurface::new(4, 4, ColorA::new(9, 9, 9, 255)).unwrap();
-        rgba.blend_over(0, 0, ColorA::new(255, 255, 255, 255).premultiplied());
-        rgba.resize_with_density(6, 6, 1.0).unwrap();
-        assert_eq!(
-            rgba.pixels()[0],
-            ColorA::new(255, 255, 255, 255).premultiplied()
-        );
-        assert_eq!(
-            rgba.pixels()[rgba.pixels().len() - 1],
-            ColorA::new(9, 9, 9, 255).premultiplied()
-        );
     }
 
     #[test]
@@ -865,53 +718,36 @@ mod tests {
 
     #[test]
     fn rgba_surface_blends_and_validates_alpha() {
+        use crate::core::BlendMode;
         let mut surface = RgbaSurface::new(10, 6, ColorA::new(0, 0, 0, 0)).unwrap();
         assert_eq!(surface.pixel_dimensions(), (10, 6));
-        assert_eq!(surface.pixel(0, 0), Some(ColorA::new(0, 0, 0, 0)));
-        assert_eq!(surface.pixel(10, 0), None);
+        assert_eq!(surface.premult_at(0, 0), Premultiplied::TRANSPARENT);
+        assert_eq!(surface.premult_at(10, 0), Premultiplied::TRANSPARENT);
         // Half-transparent white over transparent black: straight
         // white at alpha 128, stored premultiplied.
-        surface.blend_over(2, 2, ColorA::new(255, 255, 255, 128).premultiplied());
-        assert_eq!(surface.pixel(2, 2), Some(ColorA::new(255, 255, 255, 128)));
+        surface.blend_pixel(
+            2,
+            2,
+            ColorA::new(255, 255, 255, 128).premultiplied(),
+            BlendMode::SourceOver,
+        );
+        assert_eq!(
+            surface.premult_at(2, 2).to_color_a(),
+            ColorA::new(255, 255, 255, 128)
+        );
         // A second identical layer over it: alpha rises to ~192,
         // color stays white (premultiplied accumulation).
-        surface.blend_over(2, 2, ColorA::new(255, 255, 255, 128).premultiplied());
-        let layered = surface.pixel(2, 2).unwrap();
+        surface.blend_pixel(
+            2,
+            2,
+            ColorA::new(255, 255, 255, 128).premultiplied(),
+            BlendMode::SourceOver,
+        );
+        let layered = surface.premult_at(2, 2).to_color_a();
         assert!((190..=194).contains(&layered.a), "alpha={}", layered.a);
         assert_eq!(layered.rgb(), Color(255, 255, 255));
         // Out-of-bounds writes are ignored, never panic.
-        surface.blend_over(999, 999, Premultiplied::TRANSPARENT);
-    }
-
-    #[test]
-    fn rgba_surface_composites_over_rgb_and_writes_pam() {
-        let mut surface = RgbaSurface::new(4, 2, ColorA::new(0, 0, 0, 0)).unwrap();
-        surface.blend_over(1, 0, ColorA::new(255, 0, 0, 128).premultiplied());
-        let mut rgb = Surface::new(4, 2, Color(0, 0, 0)).unwrap();
-        surface
-            .composite_over_rgb(Color(0, 0, 0), &mut rgb)
-            .unwrap();
-        assert_eq!(rgb.pixels()[1], Color(128, 0, 0));
-        assert_eq!(rgb.pixels()[0], Color(0, 0, 0));
-
-        let mut pam = Vec::new();
-        surface.write_pam(&mut pam).unwrap();
-        let header = b"P7\nWIDTH 4\nHEIGHT 2\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
-        assert!(pam.starts_with(header), "cabecera PAM inesperada");
-        assert_eq!(pam.len(), header.len() + 4 * 2 * 4);
-        // Pixel (1,0): straight red at alpha 128.
-        let offset = header.len() + 4;
-        assert_eq!(&pam[offset..offset + 4], &[255, 0, 0, 128]);
-    }
-
-    #[test]
-    fn rgba_surface_resize_validates_density() {
-        let mut surface = RgbaSurface::new(10, 6, ColorA::new(0, 0, 0, 0)).unwrap();
-        surface.resize_with_density(10, 6, 2.0).unwrap();
-        assert_eq!(surface.pixel_dimensions(), (20, 12));
-        assert_eq!(surface.dimensions(), (10, 6));
-        assert!(surface.resize_with_density(10, 6, f32::NAN).is_err());
-        assert_eq!(surface.pixel_dimensions(), (20, 12));
+        surface.blend_pixel(999, 999, Premultiplied::TRANSPARENT, BlendMode::SourceOver);
     }
 
     #[test]

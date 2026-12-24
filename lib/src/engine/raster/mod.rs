@@ -231,7 +231,7 @@ fn prepare_contours(
 /// segments follow scanline semantics: every contour is
 /// implicitly closed (last point wraps to first), non-finite
 /// endpoints and zero-length segments are dropped.
-#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+#[cfg(feature = "vulkan")]
 pub(super) struct PathGeometry {
     pub x: usize,
     pub y: usize,
@@ -246,7 +246,7 @@ pub(super) struct PathGeometry {
 /// preparation, 06D): the GPU backend consumes these for
 /// both coverage routes so flattening/stroke outlining runs
 /// exactly once per mask job.
-#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+#[cfg(feature = "vulkan")]
 pub(super) fn prepare_path_contours(
     path: &Path,
     transform: Transform2D,
@@ -256,25 +256,9 @@ pub(super) fn prepare_path_contours(
     prepare_contours(path, transform, paint, density)
 }
 
-#[allow(dead_code)] // GPU backend only (feature `vulkan`).
-pub(super) fn prepare_path_geometry(
-    path: &Path,
-    transform: Transform2D,
-    paint: &Paint,
-    density: f32,
-    physical: (usize, usize),
-    clip: Clip,
-) -> Option<PathGeometry> {
-    if physical.0 == 0 || physical.1 == 0 {
-        return None;
-    }
-    let (contours, rule) = prepare_contours(path, transform, paint, density)?;
-    path_geometry_from_contours(&contours, rule, clip)
-}
-
 /// Builds mask-local segments + bounds from prepared
 /// contours (bounds semantics identical to the scanline).
-#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+#[cfg(feature = "vulkan")]
 pub(super) fn path_geometry_from_contours(
     contours: &[curves::FlatContour],
     rule: FillRule,
@@ -332,35 +316,9 @@ pub(super) fn path_geometry_from_contours(
     })
 }
 
-/// Rasterizes a path's coverage mask in device physical
-/// pixels (fill: the paint's fill rule; stroke: outlines
-/// filled NonZero) bounded to `clip` (physical pixels,
-/// already clamped to the surface by the caller).
-/// Returns (x, y, width, height, coverage 0.0..=1.0
-/// row-major). Used by the GPU backend to upload the exact
-/// CPU coverage as a texture and composite it on device.
-#[allow(dead_code)] // GPU backend only (feature `vulkan`).
-pub(super) fn rasterize_path_mask(
-    path: &Path,
-    transform: Transform2D,
-    paint: &Paint,
-    density: f32,
-    physical: (usize, usize),
-    clip: Clip,
-) -> (usize, usize, usize, usize, Vec<f32>) {
-    let (width, height) = physical;
-    if width == 0 || height == 0 {
-        return (0, 0, 0, 0, Vec::new());
-    }
-    let Some((contours, rule)) = prepare_contours(path, transform, paint, density) else {
-        return (0, 0, 0, 0, Vec::new());
-    };
-    rasterize_contours_mask(&contours, rule, clip)
-}
-
 /// CPU scanline coverage for prepared contours (the hybrid
 /// route's rasterizer; identical semantics to before 06D).
-#[allow(dead_code)] // GPU backend only (feature `vulkan`).
+#[cfg(feature = "vulkan")]
 pub(super) fn rasterize_contours_mask(
     contours: &[curves::FlatContour],
     rule: FillRule,

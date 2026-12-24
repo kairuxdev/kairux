@@ -12,7 +12,7 @@
 
 use crate::core::{ImageFilter, LayerOptions, Rect};
 
-use super::render_target::{MAX_POOL_BYTES, TargetCreateParams, TargetPool, TargetState};
+use super::render_target::{TargetCreateParams, TargetPool, TargetState};
 use crate::engine::commands::DrawCommand;
 use crate::engine::surface::Clip;
 
@@ -250,10 +250,6 @@ pub(crate) fn backdrop_region(
     }
 }
 
-fn entry_est_bytes(width: u32, height: u32) -> u64 {
-    (width as u64) * (height as u64) * 12
-}
-
 struct OpenLayer {
     begin_idx: usize,
     entry: usize,
@@ -269,90 +265,6 @@ struct OpenLayer {
     height: u32,
     options: LayerOptions,
     mask_cmd: Option<usize>,
-    bytes: u64,
-}
-
-/// Pure compatibility scan for layer/mask/backdrop
-/// operations (no pool side effects). Returns the first
-/// unsupported operation name, mirroring the planner's
-/// limits so strict mode rejects before any recording.
-pub(crate) fn layer_compat_error(
-    commands: &[DrawCommand],
-    density: f32,
-    logical: (usize, usize),
-    physical: (usize, usize),
-    pool_max_bytes: usize,
-) -> Option<&'static str> {
-    let mut axis_stack: Vec<Clip> = Vec::new();
-    let mut depth: usize = 0;
-    let mut open_bytes: u64 = 0;
-    for command in commands {
-        match command {
-            DrawCommand::PushClip(clip) => axis_stack.push(*clip),
-            DrawCommand::PopClip => {
-                axis_stack.pop();
-            }
-            DrawCommand::PushTransformedClip { rect, transform } => {
-                let bounds = transform.map_rect(*rect);
-                axis_stack.push(Clip {
-                    left: bounds.x.floor().max(0.0) as usize,
-                    top: bounds.y.floor().max(0.0) as usize,
-                    right: bounds.right().ceil().max(0.0) as usize,
-                    bottom: bounds.bottom().ceil().max(0.0) as usize,
-                });
-            }
-            DrawCommand::BeginLayer { options, bounds } => {
-                if !options.is_finite()
-                    || bounds.is_some_and(|b| {
-                        !(b.x.is_finite()
-                            && b.y.is_finite()
-                            && b.width.is_finite()
-                            && b.height.is_finite())
-                    })
-                {
-                    return Some("BeginLayer");
-                }
-                if depth >= MAX_LAYER_DEPTH {
-                    return Some("BeginLayer");
-                }
-                let axis = effective_axis(&axis_stack, logical);
-                let (_, _, w, h) = layer_bounds(*bounds, *options, axis, density, physical);
-                if (w as u64) * (h as u64) > MAX_LAYER_PIXELS as u64 {
-                    return Some("BeginLayer");
-                }
-                let mut est = entry_est_bytes(w, h);
-                if options.filter.is_some() {
-                    est *= 4; // entry + up to 3 filter temporaries
-                }
-                open_bytes += est;
-                if open_bytes > (pool_max_bytes as u64) / 2 {
-                    return Some("BeginLayer");
-                }
-                depth += 1;
-            }
-            DrawCommand::EndLayer => {
-                depth = depth.saturating_sub(1);
-                open_bytes = 0;
-            }
-            DrawCommand::PushOpacityMask(mask) => {
-                use crate::core::OpacityMask;
-                match mask {
-                    OpacityMask::Gradient(paint, _) => {
-                        if !paint.is_finite() || super::super::gradient_stop_count(paint) > 8 {
-                            return Some("PushOpacityMask");
-                        }
-                    }
-                    OpacityMask::Path(path, _) => {
-                        if !path.is_finite() {
-                            return Some("PushOpacityMask");
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Runs the planning scan, acquiring pooled targets for
@@ -529,7 +441,6 @@ pub(crate) fn plan_layers(
                     height: h,
                     options: *options,
                     mask_cmd,
-                    bytes: entry_est_bytes(w, h),
                 });
             }
             DrawCommand::EndLayer => {
@@ -682,6 +593,7 @@ fn finish_layer(
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::prepared::scene_unsupported_op;
     use super::*;
     use crate::core::Transform2D;
 
@@ -744,7 +656,7 @@ mod tests {
             bounds: Some(Rect::new(0.0, 0.0, 5000.0, 5000.0)),
         }];
         assert_eq!(
-            layer_compat_error(&big, 1.0, (6000, 6000), (6000, 6000), MAX_POOL_BYTES),
+            scene_unsupported_op(&big, 1.0, (6000, 6000), (6000, 6000)),
             Some("BeginLayer")
         );
         let deep: Vec<DrawCommand> = (0..(MAX_LAYER_DEPTH + 1))
@@ -754,7 +666,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            layer_compat_error(&deep, 1.0, (100, 100), (100, 100), MAX_POOL_BYTES),
+            scene_unsupported_op(&deep, 1.0, (100, 100), (100, 100)),
             Some("BeginLayer")
         );
         let _ = Transform2D::IDENTITY;

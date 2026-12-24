@@ -6,8 +6,6 @@
 //! see the comments in the shader sources for the exact
 //! regeneration commands. No runtime shader compiler.
 
-#![allow(dead_code)]
-
 use std::ptr;
 
 use super::ffi::*;

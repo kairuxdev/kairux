@@ -14,17 +14,11 @@
 //! 8 MiB of masks (documented in the phase report) or 16 MiB
 //! of color glyphs.
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 
 use super::vulkan::instance::VulkanContext;
 use super::vulkan::loader::GpuResult;
 use super::vulkan::memory::GpuImage;
-
-pub(crate) const ATLAS_PAGE_DIM: u32 = 1024;
-pub(crate) const MAX_ATLAS_PAGES: usize = 8;
-pub(crate) const MAX_COLOR_PAGES: usize = 4;
 
 /// (font_id, glyph_id, physical size bits, subpixel x, subpixel y,
 /// fingerprint of the overlapped glyphs merged into the mask or 0).
@@ -56,11 +50,6 @@ pub(crate) struct AtlasPage {
     pub(crate) layout: PageLayout,
 }
 
-/// Bytes per pixel of a page.
-fn pixel_bytes(color: bool) -> usize {
-    if color { 4 } else { 1 }
-}
-
 #[derive(Clone, Copy)]
 struct Shelf {
     y: u32,
@@ -84,10 +73,6 @@ pub(crate) struct GlyphAtlas {
 }
 
 impl GlyphAtlas {
-    pub(crate) fn new(page_dim: u32) -> Self {
-        Self::with_pages(page_dim, MAX_ATLAS_PAGES, MAX_COLOR_PAGES)
-    }
-
     /// Atlas with explicit page caps (05E.0 budget).
     pub(crate) fn with_pages(page_dim: u32, max_pages: usize, max_color_pages: usize) -> Self {
         Self {
@@ -145,23 +130,6 @@ impl GlyphAtlas {
 
     pub(crate) fn glyph_count(&self) -> usize {
         self.map.len()
-    }
-
-    pub(crate) fn page_bytes(&self) -> usize {
-        self.pages
-            .iter()
-            .map(|page| (self.page_dim as usize).pow(2) * pixel_bytes(page.color))
-            .sum()
-    }
-
-    pub(crate) fn used_bytes(&self) -> usize {
-        self.map
-            .values()
-            .map(|rect| {
-                let color = self.pages.get(rect.page).is_some_and(|page| page.color);
-                (rect.w as usize) * (rect.h as usize) * pixel_bytes(color)
-            })
-            .sum()
     }
 
     pub(crate) fn hits(&self) -> u64 {
@@ -379,7 +347,7 @@ mod tests {
     use super::*;
 
     fn atlas_with_page(page_dim: u32) -> GlyphAtlas {
-        let mut atlas = GlyphAtlas::new(page_dim);
+        let mut atlas = GlyphAtlas::with_pages(page_dim, 8, 4);
         atlas.pages.push(AtlasPage {
             image: GpuImage::null_for_test(),
             color: false,

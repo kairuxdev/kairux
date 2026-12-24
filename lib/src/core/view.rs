@@ -672,6 +672,23 @@ impl<'a> Iterator for ChildViews<'a> {
     }
 }
 
+fn mix(hasher: &mut impl std::hash::Hasher, value: impl std::hash::Hash) {
+    value.hash(hasher);
+}
+
+fn mix_color(hasher: &mut impl std::hash::Hasher, c: Option<Color>) {
+    use std::hash::Hash;
+    match c {
+        None => 0u8.hash(hasher),
+        Some(c) => {
+            1u8.hash(hasher);
+            c.0.hash(hasher);
+            c.1.hash(hasher);
+            c.2.hash(hasher);
+        }
+    }
+}
+
 impl View {
     /// Structural hash of everything that can affect
     /// *measurement* of this subtree (06B incremental
@@ -688,9 +705,6 @@ impl View {
     /// `fill_subtree_layout_hashes` so both cover identical inputs.
     fn layout_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
         use std::hash::{Hash, Hasher};
-        fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
-            value.hash(hasher);
-        }
         fn disc<T>(value: &T) -> u64 {
             let mut h = FxHasher::new();
             std::mem::discriminant(value).hash(&mut h);
@@ -1651,23 +1665,9 @@ impl View {
     pub(crate) fn paint_fingerprint_shallow(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
-            value.hash(hasher);
-        }
-        fn color<H: Hasher>(hasher: &mut H, c: Option<Color>) {
-            match c {
-                None => 0u8.hash(hasher),
-                Some(c) => {
-                    1u8.hash(hasher);
-                    c.0.hash(hasher);
-                    c.1.hash(hasher);
-                    c.2.hash(hasher);
-                }
-            }
-        }
-        color(&mut hasher, self.background);
-        color(&mut hasher, self.gradient_end);
-        color(&mut hasher, self.outline);
+        mix_color(&mut hasher, self.background);
+        mix_color(&mut hasher, self.gradient_end);
+        mix_color(&mut hasher, self.outline);
         mix(&mut hasher, self.elevation);
         mix(&mut hasher, self.radius);
         mix(&mut hasher, self.button.map(|b| b.0));
@@ -1675,7 +1675,7 @@ impl View {
             None => 0u8.hash(&mut hasher),
             Some((c, coverage)) => {
                 1u8.hash(&mut hasher);
-                color(&mut hasher, Some(*c));
+                mix_color(&mut hasher, Some(*c));
                 mix(&mut hasher, coverage);
             }
         }
@@ -1765,7 +1765,7 @@ impl View {
                 ..
             } => {
                 mix(&mut hasher, 5u8);
-                color(&mut hasher, Some(*c));
+                mix_color(&mut hasher, Some(*c));
                 value.as_str().hash(&mut hasher);
                 style_mix(&mut hasher, style);
                 family_mix(&mut hasher, family);
@@ -1800,7 +1800,7 @@ impl View {
                 shown.hash(&mut hasher);
                 style_mix(&mut hasher, style);
                 family_mix(&mut hasher, family);
-                color(&mut hasher, Some(*c));
+                mix_color(&mut hasher, Some(*c));
                 mix(&mut hasher, selection);
                 mix(&mut hasher, cursor);
                 mix(&mut hasher, scroll_x);
@@ -1809,9 +1809,9 @@ impl View {
                 mix(&mut hasher, *max_lines);
                 mix(&mut hasher, *min_width);
                 mix(&mut hasher, *scroll_y);
-                color(&mut hasher, Some(*placeholder_color));
-                color(&mut hasher, Some(*selection_color));
-                color(&mut hasher, Some(*cursor_color));
+                mix_color(&mut hasher, Some(*placeholder_color));
+                mix_color(&mut hasher, Some(*selection_color));
+                mix_color(&mut hasher, Some(*cursor_color));
             }
             Content::Reveal(..) => mix(&mut hasher, 7u8),
             Content::Custom(paint) => {
@@ -1843,25 +1843,11 @@ impl View {
     /// node only; child recursion lives in `fingerprints`.
     /// Returns whether this node is custom paint.
     fn paint_own_mix(view: &View, hasher: &mut impl std::hash::Hasher) -> bool {
-        use std::hash::{Hash, Hasher};
-        fn mix<H: Hasher>(hasher: &mut H, value: impl Hash) {
-            value.hash(hasher);
-        }
-        fn color<H: Hasher>(hasher: &mut H, c: Option<Color>) {
-            match c {
-                None => 0u8.hash(hasher),
-                Some(c) => {
-                    1u8.hash(hasher);
-                    c.0.hash(hasher);
-                    c.1.hash(hasher);
-                    c.2.hash(hasher);
-                }
-            }
-        }
+        use std::hash::Hash;
         let mut has_custom = false;
-        color(hasher, view.background);
-        color(hasher, view.gradient_end);
-        color(hasher, view.outline);
+        mix_color(hasher, view.background);
+        mix_color(hasher, view.gradient_end);
+        mix_color(hasher, view.outline);
         mix(hasher, view.elevation);
         mix(hasher, view.radius);
         mix(hasher, view.button.map(|b| b.0));
@@ -1869,7 +1855,7 @@ impl View {
             None => 0u8.hash(hasher),
             Some((c, coverage)) => {
                 1u8.hash(hasher);
-                color(hasher, Some(*c));
+                mix_color(hasher, Some(*c));
                 mix(hasher, *coverage);
             }
         }
@@ -2028,7 +2014,7 @@ impl View {
             }
             Content::Typography { color: c, .. } => {
                 mix(hasher, 5u8);
-                color(hasher, Some(*c));
+                mix_color(hasher, Some(*c));
             }
             Content::TextField(c) => {
                 let TextFieldContent {
@@ -2042,13 +2028,13 @@ impl View {
                     ..
                 } = &**c;
                 mix(hasher, 6u8);
-                color(hasher, Some(*c));
+                mix_color(hasher, Some(*c));
                 mix(hasher, *selection);
                 mix(hasher, *cursor);
                 mix(hasher, *scroll_x);
-                color(hasher, Some(*placeholder_color));
-                color(hasher, Some(*selection_color));
-                color(hasher, Some(*cursor_color));
+                mix_color(hasher, Some(*placeholder_color));
+                mix_color(hasher, Some(*selection_color));
+                mix_color(hasher, Some(*cursor_color));
             }
             Content::Custom(paint) => {
                 mix(hasher, 8u8);

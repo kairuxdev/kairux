@@ -42,7 +42,7 @@ pub(super) use gpu::GpuBackend;
 // Without the `vulkan` feature nothing reads the surface
 // (the public opaque type still exists); see the kind enum.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 pub struct NativeSurface {
     kind: NativeSurfaceKind,
 }
@@ -51,7 +51,7 @@ pub struct NativeSurface {
 // consumers; without the `vulkan` feature nothing reads them
 // (the public opaque type still exists), hence dead_code.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
 enum NativeSurfaceKind {
     Xlib {
         display: *mut std::os::raw::c_void,
@@ -150,7 +150,7 @@ impl NativeSurface {
     }
 
     // Read only by the Vulkan WSI consumers.
-    #[allow(dead_code)]
+    #[cfg(feature = "vulkan")]
     pub(crate) fn xlib_parts(&self) -> Option<(*mut std::os::raw::c_void, u64)> {
         match self.kind {
             NativeSurfaceKind::Xlib { display, window } => Some((display, window)),
@@ -158,7 +158,7 @@ impl NativeSurface {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(feature = "vulkan")]
     pub(crate) fn wayland_parts(
         &self,
     ) -> Option<(*mut std::os::raw::c_void, *mut std::os::raw::c_void)> {
@@ -168,7 +168,7 @@ impl NativeSurface {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(feature = "vulkan")]
     pub(crate) fn android_parts(&self) -> Option<(*mut std::os::raw::c_void, i32, i32)> {
         match self.kind {
             NativeSurfaceKind::Android {
@@ -211,13 +211,13 @@ pub enum BackendPreference {
 
 /// `VkPhysicalDeviceType` of software (CPU) Vulkan
 /// implementations (llvmpipe and friends).
-#[allow(dead_code)] // used by the vulkan-feature Auto probe
+#[cfg(any(test, feature = "vulkan"))]
 pub(crate) const CPU_DEVICE_TYPE: i32 = 4;
 
 /// Auto-selection eligibility by device type: hardware
 /// GPU types (integrated/discrete/virtual/other) are
 /// eligible; software CPU implementations are not.
-#[allow(dead_code)] // used by the vulkan-feature Auto probe
+#[cfg(any(test, feature = "vulkan"))]
 pub(crate) fn auto_gpu_eligible(device_type: i32) -> bool {
     device_type != CPU_DEVICE_TYPE
 }
@@ -309,7 +309,7 @@ pub(super) trait RenderBackend {
 
     /// `VkPhysicalDeviceType` code of the selected device
     /// (-1 when not applicable, e.g. the CPU backend).
-    #[allow(dead_code)] // used by the vulkan-feature Auto probe
+    #[cfg(feature = "vulkan")]
     fn device_type_code(&self) -> i32 {
         -1
     }

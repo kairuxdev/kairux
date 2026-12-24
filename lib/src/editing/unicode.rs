@@ -6,19 +6,11 @@
 //! conversion splits a Unicode scalar value.
 
 use super::controller::EditError;
+pub use crate::typography::clamp_to_boundary;
 
 /// Is `offset` a valid UTF-8 boundary within `text`?
 pub fn is_valid_offset(text: &str, offset: usize) -> bool {
     offset <= text.len() && text.is_char_boundary(offset)
-}
-
-/// Clamps `offset` to `[0, len]` and lowers it to the preceding boundary.
-pub fn clamp_to_boundary(text: &str, offset: usize) -> usize {
-    let mut clamped = offset.min(text.len());
-    while clamped > 0 && !text.is_char_boundary(clamped) {
-        clamped -= 1;
-    }
-    clamped
 }
 
 /// Number of Unicode scalar values (`char::count`).

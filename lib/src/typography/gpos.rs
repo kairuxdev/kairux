@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use super::gsub::{
     ChainedSub, ClassCache, ClassPlan, ContextSub, ExecState, GlyphItem, SeqAction,
-    parse_chained_subs, parse_context_subs,
+    parse_chained_subs, parse_class_plan, parse_context_subs,
 };
 use super::kerning::Reader;
 use super::opentype::{GdefTable, GlyphClass, LayoutTable, LookupFlags, coverage_glyphs};
@@ -346,36 +346,6 @@ impl GposProgram {
             }
         }
         total
-    }
-}
-
-fn parse_class_plan(reader: &Reader<'_>) -> Option<ClassPlan> {
-    match reader.u16(0)? {
-        1 => {
-            let start = reader.u16(2)?;
-            let count = usize::from(reader.u16(4)?);
-            let mut classes = Vec::with_capacity(count);
-            for i in 0..count {
-                classes.push(reader.u16(6 + i * 2)?);
-            }
-            Some(ClassPlan::Format1 { start, classes })
-        }
-        2 => {
-            let count = usize::from(reader.u16(2)?);
-            let mut ranges = Vec::with_capacity(count);
-            for i in 0..count {
-                let rec = 4 + i * 6;
-                let s = reader.u16(rec)?;
-                let e = reader.u16(rec + 2)?;
-                let c = reader.u16(rec + 4)?;
-                if e < s {
-                    return None;
-                }
-                ranges.push((s, e, c));
-            }
-            Some(ClassPlan::Format2 { ranges })
-        }
-        _ => None,
     }
 }
 
@@ -1752,7 +1722,7 @@ mod tests {
         v
     }
 
-    fn program_for(data: &[u8]) -> GposProgram {
+    pub(super) fn program_for(data: &[u8]) -> GposProgram {
         let table = LayoutTable::parse(data).unwrap();
         let mut program = GposProgram::default();
         for id in table.all_feature_lookups(b"test").unwrap() {
@@ -1764,7 +1734,7 @@ mod tests {
         program
     }
 
-    fn exec(seg: &mut [GlyphItem], program: &GposProgram, scale: f32) -> ExecState {
+    pub(super) fn exec(seg: &mut [GlyphItem], program: &GposProgram, scale: f32) -> ExecState {
         let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
         state.reset_paragraph(seg);
         apply_gpos_program(seg, 0, seg.len(), program, &mut state, scale, None, true);
@@ -1949,7 +1919,7 @@ mod tests {
 mod mark_tests {
     use super::super::gsub::tests::{build_gsub, item};
     use super::super::opentype::ExecutionBudget;
-    use super::tests::{coverage_fmt1, u16s_bytes};
+    use super::tests::{coverage_fmt1, exec, program_for, u16s_bytes};
     use super::*;
 
     fn anchor_bytes(x: i16, y: i16) -> Vec<u8> {
@@ -2061,26 +2031,6 @@ mod mark_tests {
         v.extend(ma);
         v.extend(lig_array);
         v
-    }
-
-    fn program_for(data: &[u8]) -> GposProgram {
-        let table = LayoutTable::parse(data).unwrap();
-        let mut program = GposProgram::default();
-        for id in table.all_feature_lookups(b"test").unwrap() {
-            let info = table.lookup(id).unwrap();
-            let plan = plan_for_lookup(&table, id, &info, false).unwrap();
-            program.by_id.insert(id, program.plans.len());
-            program.plans.push(plan);
-        }
-        program
-    }
-
-    fn exec(seg: &mut [GlyphItem], program: &GposProgram, scale: f32) -> ExecState {
-        let mut state = ExecState::new(ExecutionBudget::default(), seg.len());
-        state.reset_paragraph(seg);
-        apply_gpos_program(seg, 0, seg.len(), program, &mut state, scale, None, true);
-        finish_positions(seg, 0, seg.len(), &mut state, None, true);
-        state
     }
 
     #[test]

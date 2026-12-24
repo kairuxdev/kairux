@@ -5,7 +5,7 @@
 //! and reused. Each entry keeps its source alive so a shared
 //! allocation cannot be reused for a different image at the same address.
 //! Capacity is explicit — at most
-//! `MAX_TEXTURES` entries and `MAX_CACHE_BYTES` — with LRU
+//! `MAX_TEXTURES` entries and the bytes of the budget — with LRU
 //! eviction into a retirement list whose destruction is
 //! deferred by two frames (the frames-in-flight window), so
 //! a texture is never destroyed while a submitted command
@@ -18,12 +18,13 @@ use super::vulkan::ffi::*;
 use super::vulkan::memory::GpuImage;
 
 pub(crate) const MAX_TEXTURES: usize = 64;
-pub(crate) const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Texture identity: (data pointer, byte length, width, height).
 pub(crate) type TextureKey = (usize, usize, u32, u32);
 
 pub(crate) struct GpuTexture {
+    // Never read: it owns the memory until it is dropped.
+    #[allow(dead_code)]
     pub(crate) image: GpuImage,
     /// Keeps pointer-based texture identity valid until eviction.
     pub(crate) _source: crate::widgets::RgbImage,
@@ -46,10 +47,6 @@ pub(crate) struct TextureCache {
 }
 
 impl TextureCache {
-    pub(crate) fn new() -> Self {
-        Self::with_limits(MAX_TEXTURES, MAX_CACHE_BYTES)
-    }
-
     /// Cache with explicit caps (Phase 05E.0 budget).
     pub(crate) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
@@ -93,10 +90,6 @@ impl TextureCache {
                 None
             }
         }
-    }
-
-    pub(crate) fn peek_set(&self, key: &TextureKey) -> Option<VkDescriptorSet> {
-        self.entries.get(key).map(|texture| texture.set)
     }
 
     /// (plain set, stencil-variant set) for one texture.
@@ -143,32 +136,6 @@ impl TextureCache {
     pub(crate) fn insert(&mut self, key: TextureKey, texture: GpuTexture) {
         self.bytes += texture.bytes;
         self.entries.insert(key, texture);
-    }
-
-    /// Retires least-recently-used entries (never `keep`)
-    /// until inserting `incoming_bytes` respects both caps.
-    /// Retired textures become destroyable at `frame + 3`:
-    /// two frames in flight means a texture last used by
-    /// either slot is only guaranteed idle once both slots
-    /// have been fence-waited at slots' next starts.
-    pub(crate) fn retire_to_fit(&mut self, incoming_bytes: usize, keep: &TextureKey, frame: u64) {
-        loop {
-            let over_count = self.entries.len() >= self.max_entries;
-            let over_bytes = self.bytes + incoming_bytes > self.max_bytes;
-            if !over_count && !over_bytes {
-                break;
-            }
-            let victim = self
-                .entries
-                .iter()
-                .filter(|(key, _)| *key != keep)
-                .min_by_key(|(_, texture)| texture.last_used)
-                .map(|(key, _)| *key);
-            let Some(victim) = victim else { break };
-            let texture = self.entries.remove(&victim).expect("victim present");
-            self.bytes -= texture.bytes;
-            self.retired.push((frame + 3, texture));
-        }
     }
 
     /// Retires least-recently-used entries until admitting a
@@ -252,7 +219,7 @@ mod tests {
 
     #[test]
     fn lru_retires_least_recently_used_first() {
-        let mut cache = TextureCache::new();
+        let mut cache = TextureCache::with_limits(MAX_TEXTURES, 250);
         let k1 = (1usize, 12usize, 2u32, 2u32);
         let k2 = (2usize, 12usize, 2u32, 2u32);
         let k3 = (3usize, 12usize, 2u32, 2u32);
@@ -260,12 +227,12 @@ mod tests {
         cache.insert(k2, fake_texture(100, 5));
         cache.insert(k3, fake_texture(100, 3));
         assert_eq!(cache.len(), 3);
-        // Force evictions by shrinking headroom via a huge
-        // incoming size: k1 (oldest) retires first, then k3.
-        cache.retire_to_fit(MAX_CACHE_BYTES, &k2, 10);
+        // 100 bytes more must fit in 250: k1 (oldest) retires
+        // first, then k3.
+        cache.retire_for_batch(1, 100, 10);
         assert!(cache.peek(&k2));
         assert!(!cache.peek(&k1));
-        assert!(!cache.peek(&k3) || cache.bytes() <= MAX_CACHE_BYTES);
+        assert!(!cache.peek(&k3));
         assert!(cache.take_ready(12).is_empty(), "not yet safe at frame+2");
         let ready = cache.take_ready(13);
         assert_eq!(ready.len(), 2, "both retired at frame+3 = 13");
@@ -300,7 +267,7 @@ mod tests {
 
     #[test]
     fn hits_and_misses_are_counted() {
-        let mut cache = TextureCache::new();
+        let mut cache = TextureCache::with_limits(MAX_TEXTURES, 250);
         let key = (7usize, 12usize, 2u32, 2u32);
         assert!(cache.get_mut(&key, 1).is_none());
         cache.insert(key, fake_texture(16, 1));

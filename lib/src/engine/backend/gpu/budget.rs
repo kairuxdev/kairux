@@ -32,6 +32,7 @@ pub(crate) struct MemoryBudget {
 
 impl MemoryBudget {
     /// Desktop profile (the 05A-05D caps, unchanged).
+    #[cfg(any(test, not(target_os = "android")))]
     pub(crate) fn desktop() -> Self {
         Self {
             texture_bytes: 256 * MIB,
@@ -45,6 +46,7 @@ impl MemoryBudget {
     /// Mobile profile: roughly a quarter of the desktop
     /// texture/mask caps and a smaller pool, because the
     /// GPU shares system memory on phones.
+    #[cfg(any(test, target_os = "android"))]
     pub(crate) fn mobile() -> Self {
         Self {
             texture_bytes: 64 * MIB,
@@ -78,17 +80,6 @@ impl MemoryBudget {
 
     pub(crate) fn color_atlas_pages(&self) -> usize {
         self.atlas_pages.div_ceil(2)
-    }
-
-    pub(crate) fn is_mobile(&self) -> bool {
-        #[cfg(target_os = "android")]
-        {
-            true
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            false
-        }
     }
 }
 

@@ -35,13 +35,6 @@ pub(crate) const MAX_COVERAGE_GLYPHS: usize = 65536;
 /// layout remains valid). Roboto latn measures ~25 KB.
 pub(crate) const MAX_PLAN_BYTES: usize = 8 * 1024 * 1024;
 
-/// Hard parser bound: any count read from a table is a u16,
-/// and every record array is length-checked against the
-/// containing table before allocation (Reader::bytes), so
-/// a malformed count fails closed instead of allocating.
-#[allow(dead_code)] // KTE.3B/3C execution foundation (tested below)
-pub(crate) const MAX_LOOKUP_COUNT: usize = 65535;
-
 /// Execution budgets for future GSUB/GPOS evaluation
 /// (KTE.3B/3C), established here as contracts. Defaults are
 /// sized for single-run shaping workloads (≤10^5 glyphs,
@@ -52,7 +45,6 @@ pub(crate) const MAX_LOOKUP_COUNT: usize = 65535;
 /// budget is a deterministic soft failure (caller keeps
 /// unshaped glyphs), never a panic or hang.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)] // KTE.3B/3C execution foundation (tested below)
 pub(crate) struct ExecutionBudget {
     pub max_operations: u64,
     pub max_depth: u32,
@@ -70,7 +62,6 @@ impl Default for ExecutionBudget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // KTE.3B/3C execution foundation (tested below)
 pub(crate) enum BudgetError {
     /// A lookup re-entered itself while still active.
     Cycle(u16),
@@ -82,14 +73,12 @@ pub(crate) enum BudgetError {
 /// Valid repeated (non-nested) lookups are allowed: leaving
 /// a lookup pops it from the active stack.
 #[derive(Debug)]
-#[allow(dead_code)] // KTE.3B/3C execution foundation (tested below)
 pub(crate) struct LookupGuard {
     budget: ExecutionBudget,
     operations: u64,
     active: Vec<u16>,
 }
 
-#[allow(dead_code)] // KTE.3B/3C execution foundation (tested below)
 impl LookupGuard {
     pub(crate) fn new(budget: ExecutionBudget) -> Self {
         Self {
@@ -137,7 +126,6 @@ impl LookupFlags {
     pub(crate) const RIGHT_TO_LEFT: u16 = 0x0001;
     pub(crate) const IGNORE_BASE_GLYPHS: u16 = 0x0002;
     pub(crate) const IGNORE_LIGATURES: u16 = 0x0004;
-    #[allow(dead_code)] // KTE.3B/3C foundation (tested below)
     pub(crate) const IGNORE_MARKS: u16 = 0x0008;
     pub(crate) const USE_MARK_FILTERING_SET: u16 = 0x0010;
 
@@ -150,7 +138,6 @@ impl LookupFlags {
     pub(crate) fn ignore_ligatures(self) -> bool {
         self.0 & Self::IGNORE_LIGATURES != 0
     }
-    #[allow(dead_code)] // KTE.3B/3C foundation (tested below)
     pub(crate) fn ignore_marks(self) -> bool {
         self.0 & Self::IGNORE_MARKS != 0
     }
@@ -370,49 +357,6 @@ impl<'a> LayoutTable<'a> {
         Some(selected.into_iter().collect())
     }
 
-    /// Script-aware selection: lookups of `feature_tag`
-    /// among the selected script's LangSys features (plus
-    /// the required feature when it carries the tag).
-    /// `None` when the table has no ScriptList (caller
-    /// falls back to the legacy union scan).
-    #[allow(dead_code)] // script-aware selection for KTE.3B (tested below)
-    pub(crate) fn selected_feature_lookups(
-        &self,
-        script_tag: [u8; 4],
-        feature_tag: &[u8; 4],
-    ) -> Option<Vec<u16>> {
-        let selection = self.select_script(script_tag, None)?;
-        let features = self.list_reader(6)?;
-        let count = usize::from(features.u16(0)?);
-        let feature_offset = |idx: u16| -> Option<usize> {
-            let pos = 2 + usize::from(idx) * 6;
-            if usize::from(idx) >= count {
-                return None;
-            }
-            let off = usize::from(features.u16(pos + 4)?);
-            if features.bytes(pos, 4)? != feature_tag {
-                return None;
-            }
-            Some(off)
-        };
-        let mut selected = std::collections::BTreeSet::new();
-        for &idx in &selection.feature_indices {
-            if let Some(off) = feature_offset(idx) {
-                for id in self.feature_lookup_indices_at(off)? {
-                    selected.insert(id);
-                }
-            }
-        }
-        if let Some(req) = selection.required_feature_index
-            && let Some(off) = feature_offset(req)
-        {
-            for id in self.feature_lookup_indices_at(off)? {
-                selected.insert(id);
-            }
-        }
-        Some(selected.into_iter().collect())
-    }
-
     pub(crate) fn lookup_count(&self) -> usize {
         match self.list_reader(8).and_then(|l| l.u16(0)) {
             Some(c) => usize::from(c),
@@ -473,7 +417,6 @@ fn scripts_at(reader: &Reader<'_>, pos: usize, len: usize) -> Option<[u8; 4]> {
 /// Coverage index of `glyph` (binary search, no allocation).
 /// Assumes spec-sorted records; unsorted input may miss
 /// (treated as absent — safe failure direction).
-#[allow(dead_code)] // GDEF mark sets / KTE.3B foundation (tested below)
 pub(crate) fn coverage_index(table: &[u8], glyph: GlyphId) -> Option<u16> {
     let reader = Reader::new(table);
     match reader.u16(0)? {
@@ -631,7 +574,6 @@ impl GlyphClass {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GdefTable<'a> {
     data: &'a [u8],
-    #[allow(dead_code)] // read by mark_glyph_set_contains (3B/3C)
     mark_glyph_sets_off: usize,
 }
 
@@ -695,7 +637,6 @@ impl<'a> GdefTable<'a> {
 
     /// Membership in a named mark glyph set (MarkGlyphSetsDef,
     /// GDEF 1.2+). `None` when unavailable/out of range.
-    #[allow(dead_code)] // KTE.3B/3C foundation (tested below)
     pub(crate) fn mark_glyph_set_contains(&self, set_index: u16, glyph: GlyphId) -> Option<bool> {
         if self.mark_glyph_sets_off == 0 {
             return None;
@@ -883,8 +824,6 @@ mod tests {
         assert_eq!(other.feature_indices, vec![0]);
         let lookups = table.all_feature_lookups(b"liga").unwrap();
         assert_eq!(lookups, vec![0, 1]);
-        let selected = table.selected_feature_lookups(*b"latn", b"liga").unwrap();
-        assert_eq!(selected, vec![0, 1]);
         let info0 = table.lookup(0).unwrap();
         assert_eq!(info0.lookup_type, 4);
         assert_eq!(info0.mark_filtering_set, None);

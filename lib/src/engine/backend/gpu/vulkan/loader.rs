@@ -13,12 +13,13 @@
 //! context lives for the backend's lifetime and unloading a
 //! loader under a live instance would be unsound.
 
-#![allow(non_camel_case_types, dead_code)]
+#![allow(non_camel_case_types)]
 
-use std::ffi::{CString, c_char, c_int};
+#[cfg(not(windows))]
+use std::ffi::c_int;
+use std::ffi::{CString, c_char};
 use std::fmt;
 use std::os::raw::c_void;
-use std::ptr;
 
 use super::ffi::*;
 
@@ -35,6 +36,7 @@ unsafe extern "system" {
     fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
 }
 
+#[cfg(not(windows))]
 const RTLD_NOW: c_int = 2;
 
 #[derive(Debug)]
@@ -507,6 +509,8 @@ pub(crate) type PFN_vkGetQueryPoolResults = unsafe extern "system" fn(
 /// Instance-level functions load at `load()`; device-level
 /// ones load in `load_device()` after `vkCreateDevice`.
 pub(crate) struct VulkanLib {
+    // Never read: the library stays loaded for the whole process.
+    #[allow(dead_code)]
     pub(crate) dl_handle: *mut c_void,
     pub(crate) get_instance_proc_addr: PFN_vkGetInstanceProcAddr,
     pub(crate) create_instance: PFN_vkCreateInstance,
@@ -1044,8 +1048,4 @@ impl VulkanLib {
     pub(crate) fn dev<T: Copy>(&self, slot: &Option<T>, name: &'static str) -> GpuResult<T> {
         slot.ok_or(GpuError::SymbolMissing(name))
     }
-}
-
-pub(crate) fn null_ptr() -> *mut c_void {
-    ptr::null_mut()
 }

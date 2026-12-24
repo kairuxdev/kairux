@@ -19,7 +19,9 @@ use super::super::vulkan::loader::{GpuError, GpuResult, PFN_vkDestroyFramebuffer
 use super::super::vulkan::memory::GpuImage;
 use super::super::vulkan::pipeline::create_framebuffer;
 
+#[cfg(test)]
 pub(crate) const MAX_POOL_ENTRIES: usize = 4096;
+#[cfg(test)]
 pub(crate) const MAX_POOL_BYTES: usize = 256 * 1024 * 1024;
 /// Frames a retired target stays untouched (both
 /// frames-in-flight slots fence-waited by then).
@@ -58,6 +60,8 @@ pub(crate) enum TargetState {
 /// scratch, with its three framebuffer variants).
 pub(crate) struct PoolTarget {
     pub(crate) color: GpuImage,
+    // Never read: it owns the memory until it is dropped.
+    #[allow(dead_code)]
     pub(crate) depth: GpuImage,
     pub(crate) scratch: GpuImage,
     pub(crate) fb_clear: VkFramebuffer,
@@ -126,6 +130,7 @@ pub(crate) struct TargetPool {
 }
 
 impl TargetPool {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::with_limits(MAX_POOL_ENTRIES, MAX_POOL_BYTES)
     }
@@ -141,10 +146,6 @@ impl TargetPool {
             max_entries,
             max_bytes,
         }
-    }
-
-    pub(crate) fn max_bytes(&self) -> usize {
-        self.max_bytes
     }
 
     pub(crate) fn allocated(&self) -> u64 {

@@ -15,8 +15,6 @@
 //! this backend presents through the readback mirror until
 //! then, which diagnostics state explicitly.
 
-#![allow(dead_code)]
-
 mod budget;
 mod composition;
 mod creation;
@@ -7449,20 +7447,10 @@ impl GpuBackend {
         Ok(())
     }
 
-    fn present_render_pass(&self) -> VkRenderPass {
-        self.passes_present
-            .as_ref()
-            .map_or(self.passes_off.clear, |passes| passes.clear)
-    }
-
     fn present_pipeline_handle(&self) -> VkPipeline {
         self.present_pipeline
             .as_ref()
             .map_or(self.pipeline.pipeline, |pipe| pipe.pipeline)
-    }
-
-    fn present_targets(&self) -> (VkRenderPass, VkPipeline) {
-        (self.present_render_pass(), self.present_pipeline_handle())
     }
 
     /// Appends one clip-writer quad (NDC corners) and

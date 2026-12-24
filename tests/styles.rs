@@ -3,6 +3,10 @@
 //! events/focus/IME, theme context scoping, and invalidation
 //! after style/theme changes.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::find_button_point as find_point;
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, Runtime};
@@ -31,20 +35,6 @@ fn config_tall() -> AppConfig {
 
 fn key(name: &str) -> WidgetKey {
     WidgetKey::new("test-styles", name)
-}
-
-fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize, usize) {
-    let (width, height) = runtime.dimensions();
-    for y in 0..height {
-        for x in 0..width {
-            runtime.pointer_down(x, y);
-            if runtime.pressed_button() == Some(id) {
-                runtime.pointer_cancel();
-                return (x, y);
-            }
-        }
-    }
-    panic!("button {id:?} not found");
 }
 
 fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {

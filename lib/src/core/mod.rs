@@ -50,7 +50,7 @@ pub use view::{
     vertical_scroll,
 };
 
-pub(crate) use geometry::Axis;
+pub(crate) use geometry::{Axis, clean_length};
 pub(crate) use semantics::{SemanticsActionCall, semantics_id};
 pub(crate) use vector::PathVerb;
 pub(crate) use view::{Content, Flow, StackPosition, TextFieldContent, pack_len, unpack_len};

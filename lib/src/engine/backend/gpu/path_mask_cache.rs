@@ -27,6 +27,7 @@ use super::vulkan::ffi::*;
 use super::vulkan::memory::GpuImage;
 
 pub(crate) const MAX_MASKS: usize = 1024;
+#[cfg(test)]
 pub(crate) const MAX_MASK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Mask identity (see module docs). Callers must not insert
@@ -247,6 +248,7 @@ pub(crate) struct PathMaskCache {
 }
 
 impl PathMaskCache {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::with_limits(MAX_MASKS, MAX_MASK_BYTES)
     }
@@ -296,6 +298,7 @@ impl PathMaskCache {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn peek(&self, key: &MaskKey) -> bool {
         self.entries.contains_key(key)
     }

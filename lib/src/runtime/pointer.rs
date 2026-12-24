@@ -1071,10 +1071,8 @@ impl<A: Application> Runtime<A> {
         }
         let detector_keys = self.frame.detectors_at(x, y);
         let mut participants: Vec<Box<dyn gesture::GestureRecognizer>> = Vec::new();
-        if let Some(id) = pressed_button
-            && has_binding
-        {
-            participants.push(Box::new(gesture::AxisDragRecognizer::new(id)));
+        if pressed_button.is_some() && has_binding {
+            participants.push(Box::new(gesture::AxisDragRecognizer::new()));
         }
         if let Some(id) = pressed_button
             && !has_binding
@@ -1136,11 +1134,9 @@ impl<A: Application> Runtime<A> {
         self.sequences.insert(
             pointer,
             gesture::PointerSequence {
-                pointer,
                 device,
                 is_primary,
                 start: (x, y),
-                start_time_us: host_now,
                 last: (x, y),
                 arena: gesture::GestureArena::new(participants),
                 winner_counted: false,

@@ -4,11 +4,10 @@
 //! synchronous prepare-phase submit path, deferred
 //! retirement at the texture cache's 3-frame margin, a
 //! lazily created spatial color+depth target, and the
-//! minimal indexed-draw execution probe that proves the
-//! pieces together (upload -> draw -> depth -> readback).
+//! render of prepared 3D scenes into it.
 //!
-//! Infrastructure only: no production 3D renderer, camera,
-//! materials, or scene-walk live here. Ordinary 2D frames
+//! Camera, materials and scene walk live elsewhere.
+//! Ordinary 2D frames
 //! never touch this state (the target allocates lazily on
 //! first spatial use). CPU `MeshData` stays the resource
 //! authority; this module is its backend-owned GPU table.
@@ -101,17 +100,14 @@ impl SpatialMeshGpu {
 }
 
 /// Lazily created spatial render target bundle: color +
-/// depth images, render pass, framebuffer, probe pipeline
-/// and its layout. Recreated (old bundle retired) on
+/// depth images, render pass, framebuffer, pipelines
+/// and their layout. Recreated (old bundle retired) on
 /// resize; never allocated by ordinary 2D frames.
 pub(crate) struct SpatialTargetGpu {
-    #[allow(dead_code)]
     color: GpuImage,
-    #[allow(dead_code)]
     depth: GpuImage,
     framebuffer: VkFramebuffer,
     render_pass: VkRenderPass,
-    pipeline: VkPipeline,
     /// Production pipelines (KGA.4): back-face culling with
     /// front-face CW (positive viewport height flips NDC
     /// winding; det>=0 models) and CCW (det<0 reflections).
@@ -121,7 +117,6 @@ pub(crate) struct SpatialTargetGpu {
     width: u32,
     height: u32,
     depth_format: u32,
-    generation: u64,
     device: VkDevice,
     destroy_framebuffer: Option<super::vulkan::loader::PFN_vkDestroyFramebuffer>,
     destroy_render_pass: Option<super::vulkan::loader::PFN_vkDestroyRenderPass>,
@@ -140,12 +135,6 @@ impl Drop for SpatialTargetGpu {
                     destroy(self.device, self.framebuffer, ptr::null());
                 }
                 self.framebuffer = VK_NULL_HANDLE;
-            }
-            if !self.pipeline.is_null() {
-                if let Some(destroy) = self.destroy_pipeline {
-                    destroy(self.device, self.pipeline, ptr::null());
-                }
-                self.pipeline = VK_NULL_HANDLE;
             }
             if !self.pipeline_cw.is_null() {
                 if let Some(destroy) = self.destroy_pipeline {
@@ -210,7 +199,6 @@ pub(crate) struct SpatialGpuState {
     live_index_req: usize,
     retired_bytes: usize,
     uploads: u64,
-    target_generation: u64,
 }
 
 /// Retirement-backlog admission (pure): new uploads are
@@ -352,25 +340,6 @@ impl GpuBackend {
     pub(crate) fn spatial_release_mesh(&mut self, store: u64, id: MeshId) {
         if let Some(mesh) = self.spatial.meshes.remove(&SpatialMeshKey::new(store, id)) {
             self.spatial_retire_mesh(mesh);
-        }
-    }
-
-    /// Drops cache entries whose CPU mesh no longer
-    /// resolves or whose revision moved (replacement).
-    /// Bounded by the cache size; called by owners.
-    pub(crate) fn spatial_prune(&mut self, resources: &SpatialResources) {
-        let store = resources.store_id();
-        let stale: Vec<MeshId> = self
-            .spatial
-            .meshes
-            .iter()
-            .filter(|(key, gpu)| {
-                key.store == store && resources.revision_of(key.mesh) != Some(gpu.revision)
-            })
-            .map(|(key, _)| key.mesh)
-            .collect();
-        for id in &stale {
-            self.spatial_release_mesh(store, *id);
         }
     }
 
@@ -664,7 +633,6 @@ impl GpuBackend {
             return Ok(());
         }
         let built = self.spatial_create_target(width, height)?;
-        self.spatial.target_generation += 1;
         if let Some(old) = self.spatial.target.replace(Box::new(built)) {
             // Drain aged retirements before adding more
             // (bounded backlog, KRA.2 §8); the replaced
@@ -800,8 +768,8 @@ impl GpuBackend {
                     return Err(e);
                 }
             };
-            // One shared push-constant layout; three
-            // pipelines (probe + production front-face pair).
+            // One shared push-constant layout; one
+            // pipeline per front face.
             let push_range = VkPushConstantRange {
                 stage_flags: VK_SHADER_STAGE_VERTEX_BIT,
                 offset: 0,
@@ -830,7 +798,7 @@ impl GpuBackend {
                 }
                 return Err(e);
             }
-            // Create probe + production pipelines; on any
+            // Create both pipelines; on any
             // failure destroy what exists (reverse order).
             let cleanup = |extra: &[VkPipeline]| {
                 if let Some(d) = lib.destroy_pipeline {
@@ -848,19 +816,6 @@ impl GpuBackend {
                     d(ctx.device, render_pass, ptr::null());
                 }
             };
-            let pipeline = match self.spatial_create_pipeline(
-                ctx,
-                render_pass,
-                layout,
-                VK_FRONT_FACE_COUNTER_CLOCKWISE,
-                VK_CULL_MODE_NONE,
-            ) {
-                Ok(p) => p,
-                Err(e) => {
-                    cleanup(&[]);
-                    return Err(e);
-                }
-            };
             let pipeline_cw = match self.spatial_create_pipeline(
                 ctx,
                 render_pass,
@@ -870,7 +825,7 @@ impl GpuBackend {
             ) {
                 Ok(p) => p,
                 Err(e) => {
-                    cleanup(&[pipeline]);
+                    cleanup(&[]);
                     return Err(e);
                 }
             };
@@ -883,7 +838,7 @@ impl GpuBackend {
             ) {
                 Ok(p) => p,
                 Err(e) => {
-                    cleanup(&[pipeline, pipeline_cw]);
+                    cleanup(&[pipeline_cw]);
                     return Err(e);
                 }
             };
@@ -892,14 +847,12 @@ impl GpuBackend {
                 depth,
                 framebuffer,
                 render_pass,
-                pipeline,
                 pipeline_cw,
                 pipeline_ccw,
                 layout,
                 width,
                 height,
                 depth_format,
-                generation: self.spatial.target_generation + 1,
                 device: ctx.device,
                 destroy_framebuffer: lib.destroy_framebuffer,
                 destroy_render_pass: lib.destroy_render_pass,
@@ -912,8 +865,7 @@ impl GpuBackend {
     /// Spatial pipeline: position-only inputs (stride 12,
     /// `R32G32B32_SFLOAT` at 0), push-constant MVP+color,
     /// depth test LESS with writes, no blending (opaque).
-    /// Front-face/cull are parameters: the probe uses
-    /// CCW+NONE; production uses BACK culling with CW for
+    /// BACK culling; the front face is a parameter: CW for
     /// det>=0 models and CCW for reflections (positive
     /// viewport height flips NDC winding, KGA.4 §8/§17).
     /// Dynamic viewport/scissor so resizes do not rebuild.
@@ -1128,178 +1080,6 @@ impl GpuBackend {
         }
     }
 
-    /// The KGA.2 execution probe: ensures every draw's mesh
-    /// is uploaded, records indexed draws with per-draw MVP
-    /// push constants into the spatial target (depth test
-    /// LESS, clear depth 1.0), submits synchronously, and
-    /// optionally reads the color attachment back. Draws
-    /// whose mesh is empty are skipped; stale handles error
-    /// before any recording. Synchronous by design (probe
-    /// contract, same as staging uploads): production frame
-    /// integration belongs to KGA.4.
-    pub(crate) fn spatial_probe_render(
-        &mut self,
-        resources: &SpatialResources,
-        width: u32,
-        height: u32,
-        clear_color: [f32; 4],
-        draws: &[(MeshId, Mat4, [f32; 4])],
-        readback: bool,
-    ) -> GpuResult<Option<Vec<u8>>> {
-        for (id, _, _) in draws {
-            self.spatial_ensure_mesh(resources, *id)?;
-        }
-        self.spatial_ensure_target(width, height)?;
-        let readback_buffer: Option<GpuBuffer> = if readback {
-            let bytes = (width as usize)
-                .checked_mul(height as usize)
-                .and_then(|p| p.checked_mul(4))
-                .ok_or_else(|| GpuError::Unsupported("readback size overflow".to_string()))?;
-            if bytes > MAX_SPATIAL_UPLOAD_BYTES {
-                return Err(GpuError::Unsupported(
-                    "readback target over staging budget".to_string(),
-                ));
-            }
-            Some(GpuBuffer::create(
-                &self.ctx,
-                bytes as u64,
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            )?)
-        } else {
-            None
-        };
-        // SAFETY: target and meshes are current; writes are
-        // fenced by the render-pass dependencies plus the
-        // synchronous submit/wait below.
-        unsafe {
-            self.commands.wait_previous(&self.ctx)?;
-            self.commands.begin(&self.ctx)?;
-            let cmd = self.commands.buffer;
-            let lib = &self.ctx.lib;
-            let target = self.spatial.target.as_ref().expect("ensured above");
-            let clears = [
-                VkClearValue {
-                    color: VkClearColorValueF32 {
-                        float32: clear_color,
-                    },
-                },
-                depth_clear_value(1.0),
-            ];
-            let begin_info = VkRenderPassBeginInfo {
-                s_type: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-                p_next: ptr::null(),
-                render_pass: target.render_pass,
-                framebuffer: target.framebuffer,
-                render_area: VkRect2D {
-                    offset: VkOffset2D { x: 0, y: 0 },
-                    extent: VkExtent2D { width, height },
-                },
-                clear_value_count: clears.len() as u32,
-                p_clear_values: clears.as_ptr(),
-            };
-            lib.dev(&lib.cmd_begin_render_pass, "vkCmdBeginRenderPass")?(
-                cmd,
-                &begin_info,
-                VK_SUBPASS_CONTENTS_INLINE,
-            );
-            let viewport = VkViewport {
-                x: 0.0,
-                y: 0.0,
-                width: width as f32,
-                height: height as f32,
-                min_depth: 0.0,
-                max_depth: 1.0,
-            };
-            lib.dev(&lib.cmd_set_viewport, "vkCmdSetViewport")?(cmd, 0, 1, &viewport);
-            let scissor = VkRect2D {
-                offset: VkOffset2D { x: 0, y: 0 },
-                extent: VkExtent2D { width, height },
-            };
-            lib.dev(&lib.cmd_set_scissor, "vkCmdSetScissor")?(cmd, 0, 1, &scissor);
-            lib.dev(&lib.cmd_bind_pipeline, "vkCmdBindPipeline")?(
-                cmd,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                target.pipeline,
-            );
-            let push_constants = lib.dev(&lib.cmd_push_constants, "vkCmdPushConstants")?;
-            let bind_vertex = lib.dev(&lib.cmd_bind_vertex_buffers, "vkCmdBindVertexBuffers")?;
-            let bind_index = lib.dev(&lib.cmd_bind_index_buffer, "vkCmdBindIndexBuffer")?;
-            let draw_indexed = lib.dev(&lib.cmd_draw_indexed, "vkCmdDrawIndexed")?;
-            let store = resources.store_id();
-            for (id, mvp, color) in draws {
-                let key = SpatialMeshKey::new(store, *id);
-                let Some(gpu) = self.spatial.meshes.get(&key) else {
-                    continue; // empty mesh: documented skip
-                };
-                let mut push = [0f32; 20];
-                for c in 0..4 {
-                    let col = mvp.col(c);
-                    push[c * 4] = col.x;
-                    push[c * 4 + 1] = col.y;
-                    push[c * 4 + 2] = col.z;
-                    push[c * 4 + 3] = col.w;
-                }
-                push[16..20].copy_from_slice(color);
-                push_constants(
-                    cmd,
-                    target.layout,
-                    VK_SHADER_STAGE_VERTEX_BIT,
-                    0,
-                    SPATIAL_PUSH_BYTES as u32,
-                    push.as_ptr() as *const std::ffi::c_void,
-                );
-                let offsets: [u64; 1] = [0];
-                bind_vertex(cmd, 0, 1, &gpu.vertex.buffer, offsets.as_ptr());
-                bind_index(cmd, gpu.index.buffer, 0, VK_INDEX_TYPE_UINT32);
-                draw_indexed(cmd, gpu.index_count, 1, 0, 0, 0);
-            }
-            lib.dev(&lib.cmd_end_render_pass, "vkCmdEndRenderPass")?(cmd);
-            if let Some(buffer) = &readback_buffer {
-                let copy = VkBufferImageCopy {
-                    buffer_offset: 0,
-                    buffer_row_length: 0,
-                    buffer_image_height: 0,
-                    image_subresource: VkImageSubresourceLayers {
-                        aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
-                        mip_level: 0,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    },
-                    image_offset: VkOffset3D { x: 0, y: 0, z: 0 },
-                    image_extent: VkExtent3D {
-                        width,
-                        height,
-                        depth: 1,
-                    },
-                };
-                lib.dev(&lib.cmd_copy_image_to_buffer, "vkCmdCopyImageToBuffer")?(
-                    cmd,
-                    target.color.image,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    buffer.buffer,
-                    1,
-                    &copy,
-                );
-            }
-            self.commands.submit(&self.ctx)?;
-            self.commands.wait_previous(&self.ctx)?;
-        }
-        let pixels = match readback_buffer {
-            Some(mut buffer) => {
-                let mapped = buffer.map(&self.ctx)?;
-                let len = buffer.size as usize;
-                // SAFETY: completion fenced above; whole
-                // allocation readable host-side.
-                let out = unsafe { std::slice::from_raw_parts(mapped, len) }.to_vec();
-                buffer.unmap(&self.ctx);
-                Some(out)
-            }
-            None => None,
-        };
-        Ok(pixels)
-    }
-
     /// Production spatial render (KGA.4): consumes a
     /// prepared packet + derived camera, draws eligible
     /// instances from the revision-keyed GPU cache with
@@ -1308,7 +1088,7 @@ impl GpuBackend {
     /// picking keeps exact transforms separately). Face
     /// policy: positive viewport height, front CW for
     /// det>=0 models, CCW for reflections, BACK culling.
-    /// Synchronous fence contract as the probe (KGA.5 owns
+    /// Synchronous fence contract (KGA.5 owns
     /// async frame slots). Uploads are capped per call.
     pub(crate) fn spatial_render_production(
         &mut self,
@@ -1582,7 +1362,7 @@ mod tests {
     use super::*;
     use crate::SpatialScene;
     use crate::core::mesh::fixtures;
-    use crate::core::spatial::{Affine3D, Vec3, look_at_rh, perspective_rh};
+    use crate::core::spatial::{Affine3D, Vec3};
 
     fn strict() -> bool {
         std::env::var("KAIRUX_STRICT_GPU").is_ok_and(|v| v != "0")
@@ -1595,16 +1375,10 @@ mod tests {
                 if strict() {
                     panic!("KAIRUX_STRICT_GPU=1 requires Vulkan: {e}");
                 }
-                eprintln!("SKIP spatial probe (no Vulkan device): {e}");
+                eprintln!("SKIP spatial test (no Vulkan device): {e}");
                 None
             }
         }
-    }
-
-    fn test_mvp() -> Mat4 {
-        let view = look_at_rh(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::UNIT_Y).unwrap();
-        let proj = perspective_rh(1.0, 1.0, 0.1, 100.0).unwrap();
-        proj * view
     }
 
     #[test]
@@ -1650,74 +1424,16 @@ mod tests {
     }
 
     #[test]
-    fn spatial_probe_draws_with_depth_and_reads_back() {
-        use std::time::Instant;
+    fn meshes_and_targets_are_reused_replaced_and_retired() {
         let Some(mut backend) = backend_or_skip() else {
             return;
         };
         let mut resources = SpatialResources::new();
         let cube = resources.insert(fixtures::cube()).unwrap();
         let tri = resources.insert(fixtures::triangle()).unwrap();
-        let mvp = test_mvp();
-
-        let t0 = Instant::now();
-        backend
-            .spatial_probe_render(
-                &resources,
-                64,
-                64,
-                [0.0, 0.0, 0.0, 1.0],
-                &[
-                    (tri, mvp, [0.0, 1.0, 0.0, 1.0]),  // far (z=0)
-                    (cube, mvp, [1.0, 0.0, 0.0, 1.0]), // near cube
-                ],
-                true,
-            )
-            .unwrap();
-        eprintln!("probe first render+upload: {:?}", t0.elapsed());
-
-        // Center pixel must be the near cube's red.
-        let px = backend
-            .spatial_probe_render(
-                &resources,
-                64,
-                64,
-                [0.0, 0.0, 0.0, 1.0],
-                &[
-                    (tri, mvp, [0.0, 1.0, 0.0, 1.0]),
-                    (cube, mvp, [1.0, 0.0, 0.0, 1.0]),
-                ],
-                true,
-            )
-            .unwrap()
-            .unwrap();
-        let center = (32 * 64 + 32) * 4;
-        assert_eq!(
-            &px[center..center + 4],
-            &[255, 0, 0, 255],
-            "near geometry wins"
-        );
-
-        // Reversed draw order: same depth result.
-        let px2 = backend
-            .spatial_probe_render(
-                &resources,
-                64,
-                64,
-                [0.0, 0.0, 0.0, 1.0],
-                &[
-                    (cube, mvp, [1.0, 0.0, 0.0, 1.0]),
-                    (tri, mvp, [0.0, 1.0, 0.0, 1.0]),
-                ],
-                true,
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            &px2[center..center + 4],
-            &[255, 0, 0, 255],
-            "order independent"
-        );
+        backend.spatial_ensure_mesh(&resources, cube).unwrap();
+        backend.spatial_ensure_mesh(&resources, tri).unwrap();
+        backend.spatial_ensure_target(64, 64).unwrap();
 
         let d = backend.spatial_diagnostics();
         eprintln!("spatial diagnostics: {d:?}");

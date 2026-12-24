@@ -543,7 +543,6 @@ fn parse_if(cur: &mut Cursor) -> PResult<Child> {
         cond: collect_stream(&cond_trees),
         then_body,
         else_body,
-        span,
     })
 }
 

@@ -3,6 +3,10 @@
 //! coherence, factory resource lifecycle, context refresh, a real
 //! loopback service round trip and repeated-cycle stability.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::{node, node_prefix};
 use kairux::prelude::*;
 use kairux::{SemanticsAction, SemanticsNode};
 use std::io::{BufRead, BufReader, Write};
@@ -14,33 +18,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 fn runtime<A: Application>(app: A) -> Runtime<A> {
-    Runtime::new(
-        "width = 640\nheight = 900\ntheme = light\nfont = roboto\nbackend = cpu"
-            .parse()
-            .unwrap(),
-        app,
-    )
-    .unwrap()
-}
-
-fn node<A: Application>(rt: &Runtime<A>, label: &str) -> SemanticsNode {
-    rt.semantics_tree()
-        .iter()
-        .find(|n| n.label.as_deref() == Some(label))
-        .unwrap_or_else(|| panic!("missing {label}"))
-        .clone()
-}
-
-fn node_prefix<A: Application>(rt: &Runtime<A>, prefix: &str) -> SemanticsNode {
-    rt.semantics_tree()
-        .iter()
-        .find(|n| {
-            n.label
-                .as_deref()
-                .is_some_and(|label| label.starts_with(prefix))
-        })
-        .unwrap_or_else(|| panic!("missing node with prefix {prefix}"))
-        .clone()
+    common::runtime(app, 640, 900)
 }
 
 fn activate<A: Application>(rt: &mut Runtime<A>, target: &SemanticsNode) {

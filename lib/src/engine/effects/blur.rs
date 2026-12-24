@@ -152,7 +152,7 @@ impl BlurScratch {
     /// invalidation), never per frame, so no oscillation.
     pub(crate) fn trim(&mut self) {
         // Mutated only on x86_64 (planar fields are cfg-gated).
-        #[allow(unused_mut)]
+
         let mut total: usize = self.aos.capacity() * size_of::<[f32; 4]>();
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         {

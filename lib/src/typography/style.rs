@@ -126,7 +126,6 @@ impl TextStyle {
     /// Style with the system text scale applied. `line_height`
     /// is a multiplier over the size, so it scales by itself.
     // The typography test binary includes this module without the engine.
-    #[allow(dead_code)]
     pub(crate) fn scaled(mut self, scale: f32) -> Self {
         if self.scales_with_system {
             self.size *= scale;

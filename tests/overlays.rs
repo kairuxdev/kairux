@@ -3,6 +3,10 @@
 //! dialog open (repositioning + fresh hit areas), plus
 //! Skeleton/CircularProgress rendering.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::activate;
 use kairux::app::{AppConfig, Application};
 use kairux::material::MaterialTheme;
 use kairux::runtime::{Event, Runtime};
@@ -11,7 +15,7 @@ use kairux::widgets::{
     ComponentVariant, Dialog, DialogAction, IconGlyph, Skeleton, Text, Toast, WidgetKey,
     overlay_host,
 };
-use kairux::{ButtonId, Color, Frame, SemanticsAction, View};
+use kairux::{ButtonId, Color, Frame, View};
 
 const OPEN_ID: ButtonId = ButtonId(1);
 const BARRIER_ID: ButtonId = ButtonId(2);
@@ -154,25 +158,6 @@ fn config(width: usize, height: usize) -> AppConfig {
 
 fn runtime(width: usize, height: usize) -> Runtime<OverlayApp> {
     Runtime::new(config(width, height), OverlayApp).unwrap()
-}
-
-fn activate<A: Application>(rt: &mut Runtime<A>, label: &str) -> bool {
-    let node = rt
-        .semantics_tree()
-        .iter()
-        .filter(|node| node.label.as_deref() == Some(label))
-        .find(|node| node.button_id.is_some())
-        .or_else(|| {
-            rt.semantics_tree()
-                .iter()
-                .find(|node| node.label.as_deref() == Some(label))
-        })
-        .unwrap_or_else(|| panic!("missing node {label}"))
-        .clone();
-    let result = rt.perform_semantics_action(node.id, SemanticsAction::Activate);
-    rt.flush().unwrap();
-    rt.render().unwrap();
-    result
 }
 
 fn state(rt: &Runtime<OverlayApp>) -> &DemoState {

@@ -3,8 +3,11 @@
 //! metrics notification dedupe, fixed-extent virtualization counts
 //! and structural anchoring.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::{touch::down, touch::move_to, touch::up, wheel};
 use kairux::prelude::*;
-use kairux::runtime::{Event, PointerButton, PointerDevice, PointerId};
 use kairux::widgets::{
     ScrollBar, ScrollController, ScrollView, VerticalScroll, VirtualList, VirtualListState,
 };
@@ -18,55 +21,6 @@ fn config() -> AppConfig {
     "width = 480\nheight = 640\ntheme = light\nfont = roboto\nbackend = cpu"
         .parse()
         .unwrap()
-}
-
-fn down(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerDown {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId(pointer),
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn move_to(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerMove {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId(pointer),
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn up(rt: &mut Runtime<impl Application>, pointer: u32, x: usize, y: usize, t: u64) {
-    rt.dispatch(Event::PointerUp {
-        button: PointerButton::Primary,
-        x,
-        y,
-        pointer: PointerId(pointer),
-        device: PointerDevice::Touch,
-        time_us: t,
-        modifiers: KeyModifiers::default(),
-    })
-    .unwrap();
-}
-
-fn wheel(rt: &mut Runtime<impl Application>, x: usize, y: usize, dy: isize, dx: isize) {
-    rt.dispatch(Event::Scroll {
-        x,
-        y,
-        delta: dy,
-        horizontal_delta: dx,
-    })
-    .unwrap();
 }
 
 fn tall_rows(count: usize) -> View {

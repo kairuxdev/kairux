@@ -16,7 +16,7 @@
 //! surface/swapchain types (native presentation is a later
 //! milestone; see the phase report).
 
-#![allow(non_camel_case_types, dead_code)]
+#![allow(non_camel_case_types)]
 
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -57,11 +57,7 @@ pub(crate) const VK_FALSE: VkBool32 = 0;
 pub(crate) const VK_SUCCESS: VkResult = 0;
 pub(crate) const VK_ERROR_OUT_OF_HOST_MEMORY: VkResult = -1;
 pub(crate) const VK_ERROR_OUT_OF_DEVICE_MEMORY: VkResult = -2;
-pub(crate) const VK_ERROR_INITIALIZATION_FAILED: VkResult = -3;
 pub(crate) const VK_ERROR_DEVICE_LOST: VkResult = -4;
-pub(crate) const VK_ERROR_FORMAT_NOT_SUPPORTED: VkResult = -11;
-pub(crate) const VK_ERROR_EXTENSION_NOT_PRESENT: VkResult = -7;
-pub(crate) const VK_ERROR_LAYER_NOT_PRESENT: VkResult = -6;
 pub(crate) const VK_TIMEOUT: u64 = u64::MAX; // indefinite wait
 
 // VkStructureType values (vulkan_core.h).
@@ -96,8 +92,6 @@ pub(crate) const VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO: c_int = 43;
 pub(crate) const VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO: c_int = 11;
 pub(crate) const VK_QUERY_TYPE_TIMESTAMP: u32 = 2;
 pub(crate) const VK_QUERY_RESULT_64_BIT: VkFlags = 0x0000_0001;
-pub(crate) const VK_QUERY_RESULT_WAIT_BIT: VkFlags = 0x0000_0002;
-pub(crate) const VK_QUERY_RESULT_WITH_AVAILABILITY_BIT: VkFlags = 0x0000_0004;
 pub(crate) const VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT: VkFlags = 0x0000_0001;
 pub(crate) const VK_TIMEOUT_RESULT: VkResult = 2;
 pub(crate) const VK_SUBOPTIMAL_KHR_RESULT: VkResult = 1000001003;
@@ -122,7 +116,6 @@ pub(crate) const VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR: VkFlags = 0x1;
 pub(crate) const VK_FORMAT_B8G8R8A8_UNORM: u32 = 44;
 pub(crate) const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
 pub(crate) const VK_FORMAT_B8G8R8A8_SRGB: u32 = 50;
-pub(crate) const VK_FILTER_LINEAR: u32 = 1;
 pub(crate) const VK_FILTER_NEAREST: u32 = 0;
 pub(crate) const VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE: u32 = 2;
 pub(crate) const VK_SAMPLER_MIPMAP_MODE_LINEAR: u32 = 1;
@@ -150,13 +143,9 @@ pub(crate) const VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL: u32 = 4;
 pub(crate) const VK_IMAGE_ASPECT_DEPTH_BIT: VkFlags = 0x0000_0002;
 pub(crate) const VK_IMAGE_ASPECT_STENCIL_BIT: VkFlags = 0x0000_0004;
 pub(crate) const VK_STENCIL_OP_KEEP: u32 = 0;
-pub(crate) const VK_STENCIL_OP_REPLACE: u32 = 2;
 pub(crate) const VK_STENCIL_OP_INCREMENT_AND_CLAMP: u32 = 3;
 pub(crate) const VK_STENCIL_OP_DECREMENT_AND_CLAMP: u32 = 4;
-pub(crate) const VK_COMPARE_OP_NEVER: u32 = 0;
-pub(crate) const VK_COMPARE_OP_EQUAL: u32 = 2;
 pub(crate) const VK_COMPARE_OP_LESS_OR_EQUAL: u32 = 3;
-pub(crate) const VK_COMPARE_OP_GREATER_OR_EQUAL: u32 = 6;
 pub(crate) const VK_STENCIL_FACE_FRONT_AND_BACK_BIT: VkFlags = 0x3;
 pub(crate) const VK_COMPARE_OP_ALWAYS: u32 = 7;
 pub(crate) const VK_DYNAMIC_STATE_STENCIL_REFERENCE: u32 = 8;
@@ -170,7 +159,6 @@ pub(crate) const VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: u32 = 5;
 pub(crate) const VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: u32 = 1000001002;
 pub(crate) const VK_QUEUE_FAMILY_IGNORED: u32 = 0xFFFF_FFFF;
 
-pub(crate) const VK_FORMAT_UNDEFINED: u32 = 0;
 pub(crate) const VK_FORMAT_R8G8B8A8_UNORM: u32 = 37;
 pub(crate) const VK_FORMAT_R32G32_SFLOAT: u32 = 103;
 pub(crate) const VK_FORMAT_R8_UNORM: u32 = 9;
@@ -245,7 +233,6 @@ pub(crate) const VK_SHADER_STAGE_FRAGMENT_BIT: VkFlags = 0x0000_0010;
 pub(crate) const VK_DYNAMIC_STATE_VIEWPORT: u32 = 0;
 pub(crate) const VK_DYNAMIC_STATE_SCISSOR: u32 = 1;
 pub(crate) const VK_VERTEX_INPUT_RATE_VERTEX: u32 = 0;
-pub(crate) const VK_INDEX_TYPE_UINT16: u32 = 0;
 pub(crate) const VK_INDEX_TYPE_UINT32: u32 = 1;
 pub(crate) const VK_PIPELINE_BIND_POINT_GRAPHICS: u32 = 0;
 pub(crate) const VK_PIPELINE_BIND_POINT_COMPUTE: u32 = 1;
@@ -887,7 +874,6 @@ pub(crate) struct VkLayerProperties {
 /// validation capture; handle is a non-dispatchable u64).
 pub(crate) type VkDebugUtilsMessengerEXT = u64;
 pub(crate) const VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT: c_int = 1_000_128_004;
-pub(crate) const VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT: u32 = 0x0000_0001;
 pub(crate) const VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT: u32 = 0x0000_0010;
 pub(crate) const VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT: u32 = 0x0000_0100;
 pub(crate) const VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT: u32 = 0x0000_1000;

@@ -1,6 +1,10 @@
 //! Phase 8.7.2: TextEditingController, selection, and
 //! UTF-8/UTF-16 conversions. Offsets are bytes on `char` boundaries.
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::find_button_point as find_point;
 use kairux::app::{AppConfig, Application};
 use kairux::editing::{
     EditError, TextEditingController, clamp_to_boundary, is_valid_offset, scalar_count,
@@ -460,20 +464,6 @@ impl Application for EditorsApp {
             _ => {}
         }
     }
-}
-
-fn find_point<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) -> (usize, usize) {
-    let (width, height) = runtime.dimensions();
-    for y in 0..height {
-        for x in 0..width {
-            runtime.pointer_down(x, y);
-            if runtime.pressed_button() == Some(id) {
-                runtime.pointer_cancel();
-                return (x, y);
-            }
-        }
-    }
-    panic!("button {id:?} not found");
 }
 
 fn click<A: Application>(runtime: &mut Runtime<A>, id: ButtonId) {
