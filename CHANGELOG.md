@@ -7,18 +7,28 @@ in `release.toml`.
 
 ## [Unreleased]
 
-- `Slider` can follow the theme with `themed()` or
-  `themed_with(..)`, and `themed: true` in `ui!`. Without them it
-  keeps its fixed colors, made for light backgrounds.
-- The panels of `Dialog` and `Select` paint the `elevated` color
-  of their theme. They had no background, so what was under them
-  showed through.
-- Error texts of `TextField`, `Select` and `SegmentedControl` use
-  the new `error` color of the theme, light on dark themes. It
-  was one dark red for all.
-- Breaking: `ColorScheme` has the new field `error`.
-- `ui!` no longer causes `clippy::unnecessary_cast` warnings in
-  apps when a size is already a `usize` or an `f32`.
+Changes since 0.0.5. The steps to update an app are in
+[Migrating from 0.0.5](docs/modernization/api-migration.md#migrating-from-005).
+
+### Breaking changes
+- `Scaffold::app_bar` is now `Scaffold::appbar`, and the height of
+  a bar is its total height. See "App bar" below.
+- `Scaffold::new_ctx` is gone. Use
+  `Scaffold::empty().child_ctx(ctx, body)`.
+- `ColorScheme` has the new field `error`.
+- `RgbImage` is `Clone` and no longer `Copy`. Cloning one copies no
+  pixels.
+- `BuildContext::request_spatial`, `spatial_preview`
+  and `set_spatial_preview`, `Frame::execute_spatial_request`
+  and the `SpatialRenderRequest`, `SpatialRenderOutcome` and
+  `SpatialRenderStats` types are gone. Use `SpatialView`.
+  `SpatialInstance`, `PreparedInstance` and `SceneGenerations`
+  have a new field, and `SceneError` two new variants.
+- `SemanticsDesc`, `SemanticsNode`, `TextStyle`, `ViewportInfo` and
+  `DiagnosticsInfo` have new public fields, and `AccessibilityRole`
+  and `SemanticsAction` new variants.
+
+### 3D scenes
 - `SpatialView` draws a 3D scene as a widget of the interface.
   It takes its size from the layout, is drawn at the density of
   the window with smooth edges, and clips, scrolls, fades and
@@ -35,15 +45,67 @@ in `release.toml`.
   (`unlit`). It follows the metal and roughness model of glTF.
 - The instances of a mesh are drawn by one command, and 3D
   scenes far from the origin are drawn without shaking.
-- Breaking: `BuildContext::request_spatial`, `spatial_preview`
-  and `set_spatial_preview`, `Frame::execute_spatial_request`
-  and the `SpatialRenderRequest`, `SpatialRenderOutcome` and
-  `SpatialRenderStats` types are gone. Use `SpatialView`.
-  `SpatialInstance`, `PreparedInstance` and `SceneGenerations`
-  have a new field, and `SceneError` two new variants.
 - The GPU frees the meshes of a dropped `SpatialResources`.
-- Text over other text no longer issues invalid Vulkan calls,
-  which some drivers may draw wrong.
+
+### Theme and widgets
+- `Slider` can follow the theme with `themed()` or
+  `themed_with(..)`, and `themed: true` in `ui!`. Without them it
+  keeps its fixed colors, made for light backgrounds.
+- The panels of `Dialog` and `Select` paint the `elevated` color
+  of their theme. They had no background, so what was under them
+  showed through.
+- Error texts of `TextField`, `Select` and `SegmentedControl` use
+  the new `error` color of the theme, light on dark themes. It
+  was one dark red for all.
+- `TextField` is at least 200 logical pixels wide unless the
+  available space is narrower. `ComponentStyle::min_width`
+  changes the minimum. Fields that relied on shrinking to
+  their content are now wider.
+
+### App bar
+- `Scaffold::app_bar(widget)` is now `Scaffold::appbar(bar)`, which
+  accepts an `AppBar` or any built view.
+- Slots in `ui!`/`app!` take components as written in a children
+  block, with only the wanted properties: `appbar: AppBar {
+  background: Colors::RED, title: Text("hi") }`,
+  `body: Center(Text("hi"))`.
+- Inside a `Scaffold` the bar is 56 px tall in total, or exactly its
+  optional `height`; the 14 px side margins (or `padding`) do not add
+  to it. Before, `height` excluded 28 px of padding.
+- The bar background covers the whole strip and defaults to the
+  theme's, and a plain title follows the theme's text color.
+- `AppBar::simple` and `AppBar::custom` constructors.
+
+### Apps and `ui!`
+- `Application::on_init` prepares an app before its first build,
+  with `run_async`, `launch_async` or `App::run_async`.
+- `AppConfig::initial_route` and the `initial_route` setting.
+- `Colors` has named colors.
+- `RgbImage::new_shared` makes an image from pixels owned by the
+  app.
+- `CustomPaint::fingerprint` lets frames with a custom painter be
+  reused while its values do not change.
+- `ui!` no longer causes `clippy::unnecessary_cast` warnings in
+  apps when a size is already a `usize` or an `f32`.
+- An `app.rs` that declares only `fn app() -> impl Application`
+  builds for Android. It needed a type named `App` before.
+- A finger that starts to scroll over a text field no longer
+  focuses it, so the keyboard stays closed and the Back key goes
+  back. A tap or a selection drag still focuses.
+
+### Wayland on Linux
+- Native Wayland windows, chosen automatically: Vulkan or
+  shared-memory presentation, fractional scaling, keyboard layouts
+  with accents and key repeat, wheel and touchpad scrolling, touch,
+  cursors, clipboard and input-method composition. Drawing follows
+  the compositor, so hidden windows stop drawing.
+- `libwayland-client` and `libxkbcommon` load at run time; nothing new
+  is needed to build. Without them, or where the desktop draws no
+  title bar for the window (GNOME), the X11 host is used.
+  `KAIRUX_LINUX_BACKEND=wayland|x11` forces one.
+- `NativeSurface::wayland` for custom hosts.
+
+### Text and fonts
 - CFF (`OTTO`) fonts and collections: Korean now renders
   with the Noto CJK fonts that Android and Linux ship.
   System discovery also reads `.otf` and `.otc` files.
@@ -55,10 +117,6 @@ in `release.toml`.
   tones, flags, keycaps and joined families, from `COLR` and
   `CBDT` fonts such as those of Android and Linux.
   `Glyph::color` returns the pixels of a color glyph.
-- Drawing a glyph for the first time is several times faster.
-- Glyphs start at the side bearing that the font states.
-- Text with fallback fonts inside a layer uses the right font
-  on the CPU renderer.
 - Devanagari (Hindi, Marathi, Nepali, Sanskrit) is shaped by
   syllable: conjuncts, reph, half forms, the short i and
   joiners now follow the font's rules.
@@ -78,16 +136,97 @@ in `release.toml`.
   where the line breaks. They were always drawn before.
 - Letter spacing no longer separates marks from their letter,
   nor letters that touch in Arabic and Devanagari.
+- Glyphs start at the side bearing that the font states.
+- Text with fallback fonts inside a layer uses the right font
+  on the CPU renderer.
+- System fonts with only a few Han ideographs no longer
+  replace single characters inside Chinese or Japanese text.
+- Drawing a glyph for the first time is several times faster.
+
+### System text scale
+- `Runtime::set_text_scale` / `Frame::set_text_scale` scale all
+  view text, including explicit sizes, consistently in measurement
+  and painting (`0.5..=4.0`). Builders read it through
+  `BuildContext::text_scale` and `ViewportInfo::text_scale`.
+- `TextStyle::scales_with_system(false)` opts out; avatar initials
+  do. The new public field requires `..Default::default()` in
+  exhaustive `TextStyle`, `ViewportInfo` and `DiagnosticsInfo`
+  literals.
+- Android reports `Configuration.fontScale` at startup and on
+  change (the manifest now declares `fontScale`). Linux reads
+  `KAIRUX_TEXT_SCALE` once at startup.
+- Fixed: Android dropped the dark appearance and reduced-motion
+  preferences reported before the first surface existed, and did not
+  repaint when a preference changed while the app was idle.
+- Fixed: trailing spaces counted when choosing a word break but
+  not in the measured width, so painting could wrap into more lines
+  than were measured and overlap the next view. Some lines now hold
+  one more word.
+
+### Accessibility tree and Android bridge
+- The node TalkBack is reading is outlined on Android, where the system
+  cannot draw over the window. Other hosts can request it with
+  `Runtime::set_accessibility_focus`.
+- `SemanticsNode` gained `parent`, `visible_bounds`, `range`, `live`,
+  `modal`, `focused`, `blocked`, `merged` and `scroll`;
+  `SemanticsDesc` gained `range`, `live` and `modal`. Exhaustive
+  `SemanticsDesc` literals need `..Default::default()`;
+  `SemanticsNode` literals must list the new fields.
+- New roles `RadioGroup`, `Radio`, `ProgressBar` and `ScrollArea`.
+  Radio options and progress indicators, previously silent, are now
+  described; both accept `semantics_label`.
+- Pressable views without a label take their name from their text,
+  and that text is flagged `merged` so it is not read twice.
+- `SemanticsAction::ScrollTo` works, including nested containers;
+  `ScrollForward`/`ScrollBackward` page a `ScrollArea`.
+  `Runtime::set_accessibility_active` also collects content scrolled
+  out of view.
+- Virtual list rows keep their semantics identity while scrolling.
+- Android: rewritten TalkBack bridge with real hierarchy, stable
+  virtual ids, accessibility focus, explore-by-touch, change events,
+  real slider ranges and working `ACTION_SET_PROGRESS`. Bounds now
+  include the status-bar offset.
+- Fixed: on Android the first frames were drawn under the status bar
+  until the next resize.
+- Gallery: system Back returns to the overview, and button rows wrap
+  instead of being cut off at large text scales.
+
+### Rendering
+- Fixed: `outline` without a background was never drawn, so unchecked
+  checkboxes and radio buttons had no visible box.
+- Fixed: a change inside scrolled content repainted the wrong area,
+  and pressing a button or removing a background could leave old
+  pixels behind.
+- Fixed: stretched buttons showed the border and shadow of a smaller
+  box inside them, and their shadow was cut at the corners.
+- Fixed: labels of disabled filled buttons, and the text of a
+  `Select`, were unreadable over their fill.
+- Fixed (GPU, since 0.0.3): when two separate areas changed in one
+  frame, content between them was erased until the next full repaint.
+- Fixed (CPU): scrolling at densities other than 1 could leave stale
+  rows, because the repainted area mixed physical and logical pixels.
+- The CPU path-mask cache evicts in constant time and never evicts
+  masks used in the current frame.
+- Text over other text no longer issues invalid Vulkan calls,
+  which some drivers may draw wrong.
 - The Vulkan renderer no longer erases part of a letter where
   the next one, or another text, overlaps it.
 - The Vulkan renderer draws every image of a frame; only the
   first one appeared in the right place before.
-- System fonts with only a few Han ideographs no longer
-  replace single characters inside Chinese or Japanese text.
-- `TextField` is at least 200 logical pixels wide unless the
-  available space is narrower. `ComponentStyle::min_width`
-  changes the minimum. Fields that relied on shrinking to
-  their content are now wider.
+- Fixed (GPU): a new image could show the pixels of one that was
+  already gone.
+- Fixed: X11 windows flashed while they were resized.
+- Fixed: X11 mouse cursors had wrong shapes.
+- `DiagnosticsInfo::image_upscale_warnings` counts the images drawn
+  larger than their pixels allow (CPU).
+- Fixed a panic, and possible wrong pixels, when the Vulkan pool of
+  layer textures evicted one: the others changed their index. On
+  Android the app went on drawing without its accessibility tree
+  and Back key.
+- Fixed: cached layers could fill the Vulkan pool of layer textures,
+  and `Auto` then stayed on the CPU renderer until the app closed.
+  The cache now uses half of that memory at most.
+- On Android a panic writes its message to logcat.
 
 ## [0.0.5] — 2026-12-21
 
@@ -204,103 +343,10 @@ Source-breaking changes requiring migration:
 - `PickBudgets` gained `max_t`; use the camera-derived
   per-ray range for far-plane consistency.
 
-## [Unreleased]
+## Development notes distributed with 0.0.3
 
-Work since the distributed revision
-(`31c1440c10a6d43626f122920443e26a5c7390d2`, SDK 0.0.2).
-This section is not a release; do not depend on its
-contents until the distribution pin is advanced.
-
-### Declarative AppBar (breaking after 0.0.5)
-- `Scaffold::app_bar(widget)` is now `Scaffold::appbar(bar)`, which
-  accepts an `AppBar` or any built view.
-- Slots in `ui!`/`app!` take components as written in a children
-  block, with only the wanted properties: `appbar: AppBar {
-  background: Colors::RED, title: Text("hi") }`,
-  `body: Center(Text("hi"))`.
-- Inside a `Scaffold` the bar is 56 px tall in total, or exactly its
-  optional `height`; the 14 px side margins (or `padding`) do not add
-  to it. Before, `height` excluded 28 px of padding.
-- The bar background covers the whole strip and defaults to the
-  theme's, and a plain title follows the theme's text color.
-- `AppBar::simple` and `AppBar::custom` constructors.
-
-### Wayland on Linux
-- Native Wayland windows, chosen automatically: Vulkan or
-  shared-memory presentation, fractional scaling, keyboard layouts
-  with accents and key repeat, wheel and touchpad scrolling, touch,
-  cursors, clipboard and input-method composition. Drawing follows
-  the compositor, so hidden windows stop drawing.
-- `libwayland-client` and `libxkbcommon` load at run time; nothing new
-  is needed to build. Without them, or where the desktop draws no
-  title bar for the window (GNOME), the X11 host is used.
-  `KAIRUX_LINUX_BACKEND=wayland|x11` forces one.
-- `NativeSurface::wayland` for custom hosts.
-
-### Rendering
-- Fixed: `outline` without a background was never drawn, so unchecked
-  checkboxes and radio buttons had no visible box.
-- Fixed: a change inside scrolled content repainted the wrong area,
-  and pressing a button or removing a background could leave old
-  pixels behind.
-- Fixed: stretched buttons showed the border and shadow of a smaller
-  box inside them, and their shadow was cut at the corners.
-- Fixed: labels of disabled filled buttons, and the text of a
-  `Select`, were unreadable over their fill.
-- Fixed (GPU, since 0.0.3): when two separate areas changed in one
-  frame, content between them was erased until the next full repaint.
-- Fixed (CPU): scrolling at densities other than 1 could leave stale
-  rows, because the repainted area mixed physical and logical pixels.
-- The CPU path-mask cache evicts in constant time and never evicts
-  masks used in the current frame.
-
-### Accessibility tree and Android bridge
-- The node TalkBack is reading is outlined on Android, where the system
-  cannot draw over the window. Other hosts can request it with
-  `Runtime::set_accessibility_focus`.
-- `SemanticsNode` gained `parent`, `visible_bounds`, `range`, `live`,
-  `modal`, `focused`, `blocked`, `merged` and `scroll`;
-  `SemanticsDesc` gained `range`, `live` and `modal`. Exhaustive
-  `SemanticsDesc` literals need `..Default::default()`;
-  `SemanticsNode` literals must list the new fields.
-- New roles `RadioGroup`, `Radio`, `ProgressBar` and `ScrollArea`.
-  Radio options and progress indicators, previously silent, are now
-  described; both accept `semantics_label`.
-- Pressable views without a label take their name from their text,
-  and that text is flagged `merged` so it is not read twice.
-- `SemanticsAction::ScrollTo` works, including nested containers;
-  `ScrollForward`/`ScrollBackward` page a `ScrollArea`.
-  `Runtime::set_accessibility_active` also collects content scrolled
-  out of view.
-- Virtual list rows keep their semantics identity while scrolling.
-- Android: rewritten TalkBack bridge with real hierarchy, stable
-  virtual ids, accessibility focus, explore-by-touch, change events,
-  real slider ranges and working `ACTION_SET_PROGRESS`. Bounds now
-  include the status-bar offset.
-- Fixed: on Android the first frames were drawn under the status bar
-  until the next resize.
-- Gallery: system Back returns to the overview, and button rows wrap
-  instead of being cut off at large text scales.
-
-### System text scale
-- `Runtime::set_text_scale` / `Frame::set_text_scale` scale all
-  view text, including explicit sizes, consistently in measurement
-  and painting (`0.5..=4.0`). Builders read it through
-  `BuildContext::text_scale` and `ViewportInfo::text_scale`.
-- `TextStyle::scales_with_system(false)` opts out; avatar initials
-  do. The new public field requires `..Default::default()` in
-  exhaustive `TextStyle`, `ViewportInfo` and `DiagnosticsInfo`
-  literals.
-- Android reports `Configuration.fontScale` at startup and on
-  change (the manifest now declares `fontScale`). Linux reads
-  `KAIRUX_TEXT_SCALE` once at startup.
-- Fixed: Android dropped the dark appearance and reduced-motion
-  preferences reported before the first surface existed, and did not
-  repaint when a preference changed while the app was idle.
-- Fixed: trailing spaces counted when choosing a word break but
-  not in the measured width, so painting could wrap into more lines
-  than were measured and overlap the next view. Some lines now hold
-  one more word.
+Work after 0.0.2 (`31c1440c10a6d43626f122920443e26a5c7390d2`), kept
+as it was written.
 
 ### KPA-II.9H — external audit remediation
 - Toolchain pinning (`rust-toolchain.toml`, CI explicit

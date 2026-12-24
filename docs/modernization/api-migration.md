@@ -226,26 +226,59 @@ matches while hiding the variant). Exhaustive matches on
 text field) were migrated in the same phase; downstream
 `editor-codigo` migration remains recorded for M11.
 
-## After 0.0.5: `Scaffold::app_bar` becomes `Scaffold::appbar`
+## Migrating from 0.0.5
+
+For apps on 0.0.5 that move to the current development version. What
+does not compile comes first, then what looks or behaves differently.
+
+### App bar
 
 | 0.0.5 | Now |
 |---|---|
 | `.app_bar(theme.text("Title"))` | `.appbar(theme.text("Title"))` |
 | `.app_bar(AppBar::new().title(t).build())` | `.appbar(AppBar::new().title(t))` |
 | `AppBar::new().height(29)` (57 px on screen) | `AppBar::new().height(57)` |
+| `Scaffold::new_ctx(body, ctx)` | `Scaffold::empty().child_ctx(ctx, body)` |
 
 `height` is now the total height of the bar inside a `Scaffold`; add 28
 to a previous value to keep the same size, or omit it for the default 56.
 Pass the `AppBar` without `.build()`: a built view is custom content, so
 its title color and background no longer follow the theme.
 
-Exhaustive literals of `SemanticsDesc`, `TextStyle`, `ViewportInfo` and
-`DiagnosticsInfo` need `..Default::default()`. `SemanticsNode` has no
-default: literals must list its new fields.
+### Theme
 
-## Unreleased (since 0.0.5)
+`ColorScheme` has the new field `error`, for texts that report a
+problem. A scheme written field by field must add it; one derived from
+a stock theme already has it:
 
-Source-breaking (migration required):
+```rust
+let theme = MaterialTheme::dark().derived(|theme| {
+    theme.colors.primary = Color(125, 211, 252);
+    theme.colors.error = Color(255, 180, 171); // optional
+});
+```
+
+### Images
+
+`RgbImage` is no longer `Copy`. Where a value is used more than once,
+clone it; no pixels are copied:
+
+```rust
+let small = image.clone().cover(40, 40);
+let large = image.cover(200, 200);
+```
+
+### Literals and matches
+
+- `SemanticsDesc`, `TextStyle`, `ViewportInfo` and `DiagnosticsInfo`
+  have new fields: add `..Default::default()` to literals that list
+  every field. `SemanticsNode` has no default, so its literals must
+  list the new ones.
+- `AccessibilityRole` gained `RadioGroup`, `Radio`, `ProgressBar` and
+  `ScrollArea`, and `SemanticsAction` gained `ScrollForward` and
+  `ScrollBackward`: exhaustive matches must handle them.
+
+### 3D scenes
 
 - `BuildContext::request_spatial`, `spatial_preview` and
   `set_spatial_preview`, `Frame::execute_spatial_request` and
@@ -261,3 +294,35 @@ Source-breaking (migration required):
   default one, so instance colors change with the orientation of
   each face. For the exact color, use
   `scene.set_material(id, SpatialMaterial::unlit(color))`.
+
+### Android projects
+
+Add `fontScale` to `android:configChanges` in the
+`android/AndroidManifest.xml` of the project. Without it, Android
+restarts the activity when the person changes the size of the text:
+
+```xml
+android:configChanges="orientation|screenSize|density|keyboardHidden|screenLayout|smallestScreenSize|uiMode|fontScale"
+```
+
+### What looks different
+
+These need no change to compile. Check the screens that use them.
+
+- The panels of `Dialog` and `Select` have the `elevated` color of
+  their theme as background. If the app painted one by hand, remove it.
+  To choose another, pass a theme with that color to `themed_with`.
+- Error texts of `Select`, `SegmentedControl` and themed `TextField`s
+  use the `error` color of the theme: the same red as before on light
+  themes, a light one on dark themes.
+- `TextField` is at least 200 logical pixels wide where there is room.
+  `ComponentStyle::min_width` changes it.
+- Text follows the text size of the system on Android. Check that no
+  text is cut off at large sizes, or opt out in a style with
+  `scales_with_system(false)`.
+- On Linux the app opens a native Wayland window where the desktop
+  allows it. `KAIRUX_LINUX_BACKEND=x11` keeps the previous one.
+
+`Slider` keeps its fixed colors. Add `.themed()`, or `themed: true` in
+`ui!`, to make it follow the theme; dark apps need it for its value to
+be readable.
