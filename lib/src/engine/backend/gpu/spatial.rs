@@ -58,10 +58,10 @@ pub(crate) const MAX_SPATIAL_MESHES: usize = 1024;
 pub(crate) const SPATIAL_RETIRE_MARGIN: u64 = 3;
 /// Frames an unused target is kept for its view to return.
 const SPATIAL_TARGET_IDLE_FRAMES: u64 = 120;
-/// Probe shaders (owned, compiled with glslc; the push
+/// Shaders (owned, compiled with glslc; the push
 /// layout above was verified against the SPIR-V).
-const SPATIAL_VERT_SPIRV: &[u8] = include_bytes!("shaders/spatial_probe.vert.spv");
-const SPATIAL_FRAG_SPIRV: &[u8] = include_bytes!("shaders/spatial_probe.frag.spv");
+const SPATIAL_VERT_SPIRV: &[u8] = include_bytes!("shaders/spatial.vert.spv");
+const SPATIAL_FRAG_SPIRV: &[u8] = include_bytes!("shaders/spatial.frag.spv");
 
 /// Cache identity (KGA.3 §5): identical `(slot,
 /// generation)` handles from independent stores must never
@@ -102,9 +102,8 @@ impl SpatialMeshGpu {
 
 /// What every spatial target shares: the render pass, the
 /// push-constant layout and one pipeline per front face
-/// (CW for `det >= 0` models, CCW for reflections; the
-/// positive viewport height flips NDC winding). Viewport
-/// and scissor are dynamic, so no extent appears here and
+/// (CCW for `det >= 0` models, CW for reflections; the
+/// vertex shader turns y down). Viewport and scissor are dynamic, so no extent appears here and
 /// a resize builds none of this again.
 pub(crate) struct SpatialPipelines {
     render_pass: VkRenderPass,
@@ -146,6 +145,32 @@ impl Drop for SpatialPipelines {
     }
 }
 
+/// Identity of the picture of a view: its content and the
+/// extent it is drawn at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SpatialViewKey {
+    content: u64,
+    logical: (i128, i128),
+    physical: (u32, u32),
+}
+
+/// One indexed draw with everything resolved.
+struct SpatialDraw {
+    vertex: VkBuffer,
+    index: VkBuffer,
+    index_count: u32,
+    mvp: Mat4,
+    color: [f32; 4],
+    reflected: bool,
+}
+
+/// A view to draw before the 2D passes of this frame.
+struct SpatialPass {
+    target: u64,
+    key: SpatialViewKey,
+    draws: Vec<SpatialDraw>,
+}
+
 /// One spatial render target: color and depth images with
 /// their framebuffer. Views of the same extent take turns
 /// on it across frames; views of one frame never share it.
@@ -158,6 +183,10 @@ pub(crate) struct SpatialTargetGpu {
     height: u32,
     /// Last frame that used it.
     last_used: u64,
+    /// Picture it holds (`SpatialViewKey`), once drawn.
+    shows: Option<SpatialViewKey>,
+    /// Samples `color` in the image pipelines.
+    set: VkDescriptorSet,
     device: VkDevice,
     destroy_framebuffer: Option<super::vulkan::loader::PFN_vkDestroyFramebuffer>,
 }
@@ -212,6 +241,8 @@ pub(crate) struct SpatialGpuState {
     pipelines: Option<SpatialPipelines>,
     targets: Vec<SpatialTargetGpu>,
     next_target: u64,
+    /// Views of this frame whose picture changed.
+    passes: Vec<SpatialPass>,
     retired_targets: Vec<(u64, SpatialTargetGpu)>,
     device_token: usize,
     live_vertex_bytes: usize,
@@ -337,7 +368,7 @@ impl GpuBackend {
         let mut keep_t: Vec<(u64, SpatialTargetGpu)> = Vec::new();
         for (ready, target) in std::mem::take(&mut self.spatial.retired_targets) {
             if ready <= frame {
-                drop(target);
+                self.free_sets_filtered(&[target.set]);
             } else {
                 keep_t.push((ready, target));
             }
@@ -352,7 +383,7 @@ impl GpuBackend {
             drop(mesh);
         }
         for (_, target) in std::mem::take(&mut self.spatial.retired_targets) {
-            drop(target);
+            self.free_sets_filtered(&[target.set]);
         }
     }
 
@@ -757,6 +788,8 @@ impl GpuBackend {
             width,
             height,
             last_used: 0,
+            shows: None,
+            set: VK_NULL_HANDLE,
             device: ctx.device,
             destroy_framebuffer: ctx.lib.destroy_framebuffer,
         })
@@ -794,8 +827,8 @@ impl GpuBackend {
                 stencil_load_op: 0,
                 stencil_store_op: 0,
                 initial_layout: VK_IMAGE_LAYOUT_UNDEFINED,
-                // Readback-ready after the subpass.
-                final_layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                // Sampled by the 2D passes that follow.
+                final_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             };
             let depth_desc = VkAttachmentDescription {
                 flags: 0,
@@ -841,10 +874,11 @@ impl GpuBackend {
                 VkSubpassDependency {
                     src_subpass: VK_SUBPASS_EXTERNAL,
                     dst_subpass: 0,
-                    src_stage_mask: VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    src_stage_mask: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                        | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                     dst_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
                         | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-                    src_access_mask: 0,
+                    src_access_mask: VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                     dst_access_mask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                         | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
                         | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
@@ -855,9 +889,9 @@ impl GpuBackend {
                     dst_subpass: VK_SUBPASS_EXTERNAL,
                     src_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
                         | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                    dst_stage_mask: VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    dst_stage_mask: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                     src_access_mask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    dst_access_mask: VK_ACCESS_TRANSFER_READ_BIT,
+                    dst_access_mask: VK_ACCESS_SHADER_READ_BIT,
                     dependency_flags: 0,
                 },
             ];
@@ -927,9 +961,8 @@ impl GpuBackend {
     /// Spatial pipeline: position-only inputs (stride 12,
     /// `R32G32B32_SFLOAT` at 0), push-constant MVP+color,
     /// depth test LESS with writes, no blending (opaque).
-    /// BACK culling; the front face is a parameter: CW for
-    /// det>=0 models and CCW for reflections (positive
-    /// viewport height flips NDC winding, KGA.4 §8/§17).
+    /// BACK culling; the front face is a parameter: CCW for
+    /// det>=0 models and CW for reflections.
     /// Dynamic viewport/scissor so resizes do not rebuild.
     fn spatial_create_pipeline(
         &self,
@@ -1142,14 +1175,345 @@ impl GpuBackend {
         }
     }
 
+    /// Resolves the eligible instances of a packet into
+    /// draws, uploading the meshes the cache lacks.
+    fn spatial_draws(
+        &mut self,
+        resources: &SpatialResources,
+        packet: &crate::PreparedScene,
+        camera: &crate::CameraDerived,
+        max_uploads: usize,
+        stats: &mut crate::SpatialRenderStats,
+    ) -> GpuResult<Vec<SpatialDraw>> {
+        let mut items: Vec<SpatialDraw> = Vec::new();
+        let mut uploads_used = 0usize;
+        for entry in packet.eligible() {
+            let Some(revision) = entry.mesh_revision else {
+                stats.stale_skipped += 1;
+                continue;
+            };
+            if resources.revision_of(entry.mesh) != Some(revision) {
+                stats.stale_skipped += 1;
+                continue;
+            }
+            let det = entry.transform.determinant();
+            if det == 0.0 || !det.is_finite() {
+                stats.degenerate_skipped += 1;
+                continue;
+            }
+            let key = SpatialMeshKey::new(resources.store_id(), entry.mesh);
+            let cached = self
+                .spatial
+                .meshes
+                .get(&key)
+                .is_some_and(|g| g.revision == revision);
+            if cached {
+                stats.cache_hits += 1;
+            } else {
+                stats.cache_misses += 1;
+                if uploads_used >= max_uploads {
+                    stats.deferred_uploads += 1;
+                    continue;
+                }
+                match self.spatial_ensure_mesh(resources, entry.mesh) {
+                    Ok(Some(())) => {
+                        uploads_used += 1;
+                        stats.uploads += 1;
+                    }
+                    Ok(None) => continue, // empty mesh: nothing to draw
+                    Err(e) => return Err(e),
+                }
+            }
+            let Some(gpu) = self.spatial.meshes.get(&key) else {
+                continue;
+            };
+            items.push(SpatialDraw {
+                vertex: gpu.vertex.buffer,
+                index: gpu.index.buffer,
+                index_count: gpu.index_count,
+                mvp: camera.view_proj * entry.transform.to_mat4(),
+                color: super::color_to_f32(entry.color),
+                reflected: det < 0.0,
+            });
+        }
+        Ok(items)
+    }
+
+    /// Records the render pass of one target. The caller
+    /// began `cmd` and is outside any other pass.
+    fn spatial_record_pass(
+        &self,
+        cmd: VkCommandBuffer,
+        target_id: u64,
+        items: &[SpatialDraw],
+        clear_color: [f32; 4],
+    ) -> GpuResult<()> {
+        // SAFETY: the draws reference cache-owned buffers that
+        // stay alive (retirement is frame-margined).
+        unsafe {
+            let lib = &self.ctx.lib;
+            let target = self.spatial_target(target_id).expect("acquired above");
+            let pipelines = self.spatial.pipelines.as_ref().expect("acquired above");
+            let extent = VkExtent2D {
+                width: target.width,
+                height: target.height,
+            };
+            let clears = [
+                VkClearValue {
+                    color: VkClearColorValueF32 {
+                        float32: clear_color,
+                    },
+                },
+                depth_clear_value(1.0),
+            ];
+            let begin_info = VkRenderPassBeginInfo {
+                s_type: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                p_next: ptr::null(),
+                render_pass: pipelines.render_pass,
+                framebuffer: target.framebuffer,
+                render_area: VkRect2D {
+                    offset: VkOffset2D { x: 0, y: 0 },
+                    extent,
+                },
+                clear_value_count: clears.len() as u32,
+                p_clear_values: clears.as_ptr(),
+            };
+            lib.dev(&lib.cmd_begin_render_pass, "vkCmdBeginRenderPass")?(
+                cmd,
+                &begin_info,
+                VK_SUBPASS_CONTENTS_INLINE,
+            );
+            let viewport = VkViewport {
+                x: 0.0,
+                y: 0.0,
+                width: extent.width as f32,
+                height: extent.height as f32,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            lib.dev(&lib.cmd_set_viewport, "vkCmdSetViewport")?(cmd, 0, 1, &viewport);
+            let scissor = VkRect2D {
+                offset: VkOffset2D { x: 0, y: 0 },
+                extent,
+            };
+            lib.dev(&lib.cmd_set_scissor, "vkCmdSetScissor")?(cmd, 0, 1, &scissor);
+            let bind_pipeline = lib.dev(&lib.cmd_bind_pipeline, "vkCmdBindPipeline")?;
+            let push_constants = lib.dev(&lib.cmd_push_constants, "vkCmdPushConstants")?;
+            let bind_vertex = lib.dev(&lib.cmd_bind_vertex_buffers, "vkCmdBindVertexBuffers")?;
+            let bind_index = lib.dev(&lib.cmd_bind_index_buffer, "vkCmdBindIndexBuffer")?;
+            let draw_indexed = lib.dev(&lib.cmd_draw_indexed, "vkCmdDrawIndexed")?;
+            let mut current: Option<VkPipeline> = None;
+            for item in items {
+                let pipeline = if item.reflected {
+                    pipelines.cw
+                } else {
+                    pipelines.ccw
+                };
+                if current != Some(pipeline) {
+                    bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                    current = Some(pipeline);
+                }
+                let mut push = [0f32; 20];
+                for c in 0..4 {
+                    let col = item.mvp.col(c);
+                    push[c * 4] = col.x;
+                    push[c * 4 + 1] = col.y;
+                    push[c * 4 + 2] = col.z;
+                    push[c * 4 + 3] = col.w;
+                }
+                push[16..20].copy_from_slice(&item.color);
+                push_constants(
+                    cmd,
+                    pipelines.layout,
+                    VK_SHADER_STAGE_VERTEX_BIT,
+                    0,
+                    SPATIAL_PUSH_BYTES as u32,
+                    push.as_ptr() as *const std::ffi::c_void,
+                );
+                let offsets: [u64; 1] = [0];
+                bind_vertex(cmd, 0, 1, &item.vertex, offsets.as_ptr());
+                bind_index(cmd, item.index, 0, VK_INDEX_TYPE_UINT32);
+                draw_indexed(cmd, item.index_count, 1, 0, 0, 0);
+            }
+            lib.dev(&lib.cmd_end_render_pass, "vkCmdEndRenderPass")?(cmd);
+        }
+        Ok(())
+    }
+
+    fn spatial_view_key(
+        &self,
+        content: &crate::core::SpatialContent,
+        rect: &crate::engine::painter::RoundedRect,
+    ) -> SpatialViewKey {
+        let physical = |size: i128| (size as f32 * self.density).round().max(0.0) as u32;
+        SpatialViewKey {
+            content: content.fingerprint(),
+            logical: (rect.width as i128, rect.height as i128),
+            physical: (physical(rect.width as i128), physical(rect.height as i128)),
+        }
+    }
+
+    /// What the image pipelines sample for a view of this
+    /// frame. `None` when it is off screen or did not fit.
+    pub(crate) fn spatial_view_set(
+        &self,
+        content: &crate::core::SpatialContent,
+        rect: &crate::engine::painter::RoundedRect,
+    ) -> Option<VkDescriptorSet> {
+        let key = self.spatial_view_key(content, rect);
+        self.spatial
+            .targets
+            .iter()
+            .find(|t| t.shows == Some(key))
+            .map(|t| t.set)
+    }
+
+    /// Gives every 3D view on screen a target and collects the
+    /// draws of those whose picture changed. A view that does
+    /// not fit or cannot be prepared is reported and left out;
+    /// the rest of the frame still draws.
+    pub(crate) fn spatial_prepare_views(
+        &mut self,
+        commands: &[super::DrawCommand],
+    ) -> GpuResult<()> {
+        self.spatial.passes.clear();
+        // Pictures that are still good are claimed first, so that
+        // a changed view never takes the target of one after it.
+        let mut changed = Vec::new();
+        for (idx, command) in commands.iter().enumerate() {
+            let super::DrawCommand::DrawSpatial {
+                content,
+                rect,
+                transform,
+            } = command
+            else {
+                continue;
+            };
+            let bounds = transform.map_rect(crate::core::Rect::new(
+                rect.x as f32,
+                rect.y as f32,
+                rect.width as f32,
+                rect.height as f32,
+            ));
+            let on_screen = bounds.width > 0.0
+                && bounds.height > 0.0
+                && bounds.right() > 0.0
+                && bounds.bottom() > 0.0
+                && bounds.x < self.logical.0 as f32
+                && bounds.y < self.logical.1 as f32;
+            let key = self.spatial_view_key(content, rect);
+            if !on_screen || key.physical.0 == 0 || key.physical.1 == 0 {
+                continue;
+            }
+            let frame = self.frame_no;
+            if let Some(target) = self
+                .spatial
+                .targets
+                .iter_mut()
+                .find(|t| t.shows == Some(key))
+            {
+                target.last_used = frame;
+            } else if self.partial_keeps(idx) {
+                changed.push((content, key));
+            }
+        }
+        for (content, key) in changed {
+            if self.spatial.passes.iter().any(|p| p.key == key) {
+                continue;
+            }
+            match self.spatial_prepare_view(content, key) {
+                Ok(()) => {}
+                Err(GpuError::Unsupported(_)) => self.unsupported("DrawSpatial"),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn spatial_prepare_view(
+        &mut self,
+        content: &crate::core::SpatialContent,
+        key: SpatialViewKey,
+    ) -> GpuResult<()> {
+        let aspect = key.logical.0 as f32 / key.logical.1 as f32;
+        let camera = content
+            .camera_for(aspect)
+            .ok_or_else(|| GpuError::Unsupported("camera has no finite matrices".to_string()))?;
+        let packet = content
+            .scene
+            .prepare(&content.resources, Some(&camera.frustum));
+        let mut stats = crate::SpatialRenderStats::default();
+        let draws =
+            self.spatial_draws(&content.resources, &packet, &camera, usize::MAX, &mut stats)?;
+        let id = self.spatial_acquire_target(key.physical.0, key.physical.1)?;
+        let view = {
+            let target = self.spatial_target(id).expect("acquired above");
+            target.set.is_null().then_some(target.color.view)
+        };
+        let set = match view {
+            Some(view) => {
+                // Plain and stencil image pipelines declare the
+                // same layout, so one set serves both.
+                let layout = self
+                    .image_pipeline
+                    .as_ref()
+                    .expect("ensured for DrawSpatial")
+                    .set_layout;
+                Some(self.alloc_sampler_set(layout, view)?)
+            }
+            None => None,
+        };
+        let target = self
+            .spatial
+            .targets
+            .iter_mut()
+            .find(|t| t.id == id)
+            .expect("acquired above");
+        if let Some(set) = set {
+            target.set = set;
+        }
+        self.spatial.passes.push(SpatialPass {
+            target: id,
+            key,
+            draws,
+        });
+        Ok(())
+    }
+
+    /// Draws the changed views into their targets.
+    pub(crate) fn spatial_record_views(&mut self, cmd: VkCommandBuffer) -> GpuResult<()> {
+        for pass in std::mem::take(&mut self.spatial.passes) {
+            self.spatial_record_pass(cmd, pass.target, &pass.draws, [0.0; 4])?;
+            // Only now: a frame that was never recorded leaves
+            // the previous picture in the target.
+            if let Some(target) = self
+                .spatial
+                .targets
+                .iter_mut()
+                .find(|t| t.id == pass.target)
+            {
+                target.shows = Some(pass.key);
+            }
+        }
+        Ok(())
+    }
+
+    /// Frees every target. Only with the device idle.
+    pub(crate) fn spatial_release_targets(&mut self) {
+        for target in std::mem::take(&mut self.spatial.targets) {
+            self.free_sets_filtered(&[target.set]);
+        }
+        self.spatial_process_retired_forced();
+    }
+
     /// Production spatial render (KGA.4): consumes a
     /// prepared packet + derived camera, draws eligible
     /// instances from the revision-keyed GPU cache with
     /// per-instance MVP push constants (CPU-composed
     /// `view_proj * model`, f32 — documented approximation;
     /// picking keeps exact transforms separately). Face
-    /// policy: positive viewport height, front CW for
-    /// det>=0 models, CCW for reflections, BACK culling.
+    /// policy: front CCW for det>=0 models, CW for
+    /// reflections, BACK culling.
     /// Synchronous fence contract (KGA.5 owns
     /// async frame slots). Uploads are capped per call.
     pub(crate) fn spatial_render_production(
@@ -1177,80 +1541,13 @@ impl GpuBackend {
         };
         let prep_start = Instant::now();
         let target_id = self.spatial_acquire_target(width, height)?;
-        struct DrawItem {
-            vertex: VkBuffer,
-            index: VkBuffer,
-            index_count: u32,
-            mvp: Mat4,
-            color: [f32; 4],
-            reflected: bool,
-        }
-        let mut items: Vec<DrawItem> = Vec::new();
-        let mut uploads_used = 0usize;
-        for entry in request.packet.eligible() {
-            let Some(revision) = entry.mesh_revision else {
-                stats.stale_skipped += 1;
-                continue;
-            };
-            if request.resources.revision_of(entry.mesh) != Some(revision) {
-                stats.stale_skipped += 1;
-                continue;
-            }
-            let det = entry.transform.determinant();
-            if det == 0.0 || !det.is_finite() {
-                stats.degenerate_skipped += 1;
-                continue;
-            }
-            let key = SpatialMeshKey::new(request.resources.store_id(), entry.mesh);
-            let cached = self
-                .spatial
-                .meshes
-                .get(&key)
-                .is_some_and(|g| g.revision == revision);
-            if cached {
-                stats.cache_hits += 1;
-            } else {
-                stats.cache_misses += 1;
-                if uploads_used >= request.max_uploads_per_frame {
-                    stats.deferred_uploads += 1;
-                    continue;
-                }
-                match self.spatial_ensure_mesh(&request.resources, entry.mesh) {
-                    Ok(Some(())) => {
-                        uploads_used += 1;
-                        stats.uploads += 1;
-                    }
-                    Ok(None) => continue, // empty mesh: nothing to draw
-                    Err(e) => return Err(e),
-                }
-            }
-            let Some(gpu) = self.spatial.meshes.get(&key) else {
-                continue;
-            };
-            let mut hash = request
-                .packet
-                .store_id
-                .wrapping_add(entry.instance.0.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            let mut next_f32 = || {
-                hash ^= hash << 13;
-                hash ^= hash >> 7;
-                hash ^= hash << 17;
-                0.3 + 0.7 * ((hash >> 40) as f32 / (1u64 << 24) as f32)
-            };
-            items.push(DrawItem {
-                vertex: gpu.vertex.buffer,
-                index: gpu.index.buffer,
-                index_count: gpu.index_count,
-                mvp: request.camera.view_proj * entry.transform.to_mat4(),
-                color: {
-                    let r = next_f32();
-                    let g = next_f32();
-                    let b = next_f32();
-                    [r, g, b, 1.0]
-                },
-                reflected: det < 0.0,
-            });
-        }
+        let items = self.spatial_draws(
+            &request.resources,
+            &request.packet,
+            &request.camera,
+            request.max_uploads_per_frame,
+            &mut stats,
+        )?;
         stats.drawn_instances = items.len();
         stats.draw_calls = items.len() as u64;
         stats.triangles = items.iter().map(|i| u64::from(i.index_count / 3)).sum();
@@ -1284,88 +1581,20 @@ impl GpuBackend {
             self.commands.wait_previous(&self.ctx)?;
             self.commands.begin(&self.ctx)?;
             let cmd = self.commands.buffer;
+            self.spatial_record_pass(cmd, target_id, &items, request.clear_color)?;
             let lib = &self.ctx.lib;
             let target = self.spatial_target(target_id).expect("acquired above");
-            let pipelines = self.spatial.pipelines.as_ref().expect("acquired above");
-            let clears = [
-                VkClearValue {
-                    color: VkClearColorValueF32 {
-                        float32: request.clear_color,
-                    },
-                },
-                depth_clear_value(1.0),
-            ];
-            let begin_info = VkRenderPassBeginInfo {
-                s_type: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-                p_next: ptr::null(),
-                render_pass: pipelines.render_pass,
-                framebuffer: target.framebuffer,
-                render_area: VkRect2D {
-                    offset: VkOffset2D { x: 0, y: 0 },
-                    extent: VkExtent2D { width, height },
-                },
-                clear_value_count: clears.len() as u32,
-                p_clear_values: clears.as_ptr(),
-            };
-            lib.dev(&lib.cmd_begin_render_pass, "vkCmdBeginRenderPass")?(
-                cmd,
-                &begin_info,
-                VK_SUBPASS_CONTENTS_INLINE,
-            );
-            let viewport = VkViewport {
-                x: 0.0,
-                y: 0.0,
-                width: width as f32,
-                height: height as f32,
-                min_depth: 0.0,
-                max_depth: 1.0,
-            };
-            lib.dev(&lib.cmd_set_viewport, "vkCmdSetViewport")?(cmd, 0, 1, &viewport);
-            let scissor = VkRect2D {
-                offset: VkOffset2D { x: 0, y: 0 },
-                extent: VkExtent2D { width, height },
-            };
-            lib.dev(&lib.cmd_set_scissor, "vkCmdSetScissor")?(cmd, 0, 1, &scissor);
-            let bind_pipeline = lib.dev(&lib.cmd_bind_pipeline, "vkCmdBindPipeline")?;
-            let push_constants = lib.dev(&lib.cmd_push_constants, "vkCmdPushConstants")?;
-            let bind_vertex = lib.dev(&lib.cmd_bind_vertex_buffers, "vkCmdBindVertexBuffers")?;
-            let bind_index = lib.dev(&lib.cmd_bind_index_buffer, "vkCmdBindIndexBuffer")?;
-            let draw_indexed = lib.dev(&lib.cmd_draw_indexed, "vkCmdDrawIndexed")?;
-            let mut current: Option<VkPipeline> = None;
-            for item in &items {
-                let pipeline = if item.reflected {
-                    pipelines.ccw
-                } else {
-                    pipelines.cw
-                };
-                if current != Some(pipeline) {
-                    bind_pipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                    current = Some(pipeline);
-                }
-                let mut push = [0f32; 20];
-                for c in 0..4 {
-                    let col = item.mvp.col(c);
-                    push[c * 4] = col.x;
-                    push[c * 4 + 1] = col.y;
-                    push[c * 4 + 2] = col.z;
-                    push[c * 4 + 3] = col.w;
-                }
-                push[16..20].copy_from_slice(&item.color);
-                push_constants(
-                    cmd,
-                    pipelines.layout,
-                    VK_SHADER_STAGE_VERTEX_BIT,
-                    0,
-                    SPATIAL_PUSH_BYTES as u32,
-                    push.as_ptr() as *const std::ffi::c_void,
-                );
-                let offsets: [u64; 1] = [0];
-                bind_vertex(cmd, 0, 1, &item.vertex, offsets.as_ptr());
-                bind_index(cmd, item.index, 0, VK_INDEX_TYPE_UINT32);
-                draw_indexed(cmd, item.index_count, 1, 0, 0, 0);
-            }
-            lib.dev(&lib.cmd_end_render_pass, "vkCmdEndRenderPass")?(cmd);
             if let Some(buffer) = &readback_buffer {
+                self.barrier_image(
+                    cmd,
+                    target.color.image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_TRANSFER_READ_BIT,
+                )?;
                 let copy = VkBufferImageCopy {
                     buffer_offset: 0,
                     buffer_row_length: 0,

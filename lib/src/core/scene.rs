@@ -346,6 +346,8 @@ impl SpatialResources {
     }
 }
 
+const DEFAULT_INSTANCE_COLOR: crate::Color = crate::Color(200, 200, 204);
+
 /// One spatial instance: mesh reference + world transform
 /// + visibility. Data only; no widget involvement.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -354,6 +356,8 @@ pub struct SpatialInstance {
     pub mesh: MeshId,
     pub transform: Affine3D,
     pub visible: bool,
+    /// Color of the whole instance.
+    pub color: crate::Color,
 }
 
 /// Change-kind generations of a scene (§16). Exhaustion
@@ -366,12 +370,13 @@ pub struct SceneGenerations {
     pub structure: u64,
     pub transforms: u64,
     pub visibility: u64,
+    pub appearance: u64,
 }
 
 /// Flat minimal scene: ordered instances referencing mesh
 /// resources owned elsewhere. Membership order is
 /// insertion order; preparation preserves it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SpatialScene {
     instances: Vec<SpatialInstance>,
     next_instance: u64,
@@ -412,6 +417,7 @@ impl SpatialScene {
             mesh,
             transform,
             visible,
+            color: DEFAULT_INSTANCE_COLOR,
         });
         self.generations.structure += 1;
         Ok(id)
@@ -450,6 +456,19 @@ impl SpatialScene {
         };
         inst.visible = visible;
         self.generations.visibility += 1;
+        true
+    }
+
+    /// Colors an instance (light gray at first).
+    pub fn set_color(&mut self, id: InstanceId, color: crate::Color) -> bool {
+        if self.generations.appearance.checked_add(1).is_none() {
+            return false;
+        }
+        let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) else {
+            return false;
+        };
+        inst.color = color;
+        self.generations.appearance += 1;
         true
     }
 
@@ -521,6 +540,7 @@ impl SpatialScene {
                 mesh_generation: resolved,
                 mesh_revision: resources.revision_of(inst.mesh),
                 transform: inst.transform,
+                color: inst.color,
                 world_aabb,
                 world_sphere,
                 classification,
@@ -598,6 +618,7 @@ pub struct PreparedInstance {
     /// (KGA.2 §7). `None` when the mesh does not resolve.
     pub mesh_revision: Option<u64>,
     pub transform: Affine3D,
+    pub color: crate::Color,
     /// `None` = unbounded/unrepresentable (never culled).
     pub world_aabb: Option<Aabb3d>,
     pub world_sphere: BoundingSphere,
@@ -816,6 +837,159 @@ impl SpatialScene {
             }
         }
         report
+    }
+}
+
+/// What a 3D view shows: meshes, scene and camera, shared
+/// between the view tree, the display list and the GPU.
+// Only the Vulkan renderer reads the scene back.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub(crate) struct SpatialContent {
+    pub(crate) resources: std::sync::Arc<SpatialResources>,
+    pub(crate) scene: std::sync::Arc<SpatialScene>,
+    camera: crate::core::camera::Camera,
+    fingerprint: u64,
+}
+
+impl SpatialContent {
+    pub(crate) fn new(
+        resources: std::sync::Arc<SpatialResources>,
+        scene: std::sync::Arc<SpatialScene>,
+        camera: crate::core::camera::Camera,
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        // Scenes are often built again with the same content,
+        // so what they hold is compared, not their counters.
+        let mut hasher = std::hash::DefaultHasher::new();
+        resources.store_id().hash(&mut hasher);
+        for instance in &scene.instances {
+            instance.id.hash(&mut hasher);
+            instance.mesh.hash(&mut hasher);
+            resources.revision_of(instance.mesh).hash(&mut hasher);
+            instance.visible.hash(&mut hasher);
+            let color = instance.color;
+            (color.0, color.1, color.2).hash(&mut hasher);
+            let t = &instance.transform;
+            for column in [
+                t.linear.col(0),
+                t.linear.col(1),
+                t.linear.col(2),
+                t.translation,
+            ] {
+                for value in [column.x, column.y, column.z] {
+                    value.to_bits().hash(&mut hasher);
+                }
+            }
+        }
+        camera.hash_view(&mut hasher);
+        Self {
+            resources,
+            scene,
+            camera,
+            fingerprint: hasher.finish(),
+        }
+    }
+
+    /// Changes whenever the picture may change; the extent
+    /// of the view is not part of it.
+    pub(crate) fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    /// Matrices of the camera for a view of this shape.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+    pub(crate) fn camera_for(&self, aspect: f32) -> Option<crate::core::camera::CameraDerived> {
+        let mut camera = self.camera.clone();
+        camera.set_aspect(aspect).then(|| camera.derived())?
+    }
+}
+
+/// Where a [`SpatialView`](crate::SpatialView) was last drawn.
+/// Keep one next to the state of the view and give it to the
+/// widget; its copies share the same record.
+#[derive(Clone, Debug, Default)]
+pub struct SpatialPlacement {
+    placed: std::sync::Arc<std::sync::Mutex<Option<Placed>>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    /// Extent of the view, at the origin.
+    viewport: crate::core::camera::Viewport,
+    /// Window to view coordinates.
+    to_local: crate::core::Transform2D,
+}
+
+impl SpatialPlacement {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn get(&self) -> Option<Placed> {
+        *self.placed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn set(
+        &self,
+        rect: crate::core::Rect,
+        to_device: crate::core::Transform2D,
+        density: f32,
+    ) {
+        let local = crate::core::Rect::new(0.0, 0.0, rect.width, rect.height);
+        let physical = |size: f32| (size * density).round().max(0.0) as u32;
+        let placed = crate::core::camera::Viewport::new(
+            local,
+            physical(rect.width),
+            physical(rect.height),
+            density,
+        )
+        .zip(to_device.inverse())
+        .map(|(viewport, inverse)| Placed {
+            viewport,
+            to_local: crate::core::Transform2D::from_translation(-rect.x, -rect.y).concat(inverse),
+        });
+        *self.placed.lock().unwrap_or_else(|e| e.into_inner()) = placed;
+    }
+
+    pub(crate) fn identity(&self) -> usize {
+        std::sync::Arc::as_ptr(&self.placed) as usize
+    }
+
+    /// Extent of the view with its top left corner at the
+    /// origin, or `None` before the first frame.
+    pub fn viewport(&self) -> Option<crate::core::camera::Viewport> {
+        self.get().map(|placed| placed.viewport)
+    }
+
+    /// A window position, such as that of a gesture, in the
+    /// coordinates of [`viewport`](Self::viewport).
+    pub fn local_point(&self, position: (f32, f32)) -> Option<crate::core::Point> {
+        let placed = self.get()?;
+        let local = placed
+            .to_local
+            .map_point(crate::core::Point::new(position.0, position.1));
+        placed.viewport.contains_logical(local).then_some(local)
+    }
+
+    /// What the view shows at a window position: the nearest
+    /// triangle the camera sees there. `None` outside the view.
+    pub fn pick(
+        &self,
+        resources: &SpatialResources,
+        scene: &SpatialScene,
+        camera: &crate::core::camera::Camera,
+        position: (f32, f32),
+    ) -> Option<PickReport> {
+        let viewport = self.viewport()?;
+        let point = self.local_point(position)?;
+        let mut camera = camera.clone();
+        camera.set_aspect(viewport.aspect()?);
+        let (ray, range) = camera.derived()?.picking_ray_range(&viewport, point)?;
+        let budgets = PickBudgets {
+            max_t: Some(range),
+            ..PickBudgets::default()
+        };
+        Some(scene.pick(resources, &ray, &budgets))
     }
 }
 
@@ -1639,6 +1813,6 @@ mod tests {
         assert_eq!(size_of::<SpatialInstance>(), 72);
         // Packet budget: <= 144 B per prepared instance.
         assert!(size_of::<PreparedInstance>() <= 144);
-        assert_eq!(size_of::<SceneGenerations>(), 24);
+        assert_eq!(size_of::<SceneGenerations>(), 32);
     }
 }

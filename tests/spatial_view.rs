@@ -1,0 +1,272 @@
+//! `SpatialView`: a 3D scene drawn in the same frame as the
+//! interface. The pixels need the Vulkan renderer (skipped
+//! without it, as in `gpu.rs`); the rest runs everywhere.
+
+#[path = "common/mod.rs"]
+mod common;
+
+use std::sync::Arc;
+
+use kairux::core::mesh::fixtures;
+use kairux::prelude::*;
+use kairux::widgets::GestureDetector;
+use kairux::{
+    Affine3D, Camera, CameraProjection, Frame, SpatialPlacement, SpatialResources, SpatialScene,
+    SpatialView, Transform2D, TransformOrigin, Vec3, transform_view,
+};
+
+const BACK: Color = Color(10, 20, 30);
+const RED: Color = Color(220, 30, 40);
+const BLUE: Color = Color(20, 60, 230);
+
+/// A red square over the middle half of the view and a blue one
+/// in its top left corner.
+fn squares() -> (Arc<SpatialResources>, Arc<SpatialScene>) {
+    let mut meshes = SpatialResources::new();
+    let quad = meshes.insert(fixtures::quad()).unwrap();
+    let mut scene = SpatialScene::new();
+    let red = scene
+        .add_instance(&meshes, quad, Affine3D::IDENTITY, true)
+        .unwrap();
+    scene.set_color(red, RED);
+    let blue = scene
+        .add_instance(
+            &meshes,
+            quad,
+            Affine3D::from_linear_translation(
+                kairux::Mat3::from_diagonal(Vec3::new(0.25, 0.25, 0.25)),
+                Vec3::new(-1.6, 1.6, 0.0),
+            ),
+            true,
+        )
+        .unwrap();
+    scene.set_color(blue, BLUE);
+    (Arc::new(meshes), Arc::new(scene))
+}
+
+/// Looks at `x`, four units tall.
+fn camera(x: f32) -> Camera {
+    Camera::look_at(
+        Vec3::new(x, 0.0, 5.0),
+        Vec3::new(x, 0.0, 0.0),
+        CameraProjection::Orthographic { half_height: 2.0 },
+        0.1,
+        100.0,
+    )
+    .unwrap()
+}
+
+fn view(x: f32) -> SpatialView {
+    let (meshes, scene) = squares();
+    SpatialView::new(meshes, scene, camera(x)).size(100, 100)
+}
+
+/// The view with its corner at (40, 40) of the window.
+fn placed(child: View) -> View {
+    Column::new()
+        .child(Padding::new(40).child(Column::new().child(child)))
+        .build()
+}
+
+fn at(frame: &Frame, x: usize, y: usize) -> Color {
+    let (width, _) = frame.pixel_dimensions();
+    frame.pixels()[y * width + x]
+}
+
+fn close(a: Color, b: Color) -> bool {
+    a.0.abs_diff(b.0) <= 3 && a.1.abs_diff(b.1) <= 3 && a.2.abs_diff(b.2) <= 3
+}
+
+macro_rules! assert_px {
+    ($frame:expr, $x:expr, $y:expr, $color:expr) => {
+        let got = at(&$frame, $x, $y);
+        assert!(
+            close(got, $color),
+            "({}, {}): {got:?}, expected {:?}",
+            $x,
+            $y,
+            $color
+        );
+    };
+}
+
+#[test]
+fn the_camera_shows_in_the_same_frame() {
+    let Some(mut gpu) = common::gpu_frame(200, 200, BACK, "3D view") else {
+        return;
+    };
+    gpu.render(&placed(view(0.0).build())).unwrap();
+    assert_px!(gpu, 90, 90, RED);
+    assert_px!(gpu, 50, 50, BLUE);
+    // Transparent where the scene is empty, nothing outside.
+    assert_px!(gpu, 130, 130, BACK);
+    assert_px!(gpu, 20, 20, BACK);
+
+    // Two units to the right, half of the red square is left.
+    gpu.render(&placed(view(1.0).build())).unwrap();
+    assert_px!(gpu, 50, 90, RED);
+    assert_px!(gpu, 100, 90, BACK);
+
+    // A background goes behind the scene, not over it.
+    gpu.render(&placed(view(0.0).build().background(Color(90, 90, 0))))
+        .unwrap();
+    assert_px!(gpu, 90, 90, RED);
+    assert_px!(gpu, 130, 130, Color(90, 90, 0));
+}
+
+#[test]
+fn views_of_one_frame_keep_their_own_picture() {
+    let Some(mut gpu) = common::gpu_frame(300, 120, BACK, "3D views") else {
+        return;
+    };
+    for _ in 0..3 {
+        gpu.render(
+            &Row::new()
+                .child(view(0.0).build())
+                .child(view(1.0).build())
+                .child(view(0.0).build())
+                .build(),
+        )
+        .unwrap();
+        assert_px!(gpu, 60, 50, RED);
+        assert_px!(gpu, 160, 50, BACK);
+        assert_px!(gpu, 110, 50, RED);
+        assert_px!(gpu, 260, 50, RED);
+    }
+}
+
+#[test]
+fn it_clips_fades_and_turns_like_a_widget() {
+    let Some(mut gpu) = common::gpu_frame(200, 200, BACK, "composed 3D view") else {
+        return;
+    };
+    let mix = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
+    let half = |c: Color| Color(mix(c.0, BACK.0), mix(c.1, BACK.1), mix(c.2, BACK.2));
+
+    // Rounded corners cut the blue square of the corner.
+    gpu.render(&placed(view(0.0).build().rounded(50))).unwrap();
+    assert_px!(gpu, 44, 44, BACK);
+    assert_px!(gpu, 90, 90, RED);
+
+    // Inside a translucent layer.
+    gpu.render(&placed(view(0.0).build().opacity(128))).unwrap();
+    assert_px!(gpu, 90, 90, half(RED));
+    assert_px!(gpu, 130, 130, BACK);
+
+    // A quarter turn clockwise takes the blue corner to the right,
+    // through the stencil clip of transformed content.
+    let turned = transform_view(
+        Transform2D::from_rotation(std::f32::consts::FRAC_PI_2),
+        TransformOrigin::Center,
+        view(0.0).build(),
+    );
+    gpu.render(&placed(turned)).unwrap();
+    assert_px!(gpu, 130, 50, BLUE);
+    assert_px!(gpu, 50, 50, BACK);
+    assert_px!(gpu, 90, 90, RED);
+}
+
+#[test]
+fn it_is_drawn_at_the_density_of_the_window() {
+    let Some(mut gpu) = common::gpu_frame(200, 200, BACK, "dense 3D view") else {
+        return;
+    };
+    gpu.resize_with_density_f32(200, 200, 2.5).unwrap();
+    gpu.render(&placed(view(0.0).build())).unwrap();
+    // The left edge of the red square, at 65 logical pixels,
+    // falls between two physical pixels, not over several.
+    assert_px!(gpu, 164, 225, RED);
+    assert_px!(gpu, 160, 225, BACK);
+    assert_eq!(gpu.gpu_info().spatial_target_width, 250);
+}
+
+#[test]
+fn the_cpu_shows_only_the_background() {
+    let mut frame = Frame::new(200, 200, BACK).unwrap();
+    frame
+        .render(&placed(view(0.0).build().background(Color(90, 90, 0))))
+        .unwrap();
+    assert_px!(frame, 90, 90, Color(90, 90, 0));
+    assert_px!(frame, 20, 20, BACK);
+}
+
+#[test]
+fn a_gesture_finds_what_the_view_shows() {
+    let (meshes, scene) = squares();
+    let placement = SpatialPlacement::new();
+    assert!(placement.local_point((90.0, 90.0)).is_none());
+    let build = |placement: &SpatialPlacement| {
+        SpatialView::new(meshes.clone(), scene.clone(), camera(0.0))
+            .size(100, 100)
+            .placement(placement)
+            .build()
+    };
+    let pick = |x: f32, y: f32| {
+        placement
+            .pick(&meshes, &scene, &camera(0.0), (x, y))
+            .and_then(|report| report.hit)
+            .and_then(|hit| scene.get(hit.instance))
+            .map(|instance| instance.color)
+    };
+    let mut frame = Frame::new(200, 200, BACK).unwrap();
+    frame.render(&placed(build(&placement))).unwrap();
+    assert_eq!(pick(90.0, 90.0), Some(RED));
+    assert_eq!(pick(50.0, 50.0), Some(BLUE));
+    assert_eq!(pick(130.0, 130.0), None);
+    assert!(placement.local_point((20.0, 20.0)).is_none());
+
+    // It follows the view through a transform.
+    frame
+        .render(&placed(transform_view(
+            Transform2D::from_rotation(std::f32::consts::FRAC_PI_2),
+            TransformOrigin::Center,
+            build(&placement),
+        )))
+        .unwrap();
+    assert_eq!(pick(130.0, 50.0), Some(BLUE));
+    assert_eq!(pick(50.0, 50.0), None);
+}
+
+struct Orbit;
+
+impl Application for Orbit {
+    fn build(&self, _: &MaterialTheme) -> View {
+        Column::new().build()
+    }
+
+    fn build_with_context(&self, _: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let key = WidgetKey::new("orbit", "x");
+        let x = ctx.state::<Signal<f32>>(&key, || Signal::new(0.0)).clone();
+        let current = ctx.observe(&x);
+        let detector = GestureDetector::new()
+            .key(WidgetKey::new("orbit", "drag"))
+            .on_pan_update(move |event| {
+                x.set(x.get() + event.delta.0 / 25.0);
+            })
+            .child(view(current).semantics_label("Scene"))
+            .build(ctx);
+        placed(detector)
+    }
+}
+
+#[test]
+fn a_drag_moves_the_camera_in_the_same_frame() {
+    let backend = if common::gpu_frame(8, 8, BACK, "3D drag").is_some() {
+        "gpu"
+    } else {
+        return;
+    };
+    let config =
+        format!("width = 200\nheight = 200\ntheme = light\nfont = roboto\nbackend = {backend}");
+    let mut runtime = Runtime::new(config.parse().unwrap(), Orbit).unwrap();
+    runtime.render().unwrap();
+    assert_eq!(common::nodes_with_label(&runtime, "Scene").len(), 1);
+    assert!(close(runtime.pixels()[90 * 200 + 110], RED));
+    common::pointer_down(&mut runtime, 90, 90, 1_000_000);
+    common::pointer_move(&mut runtime, 115, 90, 1_016_000);
+    common::pointer_move(&mut runtime, 140, 90, 1_032_000);
+    runtime.render().unwrap();
+    // Two units: the red square is now at the left edge.
+    assert!(close(runtime.pixels()[90 * 200 + 45], RED));
+    assert!(!close(runtime.pixels()[90 * 200 + 110], RED));
+}

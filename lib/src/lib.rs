@@ -58,8 +58,8 @@ pub use core::{
 pub use core::{
     InstanceId, MeshBounds, MeshData, MeshError, MeshId, PickBudgets, PickHit, PickReport,
     PickStatus, PrepareStats, PreparedInstance, PreparedScene, SceneError, SceneGenerations,
-    SpatialInstance, SpatialRenderOutcome, SpatialRenderRequest, SpatialRenderStats,
-    SpatialResources, SpatialScene,
+    SpatialInstance, SpatialPlacement, SpatialRenderOutcome, SpatialRenderRequest,
+    SpatialRenderStats, SpatialResources, SpatialScene,
 };
 pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{
@@ -107,13 +107,13 @@ pub use widgets::{
     SelectState, SelectableChip, SemanticsAction, SemanticsActions, SemanticsDesc, SemanticsId,
     SemanticsLive, SemanticsNode, SemanticsRange, SemanticsScroll, SemanticsValue, Signal,
     SignalSource, SizeClass, SizeClasses, SizedBox, Skeleton, Slider, SliderState, SortDirection,
-    Spacer, Stack, StackedButtonTemplate, StateError, StateRetention, StateStore, StatefulWidget,
-    Subscription, Surface, SurfaceTone, Switch, SwitchTemplate, SwitchTransition, Text, TextField,
-    TextFieldParts, TextFieldState, TextFieldTemplate, Toast, ToggleParts, Tooltip, Tween,
-    ValidationTiming, VerticalScroll, ViewportInfo, VirtualList, VirtualListState, Widget,
-    WidgetKey, WindowInsets, Wrap, adaptive_grid_columns, aspect_contain_size, classify_container,
-    component_gallery, max_length_validator, min_length_validator, overlay_host,
-    overlay_host_animated, pick, pick_height, pick_size_class, required_validator,
+    Spacer, SpatialView, Stack, StackedButtonTemplate, StateError, StateRetention, StateStore,
+    StatefulWidget, Subscription, Surface, SurfaceTone, Switch, SwitchTemplate, SwitchTransition,
+    Text, TextField, TextFieldParts, TextFieldState, TextFieldTemplate, Toast, ToggleParts,
+    Tooltip, Tween, ValidationTiming, VerticalScroll, ViewportInfo, VirtualList, VirtualListState,
+    Widget, WidgetKey, WindowInsets, Wrap, adaptive_grid_columns, aspect_contain_size,
+    classify_container, component_gallery, max_length_validator, min_length_validator,
+    overlay_host, overlay_host_animated, pick, pick_height, pick_size_class, required_validator,
     resolve_control_style, sanitize, sanitize_for_mode, sanitize_multiline, state_style,
     token_style, transition_pair, variant_style,
 };

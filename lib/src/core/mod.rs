@@ -22,10 +22,12 @@ mod vector;
 mod view;
 
 pub use mesh::{MeshBounds, MeshData, MeshError};
+pub(crate) use scene::SpatialContent;
 pub use scene::{
     InstanceId, MeshId, PickBudgets, PickHit, PickReport, PickStatus, PrepareStats,
     PreparedInstance, PreparedScene, SceneError, SceneGenerations, SpatialInstance,
-    SpatialRenderOutcome, SpatialRenderRequest, SpatialRenderStats, SpatialResources, SpatialScene,
+    SpatialPlacement, SpatialRenderOutcome, SpatialRenderRequest, SpatialRenderStats,
+    SpatialResources, SpatialScene,
 };
 
 pub use color::{BlendMode, Color, ColorA, Premultiplied};

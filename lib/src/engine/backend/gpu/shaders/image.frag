@@ -21,5 +21,10 @@ void main() {
     float sd = rounded_box_sdf(p, v_rect_size * 0.5, v_radius);
     float aa = max(fwidth(sd), 1e-4);
     float cov = clamp(0.5 - sd / aa, 0.0, 1.0);
-    out_color = vec4(texel.rgb, texel.a * v_opacity * cov);
+    // A negative opacity marks a premultiplied texture (3D views:
+    // their resolved edges mix color with transparent pixels).
+    if (v_opacity < 0.0 && texel.a > 0.0) {
+        texel.rgb /= texel.a;
+    }
+    out_color = vec4(texel.rgb, texel.a * abs(v_opacity) * cov);
 }

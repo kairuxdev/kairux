@@ -337,7 +337,7 @@ impl<'a> Layout<'a> {
         let mut safe_pad = (0usize, 0usize, 0usize, 0usize);
         let mut baseline = 0usize;
         let (width, height) = match &view.content {
-            Content::Image(_, width, height, _) => (
+            Content::Image(_, width, height, _) | Content::Spatial { width, height, .. } => (
                 match available_width {
                     None => *width,
                     Some(avail) => (*width).min(avail.saturating_sub(inset)),

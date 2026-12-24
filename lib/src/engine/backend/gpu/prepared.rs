@@ -95,7 +95,9 @@ pub(crate) fn scene_unsupported_op_budget(
                     None
                 }
             }
-            DrawCommand::DrawImage { .. } | DrawCommand::DrawText { .. } => None,
+            DrawCommand::DrawImage { .. }
+            | DrawCommand::DrawSpatial { .. }
+            | DrawCommand::DrawText { .. } => None,
             DrawCommand::DrawShadow { .. } => {
                 if !layer_bytes.is_empty() {
                     entry_estimate += 2;

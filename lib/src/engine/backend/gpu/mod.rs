@@ -382,6 +382,14 @@ pub(crate) struct GpuBackend {
     ctx: VulkanContext,
 }
 
+/// One textured quad of the image pipeline.
+struct ImageQuad {
+    rect: RoundedRect,
+    uv: ([f32; 2], [f32; 2]),
+    opacity: f32,
+    transform: Transform2D,
+}
+
 impl GpuBackend {
     /// Whether command `idx` belongs to the in-flight partial
     /// frame's kept set (always true outside partial frames).
@@ -1499,6 +1507,7 @@ impl RenderBackend for GpuBackend {
         let mask_sets = self.mask_cache.drain_sets();
         self.free_sets_filtered(&mask_sets);
         drop(mask_sets);
+        self.spatial_release_targets();
         self.atlas.flush_all(self.frame_no);
         self.target_pool.clear_all();
         self.retained_layers.clear();
@@ -1980,7 +1989,7 @@ impl GpuBackend {
         let mut effects = false;
         for command in commands {
             match command {
-                DrawCommand::DrawImage { .. } => image = true,
+                DrawCommand::DrawImage { .. } | DrawCommand::DrawSpatial { .. } => image = true,
                 DrawCommand::DrawText { .. } => text = true,
                 DrawCommand::DrawPath { paint, .. } => {
                     vector = true;
@@ -2699,14 +2708,10 @@ impl GpuBackend {
     /// Records one textured quad (cover UVs, rounded SDF clip
     /// in the image shader). Pipeline/descriptor binding is
     /// the caller's job (record_scene DrawImage arm).
-    #[allow(clippy::too_many_arguments)]
     fn draw_image_quad(
         &mut self,
         cmd: VkCommandBuffer,
-        image: crate::widgets::RgbImage,
-        rect: RoundedRect,
-        opacity: u8,
-        transform: Transform2D,
+        quad: &ImageQuad,
         set: VkDescriptorSet,
         layout: VkPipelineLayout,
     ) -> GpuResult<()> {
@@ -2714,18 +2719,14 @@ impl GpuBackend {
         // descriptor set from the texture cache (prepared).
         unsafe {
             let lib = &self.ctx.lib;
+            let (rect, transform) = (&quad.rect, quad.transform);
             let logical = Rect::new(
                 rect.x as f32,
                 rect.y as f32,
                 rect.width as f32,
                 rect.height as f32,
             );
-            let (uv_min, uv_size) = cover_uv(
-                logical.width,
-                logical.height,
-                image.width as f32,
-                image.height as f32,
-            );
+            let (uv_min, uv_size) = quad.uv;
             let base_vert = (self.image_vertices.len() / 12) as u32;
             let first_index = self.image_indices.len() as u32;
             let (x, y) = (logical.x, logical.y);
@@ -2758,7 +2759,7 @@ impl GpuBackend {
                     rect.radius as f32,
                     uv_min[0] + cu * uv_size[0],
                     uv_min[1] + cv * uv_size[1],
-                    f32::from(opacity) / 255.0,
+                    quad.opacity,
                 ]);
             }
             self.image_indices.extend_from_slice(&[
@@ -5242,7 +5243,9 @@ impl GpuBackend {
             }
             match command {
                 DrawCommand::Clear(_) | DrawCommand::FillRoundedRect { .. } => quads += 1,
-                DrawCommand::DrawImage { .. } => image_quads += 1,
+                DrawCommand::DrawImage { .. } | DrawCommand::DrawSpatial { .. } => {
+                    image_quads += 1;
+                }
                 DrawCommand::DrawPath {
                     path,
                     transform,
@@ -5290,6 +5293,7 @@ impl GpuBackend {
         self.vector_blend_indices.clear();
         self.process_pending_set_frees();
         self.prepare_textures(commands)?;
+        self.spatial_prepare_views(commands)?;
         let text = self.prepare_glyphs(commands, fonts)?;
         let (paths, shadow_masks, opacity_masks) = self.prepare_masks(commands)?;
         // Layer planning (pool acquisitions + bounds).
@@ -5438,6 +5442,8 @@ impl GpuBackend {
                 );
             }
         }
+        // Before any 2D pass: the views are sampled inside them.
+        self.spatial_record_views(cmd)?;
         self.record_into(cmd, &target, commands, 0, prepared, query_pool, true, 0)
     }
 
@@ -6262,12 +6268,49 @@ impl GpuBackend {
                             self.unsupported("DrawShadow");
                         }
                     }
-                    DrawCommand::DrawImage {
-                        image,
-                        rect,
-                        opacity,
-                        transform,
-                    } => {
+                    DrawCommand::DrawImage { .. } | DrawCommand::DrawSpatial { .. } => {
+                        let (sets, quad) = match command {
+                            DrawCommand::DrawImage {
+                                image,
+                                rect,
+                                opacity,
+                                transform,
+                            } => (
+                                self.texture_cache.peek_sets(&texture_key(image)),
+                                ImageQuad {
+                                    rect: *rect,
+                                    uv: cover_uv(
+                                        rect.width as f32,
+                                        rect.height as f32,
+                                        image.width as f32,
+                                        image.height as f32,
+                                    ),
+                                    opacity: f32::from(*opacity) / 255.0,
+                                    transform: *transform,
+                                },
+                            ),
+                            DrawCommand::DrawSpatial {
+                                content,
+                                rect,
+                                transform,
+                            } => {
+                                // Off screen, or already reported.
+                                let Some(set) = self.spatial_view_set(content, rect) else {
+                                    continue;
+                                };
+                                (
+                                    Some((set, set)),
+                                    ImageQuad {
+                                        rect: *rect,
+                                        uv: ([0.0; 2], [1.0; 2]),
+                                        // Premultiplied (see image.frag).
+                                        opacity: -1.0,
+                                        transform: *transform,
+                                    },
+                                )
+                            }
+                            _ => unreachable!("matched above"),
+                        };
                         flush_batch!();
                         begin_a!();
                         let (image_pipeline_handle, image_layout) = if clip_depth > 0 {
@@ -6283,8 +6326,7 @@ impl GpuBackend {
                             )
                         };
                         if !image_pipeline_handle.is_null() {
-                            let key = texture_key(image);
-                            match self.texture_cache.peek_sets(&key) {
+                            match sets {
                                 Some((plain_set, stencil_set)) => {
                                     let set = if clip_depth > 0 {
                                         stencil_set
@@ -6317,15 +6359,7 @@ impl GpuBackend {
                                             vector_bound = false;
                                             clip_bound = false;
                                         }
-                                        self.draw_image_quad(
-                                            cmd,
-                                            image.clone(),
-                                            *rect,
-                                            *opacity,
-                                            *transform,
-                                            set,
-                                            image_layout,
-                                        )?;
+                                        self.draw_image_quad(cmd, &quad, set, image_layout)?;
                                     }
                                 }
                                 None => self.unsupported("DrawImage"),

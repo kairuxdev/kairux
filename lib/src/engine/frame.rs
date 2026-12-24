@@ -1387,6 +1387,7 @@ impl Frame {
                 text_areas: &mut self.text_areas,
                 pressed: self.pressed,
                 text_scale: self.typography.text_scale(),
+                density: self.backend.density(),
                 debug_config: self.layout_debug,
                 overflow_reports: &mut self.overflow_reports,
                 inspector: inspector_capture.as_mut(),
@@ -2452,6 +2453,7 @@ fn paints_self(view: &View) -> bool {
     matches!(
         view.content,
         crate::Content::Image(..)
+            | crate::Content::Spatial { .. }
             | crate::Content::Typography { .. }
             | crate::Content::TextField { .. }
             | crate::Content::Custom(_)
@@ -2872,6 +2874,9 @@ fn command_bounds(cmd: &DrawCommand) -> Option<DamageRectF> {
         }
         C::DrawImage {
             rect, transform, ..
+        }
+        | C::DrawSpatial {
+            rect, transform, ..
         } => {
             let r = crate::core::Rect::new(
                 rect.x as f32,
@@ -3036,6 +3041,23 @@ fn commands_match_shifted(p: &DrawCommand, c: &DrawCommand, dy: i128) -> bool {
                 && pt.b == ct.b
                 && pt.c == ct.c
                 && pt.d == ct.d
+        }
+        (
+            C::DrawSpatial {
+                content: pc,
+                rect: pr,
+                transform: pt,
+            },
+            C::DrawSpatial {
+                content: cc,
+                rect: cr,
+                transform: ct,
+            },
+        ) => {
+            pc.fingerprint() == cc.fingerprint()
+                && rect_shifted(pr, cr, cr.y - pr.y)
+                && (cr.y as f32 + ct.f) - (pr.y as f32 + pt.f) == dy as f32
+                && (pt.a, pt.b, pt.c, pt.d, pt.e) == (ct.a, ct.b, ct.c, ct.d, ct.e)
         }
         (
             C::DrawText {

@@ -1156,6 +1156,14 @@ impl RenderBackend for CpuBackend {
                         }
                     }
                 }
+                // This backend has no 3D: what the view has behind
+                // it (its background) stays visible.
+                DrawCommand::DrawSpatial { .. } => {
+                    static NOTICE: std::sync::Once = std::sync::Once::new();
+                    NOTICE.call_once(|| {
+                        eprintln!("kairux: 3D views need the Vulkan renderer; only their background is drawn");
+                    });
+                }
                 DrawCommand::DrawText {
                     x,
                     y,

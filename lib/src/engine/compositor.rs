@@ -53,6 +53,8 @@ pub(super) struct Compositor<'list> {
     pub(super) pressed: Option<crate::ButtonId>,
     /// Same user text scale the layout pass measured with.
     pub(super) text_scale: f32,
+    /// Physical pixels per logical pixel.
+    pub(super) density: f32,
     /// Layout debug inspector configuration (Phase 07H.2).
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(super) debug_config: LayoutDebugConfig,
@@ -747,6 +749,7 @@ impl<'list> Compositor<'list> {
                     | Content::Custom(_)
                     | Content::TextField { .. }
                     | Content::Image(..)
+                    | Content::Spatial { .. }
                     | Content::Scroll { .. }
                     | Content::Transform { .. }
             );
@@ -770,6 +773,37 @@ impl<'list> Compositor<'list> {
                         radius: layout.view.radius,
                     },
                     opacity: *opacity,
+                    transform: to_device,
+                });
+                self.list.push(DrawCommand::PopClip);
+            }
+            Content::Spatial {
+                content, placement, ..
+            } => {
+                let inset = layout.view.padding.saturating_mul(2);
+                let rect = RoundedRect {
+                    x: content_x,
+                    y: content_y,
+                    width: layout.width.saturating_sub(inset),
+                    height: layout.height.saturating_sub(inset),
+                    radius: layout.view.radius,
+                };
+                if let Some(placement) = placement {
+                    placement.set(
+                        Rect::new(
+                            rect.x as f32,
+                            rect.y as f32,
+                            rect.width as f32,
+                            rect.height as f32,
+                        ),
+                        to_device,
+                        self.density,
+                    );
+                }
+                self.push_clip(bounds, clip_rect, to_device);
+                self.list.push(DrawCommand::DrawSpatial {
+                    content: content.clone(),
+                    rect,
                     transform: to_device,
                 });
                 self.list.push(DrawCommand::PopClip);
@@ -1325,6 +1359,7 @@ impl<'list> Compositor<'list> {
         let view = layout.view;
         let (kind, scroll_id, transform, text_len) = match &view.content {
             Content::Image(..) => ("Image", None, None, None),
+            Content::Spatial { .. } => ("SpatialView", None, None, None),
             Content::Stack(flow, _) => (
                 match flow {
                     crate::core::Flow::Overlay => "StackOverlay",
@@ -1705,6 +1740,7 @@ fn overflow_kind_name(layout: &Layout<'_>) -> &'static str {
     use crate::core::Flow;
     match &layout.view.content {
         Content::Image(..) => "Image",
+        Content::Spatial { .. } => "SpatialView",
         Content::Stack(flow, _) => match flow {
             Flow::Fixed(crate::core::Axis::Horizontal) => "Row",
             Flow::Fixed(crate::core::Axis::Vertical) => "Column",

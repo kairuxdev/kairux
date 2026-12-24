@@ -306,6 +306,13 @@ pub(crate) struct TextFieldContent {
 
 pub(crate) enum Content {
     Image(RgbImage, usize, usize, u8),
+    /// 3D scene with its preferred size.
+    Spatial {
+        content: std::sync::Arc<crate::core::SpatialContent>,
+        width: usize,
+        height: usize,
+        placement: Option<crate::core::SpatialPlacement>,
+    },
     Stack(Flow, Vec<View>),
     /// Render-only subtree transformation (M06.2): layout is
     /// fully transparent (the child measures and arranges as if
@@ -449,12 +456,40 @@ pub struct View {
     pub(crate) gesture_detectors: Vec<WidgetKey>,
 }
 
+impl Content {
+    fn mix_spatial(&self, hasher: &mut impl std::hash::Hasher) {
+        if let Content::Spatial {
+            content,
+            width,
+            height,
+            placement,
+        } = self
+        {
+            mix(hasher, 11u8);
+            mix(hasher, content.fingerprint());
+            mix(hasher, (*width, *height));
+            mix(hasher, placement.as_ref().map(|p| p.identity()));
+        }
+    }
+}
+
 impl Clone for Content {
     fn clone(&self) -> Self {
         match self {
             Content::Image(image, width, height, opacity) => {
                 Content::Image(image.clone(), *width, *height, *opacity)
             }
+            Content::Spatial {
+                content,
+                width,
+                height,
+                placement,
+            } => Content::Spatial {
+                content: content.clone(),
+                width: *width,
+                height: *height,
+                placement: placement.clone(),
+            },
             Content::Stack(flow, views) => Content::Stack(*flow, views.clone()),
             Content::Scroll {
                 id,
@@ -870,6 +905,10 @@ impl View {
                 mix(hasher, 10u8);
                 false
             }
+            Content::Spatial { .. } => {
+                view.content.mix_spatial(hasher);
+                false
+            }
             Content::Custom(paint) => {
                 mix(hasher, 8u8);
                 match paint.fingerprint() {
@@ -990,6 +1029,7 @@ impl View {
             Content::Custom(_) => 8,
             Content::SafeArea { .. } => 9,
             Content::Transform { .. } => 10,
+            Content::Spatial { .. } => 11,
         }
     }
 
@@ -1267,6 +1307,7 @@ impl View {
             Content::Typography { .. }
             | Content::TextField(_)
             | Content::Image(..)
+            | Content::Spatial { .. }
             | Content::Custom(_) => false,
         }
     }
@@ -1814,6 +1855,7 @@ impl View {
                 mix_color(&mut hasher, Some(*cursor_color));
             }
             Content::Reveal(..) => mix(&mut hasher, 7u8),
+            Content::Spatial { .. } => self.content.mix_spatial(&mut hasher),
             Content::Custom(paint) => {
                 mix(&mut hasher, 8u8);
                 if let Some(fingerprint) = paint.fingerprint() {
@@ -2036,6 +2078,7 @@ impl View {
                 mix_color(hasher, Some(*selection_color));
                 mix_color(hasher, Some(*cursor_color));
             }
+            Content::Spatial { .. } => view.content.mix_spatial(hasher),
             Content::Custom(paint) => {
                 mix(hasher, 8u8);
                 match paint.fingerprint() {

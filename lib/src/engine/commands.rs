@@ -53,6 +53,14 @@ pub(super) enum DrawCommand {
         opacity: u8,
         transform: Transform2D,
     },
+    /// 3D view drawn into its rect over what is already
+    /// there. Only the GPU backend draws it. `transform` maps
+    /// the rect into device space.
+    DrawSpatial {
+        content: std::sync::Arc<crate::core::SpatialContent>,
+        rect: RoundedRect,
+        transform: Transform2D,
+    },
     /// Whole text run at a logical position; the backend
     /// shapes it with `FontManager` (shared metrics and cache).
     /// `transform` maps layout-space glyph geometry into
@@ -142,6 +150,11 @@ impl core::fmt::Debug for DrawCommand {
                 f,
                 "DrawImage({}x{} @ {},{}, {}x{}, opacity={opacity})",
                 image.width, image.height, rect.x, rect.y, rect.width, rect.height
+            ),
+            DrawCommand::DrawSpatial { rect, .. } => write!(
+                f,
+                "DrawSpatial({}x{} @ {},{})",
+                rect.width, rect.height, rect.x, rect.y
             ),
             DrawCommand::DrawText { value, x, y, .. } => {
                 write!(f, "DrawText({value:.24?} @ {x},{y})")
@@ -264,6 +277,9 @@ pub(super) fn command_device_bounds(command: &DrawCommand) -> Option<CommandBoun
             *depth as f32 * 2.0 + 8.0,
         ),
         DrawCommand::DrawImage {
+            rect, transform, ..
+        }
+        | DrawCommand::DrawSpatial {
             rect, transform, ..
         } => transformed_bounds(
             *transform,
@@ -553,6 +569,25 @@ pub(super) fn hash_commands(commands: &[DrawCommand]) -> (u64, bool) {
                 mix(&mut hasher, transform.d.to_bits());
                 mix(&mut hasher, transform.e.to_bits());
                 mix(&mut hasher, transform.f.to_bits());
+            }
+            DrawCommand::DrawSpatial {
+                content,
+                rect,
+                transform,
+            } => {
+                mix(&mut hasher, 20u8);
+                mix(&mut hasher, content.fingerprint());
+                rect_mix(&mut hasher, rect);
+                for value in [
+                    transform.a,
+                    transform.b,
+                    transform.c,
+                    transform.d,
+                    transform.e,
+                    transform.f,
+                ] {
+                    mix(&mut hasher, value.to_bits());
+                }
             }
             DrawCommand::DrawText {
                 x,

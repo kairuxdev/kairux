@@ -10,5 +10,7 @@ layout(push_constant) uniform Push {
 layout(location = 0) out vec4 out_color;
 void main() {
     gl_Position = pc.mvp * vec4(position, 1.0);
+    // The camera looks with y up; Vulkan has it down.
+    gl_Position.y = -gl_Position.y;
     out_color = pc.color;
 }

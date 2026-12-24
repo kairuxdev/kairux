@@ -188,6 +188,7 @@ mod semantics;
 mod sized_box;
 mod skeleton;
 mod slider;
+mod spatial_view;
 mod stack;
 mod state;
 mod style;
@@ -276,6 +277,7 @@ pub use semantics::{
 };
 pub(crate) use semantics::{SemanticsActionCall, semantics_id};
 pub use sized_box::SizedBox;
+pub use spatial_view::SpatialView;
 pub(crate) use state::{
     BackBinding, BuildOutcome, ButtonBinding, DetectorRegistration, GestureBinding, KeyBinding,
     OwnedSubscription, PointerBinding, RegisteredOverlay, RetainedRegion, TextBinding,

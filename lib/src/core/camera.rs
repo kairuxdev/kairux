@@ -67,6 +67,7 @@ pub struct CameraGenerations {
 /// exactly one generation counter; derived data is keyed
 /// to the counter triple, so a stale matrix can never be
 /// served after mutation.
+#[derive(Clone)]
 pub struct Camera {
     position: Vec3,
     orientation: Quat,
@@ -224,6 +225,31 @@ impl Camera {
         self.far = far;
         self.generations.projection += 1;
         true
+    }
+
+    /// Everything that shapes the picture except the aspect,
+    /// which belongs to the view that shows it.
+    pub(crate) fn hash_view(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        let (kind, extent) = match self.projection {
+            CameraProjection::Perspective { fov_y_radians } => (0u8, fov_y_radians),
+            CameraProjection::Orthographic { half_height } => (1u8, half_height),
+        };
+        kind.hash(hasher);
+        for value in [
+            extent,
+            self.near,
+            self.far,
+            self.position.x,
+            self.position.y,
+            self.position.z,
+            self.orientation.x,
+            self.orientation.y,
+            self.orientation.z,
+            self.orientation.w,
+        ] {
+            value.to_bits().hash(hasher);
+        }
     }
 
     /// Viewport aspect (width/height) used by projection
