@@ -740,3 +740,64 @@ fn vertical_drag_on_field_inside_scroll_captures_without_scrolling() {
         offset_of(&runtime)
     );
 }
+
+/// Unstretched fields in a 400 px window.
+struct WidthApp;
+
+impl WidthApp {
+    const EMPTY: ButtonId = ButtonId(931);
+    const COMPACT: ButtonId = ButtonId(932);
+    const NARROW: ButtonId = ButtonId(933);
+    const LONG: ButtonId = ButtonId(934);
+}
+
+impl Application for WidthApp {
+    fn build(&self, theme: &MaterialTheme) -> View {
+        let mut store = kairux::widgets::StateStore::default();
+        self.build_with_context(theme, &mut BuildContext::new(&mut store))
+    }
+
+    fn build_with_context(&self, _theme: &MaterialTheme, ctx: &mut BuildContext) -> View {
+        let compact = kairux::widgets::ComponentStyle::new().min_width(60);
+        Column::new()
+            .child(TextField::new(key("empty"), Self::EMPTY).build(ctx))
+            .child(
+                TextField::new(key("compact"), Self::COMPACT)
+                    .control_style(compact)
+                    .build(ctx),
+            )
+            .child(
+                SizedBox::new()
+                    .width(120)
+                    .child(TextField::new(key("narrow"), Self::NARROW).build(ctx)),
+            )
+            .child(
+                TextField::new(key("long"), Self::LONG)
+                    .initial("A field with text wider than its minimum")
+                    .build(ctx),
+            )
+            .build()
+    }
+}
+
+#[test]
+fn short_fields_keep_a_usable_width() {
+    let mut runtime = Runtime::new(config(), WidthApp).unwrap();
+    runtime.render().unwrap();
+    let mut rect = |id| {
+        let (x, y) = find_point(&mut runtime, id);
+        runtime.pointer_down(x, y);
+        let mut right = x;
+        while right < 400 && runtime.pressed_button() == Some(id) {
+            runtime.pointer_cancel();
+            right += 1;
+            runtime.pointer_down(right, y);
+        }
+        runtime.pointer_cancel();
+        right - x
+    };
+    assert_eq!(rect(WidthApp::EMPTY), 200);
+    assert_eq!(rect(WidthApp::COMPACT), 60);
+    assert_eq!(rect(WidthApp::NARROW), 120, "available width wins");
+    assert!(rect(WidthApp::LONG) > 200, "content still grows the field");
+}

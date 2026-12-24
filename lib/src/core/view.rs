@@ -295,6 +295,9 @@ pub(crate) struct TextFieldContent {
     pub(crate) multiline: bool,
     pub(crate) min_lines: usize,
     pub(crate) max_lines: usize,
+    /// Preferred minimum outer width in logical pixels. The
+    /// available width wins when it is smaller.
+    pub(crate) min_width: usize,
     pub(crate) scroll_y: usize,
     pub(crate) placeholder_color: Color,
     pub(crate) selection_color: Color,
@@ -820,6 +823,7 @@ impl View {
                     multiline,
                     min_lines,
                     max_lines,
+                    min_width,
                     ..
                 } = &**c;
                 mix(hasher, 6u8);
@@ -837,6 +841,7 @@ impl View {
                 mix(hasher, *multiline);
                 mix(hasher, *min_lines);
                 mix(hasher, *max_lines);
+                mix(hasher, *min_width);
                 false
             }
             Content::Reveal(progress, _) => {
@@ -1780,6 +1785,7 @@ impl View {
                     multiline,
                     min_lines,
                     max_lines,
+                    min_width,
                     scroll_y,
                     placeholder_color,
                     selection_color,
@@ -1801,6 +1807,7 @@ impl View {
                 mix(&mut hasher, *multiline);
                 mix(&mut hasher, *min_lines);
                 mix(&mut hasher, *max_lines);
+                mix(&mut hasher, *min_width);
                 mix(&mut hasher, *scroll_y);
                 color(&mut hasher, Some(*placeholder_color));
                 color(&mut hasher, Some(*selection_color));

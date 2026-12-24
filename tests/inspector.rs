@@ -157,9 +157,8 @@ fn snapshot_hierarchy_identity_and_constraints() {
     let wide = snapshot
         .nodes
         .iter()
-        .find(|n| n.measured.0 == 200 && n.logical_bounds.2 == 200.0)
+        .find(|n| n.measured == (200, 24) && n.logical_bounds.2 == 200.0)
         .expect("wide measured node");
-    assert_eq!(wide.measured, (200, 24));
     let parent = snapshot
         .nodes
         .iter()

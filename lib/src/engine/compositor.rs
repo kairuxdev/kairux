@@ -937,6 +937,7 @@ impl<'list> Compositor<'list> {
                     multiline,
                     min_lines: _,
                     max_lines: _,
+                    min_width: _,
                     scroll_y,
                     placeholder_color,
                     selection_color,

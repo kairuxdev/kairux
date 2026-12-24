@@ -5,6 +5,13 @@ The format follows Keep a Changelog; versions are
 pre-1.0 (`0.0.x`) and the distributed revision is pinned
 in `release.toml`.
 
+## [Unreleased]
+
+- `TextField` is at least 200 logical pixels wide unless the
+  available space is narrower. `ComponentStyle::min_width`
+  changes the minimum. Fields that relied on shrinking to
+  their content are now wider.
+
 ## [0.0.5] — 2026-12-21
 
 Pre-alpha functional cut: the declarative motor becomes

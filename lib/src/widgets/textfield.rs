@@ -17,6 +17,10 @@ const DISABLED: Color = Color(170, 170, 175);
 const SUPPORTING: Color = Color(100, 100, 108);
 const ICON_TINT: Color = Color(110, 110, 115);
 
+/// Width of a field whose content is narrower, in logical
+/// pixels. The available width still caps it.
+const DEFAULT_MIN_WIDTH: usize = 200;
+
 /// When a field's validator runs for display (M07.3).
 /// `OnBlur` (default): errors appear after the field loses
 /// focus (touched) and then track the text live. `OnSubmit`:
@@ -254,6 +258,10 @@ impl TextFieldState {
 ///   inserts a break only in multiline mode; in
 ///   single-line mode it is a no-op (see validation:
 ///   a submit attempt).
+/// - A field with little or no text is 200 logical pixels
+///   wide, or as wide as the available space when that is
+///   narrower. `ComponentStyle::min_width` replaces the
+///   default; `stretch` and explicit widths still apply.
 /// - Cursor fixed visible with focus (no blinking in this
 ///   phase).
 pub struct TextField {
@@ -784,6 +792,7 @@ impl TextField {
             multiline,
             min_lines: effective_min_lines,
             max_lines: effective_max_lines,
+            min_width: resolved.min_width_value().unwrap_or(DEFAULT_MIN_WIDTH),
             scroll_y,
             placeholder_color,
             selection_color,

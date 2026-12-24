@@ -365,6 +365,7 @@ impl<'a> Layout<'a> {
                     multiline,
                     min_lines,
                     max_lines,
+                    min_width,
                     ..
                 } = &**c;
                 let shown: &str = if text.is_empty() {
@@ -478,7 +479,10 @@ impl<'a> Layout<'a> {
                 // Multiline fields instead fill the bounded
                 // inner width they wrapped at, so measure and
                 // paint wrap identically under stretch.
-                let natural = managed.layout.logical_width().ceil().max(0.0) as usize;
+                // An empty or short field stays wide enough to
+                // see and tap (`min_width`).
+                let natural = (managed.layout.logical_width().ceil().max(0.0) as usize)
+                    .max(min_width.saturating_sub(inset));
                 let width = match (available_width, *multiline) {
                     (None, _) => natural,
                     (Some(avail), true) if avail > inset => avail - inset,
