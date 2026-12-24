@@ -145,6 +145,7 @@ impl<A: Application> Runtime<A> {
                 spatial_index_alloc_bytes: gpu.spatial_index_alloc_bytes,
                 spatial_retired_bytes: gpu.spatial_retired_bytes,
                 spatial_uploads: gpu.spatial_uploads,
+                spatial_views_drawn: gpu.spatial_views_drawn,
                 spatial_depth_format: gpu.spatial_depth_format,
                 spatial_target_width: gpu.spatial_target_width,
                 spatial_target_height: gpu.spatial_target_height,

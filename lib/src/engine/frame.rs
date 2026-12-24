@@ -344,6 +344,9 @@ pub struct GpuInfo {
     pub spatial_retired_bytes: usize,
     /// Completed spatial mesh uploads.
     pub spatial_uploads: u64,
+    /// 3D views drawn so far. Views that did not change reuse
+    /// their picture and do not count.
+    pub spatial_views_drawn: u64,
     /// Selected spatial depth format (VkFormat; 0 = none).
     pub spatial_depth_format: u32,
     /// Spatial target extent (0 = not allocated).

@@ -555,6 +555,8 @@ pub struct DiagnosticsInfo {
     pub spatial_index_alloc_bytes: usize,
     pub spatial_retired_bytes: usize,
     pub spatial_uploads: u64,
+    /// 3D views drawn so far (unchanged ones do not count).
+    pub spatial_views_drawn: u64,
     /// Selected spatial depth format (0 = none allocated).
     pub spatial_depth_format: u32,
     pub spatial_target_width: u32,

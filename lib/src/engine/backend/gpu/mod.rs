@@ -1283,6 +1283,7 @@ impl RenderBackend for GpuBackend {
             spatial_index_alloc_bytes: self.spatial_diagnostics().index_alloc_bytes,
             spatial_retired_bytes: self.spatial_diagnostics().retired_bytes,
             spatial_uploads: self.spatial_diagnostics().uploads,
+            spatial_views_drawn: self.spatial_diagnostics().views_drawn,
             spatial_depth_format: self.spatial_diagnostics().depth_format,
             spatial_target_width: self.spatial_diagnostics().target_width,
             spatial_target_height: self.spatial_diagnostics().target_height,

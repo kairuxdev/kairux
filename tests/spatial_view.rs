@@ -227,6 +227,45 @@ fn a_gesture_finds_what_the_view_shows() {
     assert_eq!(pick(50.0, 50.0), None);
 }
 
+#[test]
+fn only_views_that_changed_are_drawn_again() {
+    let Some(mut gpu) = common::gpu_frame(300, 300, BACK, "3D view reuse") else {
+        return;
+    };
+    let (meshes, scene) = squares();
+    let view = |x: f32| SpatialView::new(meshes.clone(), scene.clone(), camera(x)).size(100, 100);
+    let pair = |first: f32, top: usize| {
+        Column::new()
+            .child(
+                Padding::new(top).child(
+                    Row::new()
+                        .child(view(first).build())
+                        .child(view(0.0).build()),
+                ),
+            )
+            .build()
+    };
+    gpu.render(&pair(1.0, 0)).unwrap();
+    assert_eq!(gpu.gpu_info().spatial_views_drawn, 2);
+
+    // The first view changes and the one after it stays: only
+    // the first is drawn, and not over the picture of the other.
+    gpu.render(&pair(1.2, 0)).unwrap();
+    assert_eq!(gpu.gpu_info().spatial_views_drawn, 3);
+    assert_px!(gpu, 150, 50, RED);
+    assert_px!(gpu, 60, 50, BACK);
+    // Only its area is painted again: 100x100 of 300x300.
+    let percent = gpu.frame_stats().damage_area_percent;
+    assert!(percent < 13.0, "{percent}% of the window");
+
+    // Moving the views, or drawing over them, costs no 3D.
+    gpu.render(&pair(1.2, 30)).unwrap();
+    gpu.render(&pair(1.2, 30).background(Color(1, 2, 3)))
+        .unwrap();
+    assert_eq!(gpu.gpu_info().spatial_views_drawn, 3);
+    assert_px!(gpu, 180, 80, RED);
+}
+
 struct Orbit;
 
 impl Application for Orbit {

@@ -226,6 +226,7 @@ pub struct SpatialGpuDiagnostics {
     pub index_alloc_bytes: usize,
     pub retired_bytes: usize,
     pub uploads: u64,
+    pub views_drawn: u64,
     pub depth_format: u32,
     pub target_width: u32,
     pub target_height: u32,
@@ -251,6 +252,7 @@ pub(crate) struct SpatialGpuState {
     live_index_req: usize,
     retired_bytes: usize,
     uploads: u64,
+    views_drawn: u64,
 }
 
 /// Retirement-backlog admission (pure): new uploads are
@@ -646,6 +648,7 @@ impl GpuBackend {
             index_alloc_bytes: self.spatial.live_index_req,
             retired_bytes: self.spatial.retired_bytes,
             uploads: self.spatial.uploads,
+            views_drawn: self.spatial.views_drawn,
             depth_format,
             target_width,
             target_height,
@@ -1484,6 +1487,7 @@ impl GpuBackend {
     pub(crate) fn spatial_record_views(&mut self, cmd: VkCommandBuffer) -> GpuResult<()> {
         for pass in std::mem::take(&mut self.spatial.passes) {
             self.spatial_record_pass(cmd, pass.target, &pass.draws, [0.0; 4])?;
+            self.spatial.views_drawn += 1;
             // Only now: a frame that was never recorded leaves
             // the previous picture in the target.
             if let Some(target) = self
