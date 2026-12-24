@@ -17,6 +17,7 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 mod activity;
+mod any_app;
 mod ffi;
 mod input;
 mod jni_bridge;
@@ -30,6 +31,20 @@ use std::ffi::c_void;
 #[cfg(target_os = "android")]
 use std::panic::AssertUnwindSafe;
 
+/// Sends panic messages to logcat: Android discards stderr, and
+/// a panic contained at the JNI boundary would leave no trace.
+#[cfg(target_os = "android")]
+fn log_panics() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            ffi::log_info(&info.to_string().replace('\0', " "));
+            previous(info);
+        }));
+    });
+}
+
 /// Entry point looked up by `NativeActivity` in this library.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -38,7 +53,8 @@ pub extern "C" fn ANativeActivity_onCreate(
     _saved_state: *mut c_void,
     _saved_state_size: usize,
 ) {
-    let app = HostApp::new();
+    log_panics();
+    let app = host_app();
     let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
         activity::install(activity.cast::<ffi::ANativeActivity>(), app);
     }));

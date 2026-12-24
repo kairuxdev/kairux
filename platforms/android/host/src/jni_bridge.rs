@@ -297,7 +297,12 @@ fn with_state_mut<R>(f: impl FnOnce(&mut HostState<crate::HostApp>) -> R) -> Opt
             // Poisoned by a contained panic: refusing access
             // is deliberate (see `jni_guard`); state may be
             // inconsistent and entries degrade to defaults.
-            log_info("jni: host lock poisoned; state access suspended");
+            // Entries run several times per frame: one line is
+            // enough and keeps the panic message in the log buffer.
+            static LOGGED: std::sync::Once = std::sync::Once::new();
+            LOGGED.call_once(|| {
+                log_info("jni: host lock poisoned; state access suspended");
+            });
             return None;
         }
     };
