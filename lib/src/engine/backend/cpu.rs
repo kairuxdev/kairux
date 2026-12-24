@@ -727,6 +727,10 @@ impl RenderBackend for CpuBackend {
         }
         self.masks.clear();
         self.stats.active_layers_max = 0;
+        // Advance the cache's frame counter so entries used in the
+        // previous frame become eligible for eviction, while entries
+        // used in the current frame are protected from eviction.
+        self.path_cache.begin_frame();
         self.stats.layers_completed = 0;
         self.stats.peak_intermediate_bytes = 0;
         self.stats.composite_duration = Duration::ZERO;
