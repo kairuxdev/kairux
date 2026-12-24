@@ -1847,6 +1847,16 @@ are diagnosed unavailable under this Wayland session
 pending until a compositor-supported capture exists.
 Engine Labs carries a Spatial Studio diagnostics section.
 
+KGA.5 (completed): 3D scenes inside the interface —
+`SpatialView` widget drawn by the GPU in the same frame as
+the 2D content, with layout size, window density, clipping,
+layers and transforms, picking through `SpatialPlacement`,
+instance colors, 4x multisampling, and no 3D work for still
+scenes. The KGA.4 request channel and readback bridge are
+removed (breaking). Lights and materials are the next 3D
+stage and are not started. See the KGA.5 record in
+kmath-audit.md.
+
 KGA.4 (completed): native production indexed 3D rendering —
 production spatial pipeline (per-instance MVP push
 constants, deterministic colors, BACK culling with CW/CCW

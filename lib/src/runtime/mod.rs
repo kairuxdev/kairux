@@ -833,11 +833,6 @@ pub struct Runtime<A: Application> {
     /// Runtime-inspection enablement + cache (M09.4).
     runtime_inspection_enabled: bool,
     last_runtime_snapshot: Option<std::sync::Arc<crate::widgets::RuntimeSnapshot>>,
-    /// Last spatial outcome snapshot for builds (KGA.4).
-    spatial_preview: Option<std::sync::Arc<crate::SpatialRenderOutcome>>,
-    /// Requests drained from the last commit outcome,
-    /// executed before the next render (KGA.4).
-    pending_spatial: Vec<crate::SpatialRenderRequest>,
     /// Retained regions whose claimed animations changed
     /// on the last tick (M08.2): consumed by the regional
     /// planner as explicit rebuild targets when no
@@ -1074,8 +1069,6 @@ struct BuildShared {
     overflow_reports: Vec<crate::OverflowReport>,
     /// Last runtime snapshot for build contexts (M09.4).
     runtime_snapshot: Option<std::sync::Arc<crate::widgets::RuntimeSnapshot>>,
-    /// Previous frame's spatial outcome (KGA.4 preview).
-    spatial_preview: Option<std::sync::Arc<crate::SpatialRenderOutcome>>,
 }
 
 fn build_with_store<A: Application>(
@@ -1094,7 +1087,6 @@ fn build_with_store<A: Application>(
     ctx.set_task_hub(shared.hub.clone());
     ctx.set_services(shared.services.clone());
     ctx.set_diagnostics(diagnostics);
-    ctx.set_spatial_preview(shared.spatial_preview.clone());
     ctx.set_scroll_offsets(shared.scroll_offsets.clone());
     ctx.set_painted_rects(shared.painted_rects.clone());
     ctx.set_focused_snapshot(shared.focused.clone());
@@ -1281,31 +1273,12 @@ impl<A: Application> Runtime<A> {
         self.rebuild_after_viewport_change(false)
     }
 
-    /// Executes spatial requests registered by the last
-    /// commit on the backend (KGA.4 §26): the outcome
-    /// becomes the preview snapshot for the next build.
-    fn execute_pending_spatial(&mut self) {
-        if self.pending_spatial.is_empty() {
-            return;
-        }
-        let requests: Vec<crate::SpatialRenderRequest> = std::mem::take(&mut self.pending_spatial);
-        for request in &requests {
-            let outcome = self.frame.execute_spatial_request(request);
-            self.spatial_preview = Some(std::sync::Arc::new(outcome));
-        }
-        // The preview lands in the NEXT build's snapshot:
-        // schedule one rebuild so it is consumed (builders
-        // guard re-registration by parameter hash).
-        self.merge_pending(Invalidation::Rebuild);
-    }
-
     /// Optionally reveals the active editor inside its scroll containers before
     /// presenting a smaller viewport.
     pub fn rebuild_after_viewport_change(&mut self, reveal_editor: bool) -> io::Result<()> {
         self.ensure_active("rebuild")?;
         let epoch = self.pending_epoch();
         self.rebuild_root_forced().map_err(state_io)?;
-        self.execute_pending_spatial();
         let target = reveal_editor.then(|| self.active_editor_button()).flatten();
         self.render_revealing(None, target)?;
         self.clear_pending(epoch);
@@ -2197,7 +2170,6 @@ impl<A: Application> Runtime<A> {
                     inspector_snapshot: self.last_inspector_snapshot.clone(),
                     overflow_reports: self.frame.overflow_reports().to_vec(),
                     runtime_snapshot: self.last_runtime_snapshot.clone(),
-                    spatial_preview: self.spatial_preview.clone(),
                 },
             );
             self.last_build_duration = build_started.elapsed();
@@ -2332,7 +2304,6 @@ impl<A: Application> Runtime<A> {
         let retention_suffixes = outcome.retention_scope_suffixes.clone();
         let inspector_enabled = outcome.inspector_enabled;
         let runtime_inspection_enabled = outcome.runtime_inspection_enabled;
-        self.pending_spatial = std::mem::take(&mut outcome.spatial_requests);
         let focus_requests = outcome.focus_requests.clone();
         store.retain_present(&outcome.retained, &retention_suffixes);
         store.commit_events(outcome.events);

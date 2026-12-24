@@ -7,6 +7,21 @@ in `release.toml`.
 
 ## [Unreleased]
 
+- `SpatialView` draws a 3D scene as a widget of the interface.
+  It takes its size from the layout, is drawn at the density of
+  the window with smooth edges, and clips, scrolls, fades and
+  turns like any other widget. A camera change shows in the
+  same frame, and a still scene is not drawn again. It needs
+  the Vulkan renderer; the CPU one shows only the background.
+- `SpatialPlacement` finds what a gesture touches in the view,
+  and `SpatialScene::set_color` colors an instance.
+- Breaking: `BuildContext::request_spatial`, `spatial_preview`
+  and `set_spatial_preview`, `Frame::execute_spatial_request`
+  and the `SpatialRenderRequest`, `SpatialRenderOutcome` and
+  `SpatialRenderStats` types are gone. Use `SpatialView`.
+  `SpatialInstance`, `PreparedInstance` and `SceneGenerations`
+  have a new field.
+- The GPU frees the meshes of a dropped `SpatialResources`.
 - CFF (`OTTO`) fonts and collections: Korean now renders
   with the Noto CJK fonts that Android and Linux ship.
   System discovery also reads `.otf` and `.otc` files.

@@ -326,10 +326,6 @@ pub(crate) struct BuildOutcome {
     )>,
     /// Scroll position adjustments to apply at commit (anchoring).
     pub(crate) scroll_adjustments: Vec<(crate::ScrollId, (f32, f32))>,
-    /// Spatial render requests registered by this build
-    /// (KGA.4): executed by the Runtime on the backend
-    /// after commit, before the frame render.
-    pub(crate) spatial_requests: Vec<crate::SpatialRenderRequest>,
     /// Keyboard bindings claimed in this build (Phase
     /// 07G): shortcuts and focused-control key handlers.
     pub(crate) key_bindings: Vec<KeyBinding>,
@@ -1060,10 +1056,6 @@ pub struct BuildContext<'store> {
     callbacks: HashMap<WidgetKey, ButtonId>,
     issued: u64,
     diagnostics: DiagnosticsInfo,
-    /// Previous frame's spatial outcome snapshot (KGA.4).
-    spatial_preview: Option<std::sync::Arc<crate::SpatialRenderOutcome>>,
-    /// Requests registered this build (KGA.4).
-    spatial_requests: Vec<crate::SpatialRenderRequest>,
     /// Scope suffixes registered for retention (M08.5).
     retained_scope_suffixes: Vec<String>,
     /// Focus requests queued for commit application.
@@ -1202,8 +1194,6 @@ impl<'store> BuildContext<'store> {
             scroll_offsets: std::collections::HashMap::new(),
             painted_rects: std::sync::Arc::new(std::collections::HashMap::new()),
             diagnostics: DiagnosticsInfo::default(),
-            spatial_preview: None,
-            spatial_requests: Vec::new(),
             retained_scope_suffixes: Vec::new(),
             focus_requests: Vec::new(),
             inspector_claim: None,
@@ -1467,29 +1457,6 @@ impl<'store> BuildContext<'store> {
     /// Installs diagnostics for this pass, including manual previews.
     pub fn set_diagnostics(&mut self, diagnostics: DiagnosticsInfo) {
         self.diagnostics = diagnostics;
-    }
-
-    /// Installs the previous frame's spatial preview
-    /// (KGA.4 readback bridge snapshot, like diagnostics).
-    pub fn set_spatial_preview(
-        &mut self,
-        preview: Option<std::sync::Arc<crate::SpatialRenderOutcome>>,
-    ) {
-        self.spatial_preview = preview;
-    }
-
-    /// Previous frame's native spatial render outcome, if
-    /// any request executed. One-frame lag is inherent to
-    /// the build->render order (documented bridge contract).
-    pub fn spatial_preview(&self) -> Option<&crate::SpatialRenderOutcome> {
-        self.spatial_preview.as_deref()
-    }
-
-    /// Registers an explicit spatial render request for
-    /// execution after this build commits (KGA.4 §26).
-    /// Widget code never touches the backend directly.
-    pub fn request_spatial(&mut self, request: crate::SpatialRenderRequest) {
-        self.spatial_requests.push(request);
     }
 
     /// Runtime snapshot for this build.
@@ -2505,7 +2472,6 @@ impl<'store> BuildContext<'store> {
             gesture_bindings: std::mem::take(&mut self.gesture_bindings),
             scroll_controllers: std::mem::take(&mut self.staged_scroll_controllers),
             scroll_adjustments: std::mem::take(&mut self.scroll_adjustments),
-            spatial_requests: std::mem::take(&mut self.spatial_requests),
         })
     }
 }

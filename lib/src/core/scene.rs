@@ -126,6 +126,9 @@ static NEXT_STORE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 pub struct SpatialResources {
     /// Process-unique store identity (see `NEXT_STORE_ID`).
     store_id: u64,
+    /// Dies with the store: GPU caches watch it to free
+    /// the meshes nobody can draw any more.
+    alive: std::sync::Arc<()>,
     slots: Vec<Slot>,
     free_slots: Vec<u32>,
     live_count: usize,
@@ -137,6 +140,7 @@ impl Default for SpatialResources {
     fn default() -> Self {
         Self {
             store_id: NEXT_STORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            alive: std::sync::Arc::new(()),
             slots: Vec::new(),
             free_slots: Vec::new(),
             live_count: 0,
@@ -149,6 +153,11 @@ impl Default for SpatialResources {
 impl SpatialResources {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+    pub(crate) fn alive(&self) -> std::sync::Weak<()> {
+        std::sync::Arc::downgrade(&self.alive)
     }
 
     /// Process-unique identity of this store. GPU caches
@@ -990,74 +999,6 @@ impl SpatialPlacement {
             ..PickBudgets::default()
         };
         Some(scene.pick(resources, &ray, &budgets))
-    }
-}
-
-/// Explicit native spatial render request (KGA.4 §26):
-/// the narrow channel from widget builds to the backend.
-/// Carries owned resources + packet + camera so execution
-/// needs no borrowed application state. `readback` opts
-/// into the labeled temporary CPU bridge (KGA.5 owns
-/// zero-copy composition).
-pub struct SpatialRenderRequest {
-    pub resources: SpatialResources,
-    pub packet: PreparedScene,
-    pub camera: crate::core::camera::CameraDerived,
-    pub viewport: crate::core::camera::Viewport,
-    pub clear_color: [f32; 4],
-    pub readback: bool,
-    /// Bounded synchronous uploads per render (§22):
-    /// entries needing upload beyond the cap are deferred
-    /// (counted), never stalling the frame unboundedly.
-    pub max_uploads_per_frame: usize,
-}
-
-/// Measured production-render accounting (§36). Durations
-/// are CPU wall times of the synchronous KGA.4 path;
-/// `gpu_execution_us` stays `None` until timestamp queries
-/// are wired for spatial submits (reported unavailable,
-/// never as zero).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SpatialRenderStats {
-    pub drawn_instances: usize,
-    pub triangles: u64,
-    pub draw_calls: u64,
-    pub uploads: u64,
-    pub deferred_uploads: usize,
-    pub stale_skipped: usize,
-    pub degenerate_skipped: usize,
-    pub cache_hits: u64,
-    pub cache_misses: u64,
-    pub culled_instances: usize,
-    pub prep_us: u64,
-    pub record_submit_us: u64,
-    pub fence_wait_us: u64,
-    pub gpu_execution_us: Option<u64>,
-}
-
-/// Outcome of one production spatial render. `pixels` is
-/// RGBA8 only when the request asked for the readback
-/// bridge.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SpatialRenderOutcome {
-    pub rendered: bool,
-    pub reason: Option<String>,
-    pub pixels: Option<Vec<u8>>,
-    pub width: u32,
-    pub height: u32,
-    pub stats: SpatialRenderStats,
-}
-
-impl SpatialRenderOutcome {
-    pub fn unsupported(reason: &str) -> Self {
-        Self {
-            rendered: false,
-            reason: Some(reason.to_string()),
-            pixels: None,
-            width: 0,
-            height: 0,
-            stats: SpatialRenderStats::default(),
-        }
     }
 }
 

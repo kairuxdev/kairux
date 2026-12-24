@@ -11,8 +11,8 @@ use kairux::core::mesh::fixtures;
 use kairux::prelude::*;
 use kairux::widgets::GestureDetector;
 use kairux::{
-    Affine3D, Camera, CameraProjection, Frame, SpatialPlacement, SpatialResources, SpatialScene,
-    SpatialView, Transform2D, TransformOrigin, Vec3, transform_view,
+    Affine3D, Camera, CameraProjection, Frame, MeshId, SpatialPlacement, SpatialResources,
+    SpatialScene, SpatialView, Transform2D, TransformOrigin, Vec3, transform_view,
 };
 
 const BACK: Color = Color(10, 20, 30);
@@ -306,6 +306,67 @@ fn edges_are_smooth() {
     assert_eq!(steps.len(), 3, "{steps:?}");
 }
 
+#[test]
+fn depth_mirrors_and_distance_are_right() {
+    let Some(mut gpu) = common::gpu_frame(100, 100, BACK, "3D depth") else {
+        return;
+    };
+    let mut meshes = SpatialResources::new();
+    let quad = meshes.insert(fixtures::quad()).unwrap();
+    let triangle = meshes.insert(fixtures::triangle()).unwrap();
+    let meshes = Arc::new(meshes);
+    let mut show = |instances: &[(MeshId, Affine3D, Color)]| {
+        let mut scene = SpatialScene::new();
+        for (mesh, transform, color) in instances {
+            let id = scene
+                .add_instance(&meshes, *mesh, *transform, true)
+                .unwrap();
+            scene.set_color(id, *color);
+        }
+        let view = SpatialView::new(meshes.clone(), scene, camera(0.0)).size(100, 100);
+        gpu.render(&view.build()).unwrap();
+        at(&gpu, 50, 50)
+    };
+    let away = |z: f32| Affine3D::from_translation(Vec3::new(0.0, 0.0, z));
+
+    // The nearest wins in either order.
+    let near = (quad, away(1.0), RED);
+    let far = (quad, away(-1.0), BLUE);
+    assert!(close(show(&[near, far]), RED));
+    assert!(close(show(&[far, near]), RED));
+
+    // A mirrored instance still shows its front, and the back of
+    // a face or what is past the far plane does not show.
+    let mirrored = Affine3D::from_scale(Vec3::new(-2.0, 2.0, 1.0));
+    assert!(close(show(&[(triangle, mirrored, RED)]), RED));
+    let turned = Affine3D::from_scale(Vec3::new(-1.0, 1.0, -1.0));
+    assert!(close(show(&[(quad, turned, RED)]), BACK));
+    assert!(close(show(&[(quad, away(-500.0), RED)]), BACK));
+}
+
+#[test]
+fn instances_share_one_upload() {
+    let Some(mut gpu) = common::gpu_frame(100, 100, BACK, "3D instances") else {
+        return;
+    };
+    let mut meshes = SpatialResources::new();
+    let cube = meshes.insert(fixtures::cube()).unwrap();
+    let mut scene = SpatialScene::new();
+    for i in 0..1000u32 {
+        let (x, y) = ((i % 32) as f32 * 0.1, (i / 32) as f32 * 0.1);
+        let place = Affine3D::from_linear_translation(
+            kairux::Mat3::from_diagonal(Vec3::new(0.04, 0.04, 0.04)),
+            Vec3::new(x - 1.6, y - 1.6, 0.0),
+        );
+        scene.add_instance(&meshes, cube, place, true).unwrap();
+    }
+    let view = SpatialView::new(meshes, scene, camera(0.0)).size(100, 100);
+    gpu.render(&view.build()).unwrap();
+    let info = gpu.gpu_info();
+    assert_eq!((info.spatial_uploads, info.spatial_meshes), (1, 1));
+    assert!(!close(at(&gpu, 50, 50), BACK));
+}
+
 struct Orbit;
 
 impl Application for Orbit {
@@ -348,4 +409,42 @@ fn a_drag_moves_the_camera_in_the_same_frame() {
     // Two units: the red square is now at the left edge.
     assert!(close(runtime.pixels()[90 * 200 + 45], RED));
     assert!(!close(runtime.pixels()[90 * 200 + 110], RED));
+}
+
+#[test]
+fn the_gallery_orbits_and_picks() {
+    use kairux::gallery::{GalleryApp, GalleryScreen};
+    if common::gpu_frame(8, 8, BACK, "3D gallery").is_none() {
+        return;
+    }
+    // Tall, so that nothing has to scroll.
+    let config = "width = 800\nheight = 2400\ntheme = light\nfont = roboto\nbackend = gpu";
+    let app = GalleryApp::with_screen(GalleryScreen::EngineLabs);
+    let mut runtime = Runtime::new(config.parse().unwrap(), app).unwrap();
+    runtime.render().unwrap();
+    common::activate(&mut runtime, "Graphics");
+    common::activate(&mut runtime, "Spatial 3D");
+    let scene = |runtime: &Runtime<GalleryApp>| {
+        let (x, y, w, h) = common::nodes_with_label(runtime, "3D scene")[0].bounds;
+        let rows = y as usize..(y + h) as usize;
+        let columns = x as usize..(x + w) as usize;
+        let pixels: Vec<Color> = rows
+            .flat_map(|y| runtime.pixels()[y * 800..][columns.clone()].to_vec())
+            .collect();
+        (pixels, (x + w / 2.0) as usize, (y + h / 2.0) as usize)
+    };
+    let orange = Color(255, 109, 0);
+    let (before, x, y) = scene(&runtime);
+    assert!(!before.contains(&orange));
+    common::activate(&mut runtime, "Orbit R");
+    let (orbited, ..) = scene(&runtime);
+    assert_ne!(orbited, before, "the camera shows in the same frame");
+
+    // A tap colors the face under it.
+    common::pointer_down(&mut runtime, x, y, 1_000_000);
+    common::pointer_up(&mut runtime, x, y, 1_050_000);
+    runtime.flush().unwrap();
+    runtime.render().unwrap();
+    let (picked, ..) = scene(&runtime);
+    assert!(close(picked[picked.len() / 2 + 230], orange));
 }

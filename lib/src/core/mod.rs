@@ -26,8 +26,7 @@ pub(crate) use scene::SpatialContent;
 pub use scene::{
     InstanceId, MeshId, PickBudgets, PickHit, PickReport, PickStatus, PrepareStats,
     PreparedInstance, PreparedScene, SceneError, SceneGenerations, SpatialInstance,
-    SpatialPlacement, SpatialRenderOutcome, SpatialRenderRequest, SpatialRenderStats,
-    SpatialResources, SpatialScene,
+    SpatialPlacement, SpatialResources, SpatialScene,
 };
 
 pub use color::{BlendMode, Color, ColorA, Premultiplied};

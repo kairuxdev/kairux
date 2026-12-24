@@ -242,3 +242,16 @@ its title color and background no longer follow the theme.
 Exhaustive literals of `SemanticsDesc`, `TextStyle`, `ViewportInfo` and
 `DiagnosticsInfo` need `..Default::default()`. `SemanticsNode` has no
 default: literals must list its new fields.
+
+## Unreleased (since 0.0.5)
+
+Source-breaking (migration required):
+
+- `BuildContext::request_spatial`, `spatial_preview` and
+  `set_spatial_preview`, `Frame::execute_spatial_request` and
+  the `SpatialRender*` types are removed. Build a `SpatialView`
+  from the same `SpatialResources`, `SpatialScene` and `Camera`;
+  it draws in the same frame and needs no pixels copied back.
+- `SpatialInstance`, `PreparedInstance` and `SceneGenerations`
+  gained a field (`color`, `color` and `appearance`): exhaustive
+  literals and patterns must add it.

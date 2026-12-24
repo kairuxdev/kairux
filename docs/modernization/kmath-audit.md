@@ -1385,6 +1385,9 @@ still needs real pointer injection (unavailable here);
 visual acceptance of interactions remains pending,
 technical acceptance is demonstrated.
 
+(KGA.5 removed the request channel and the readback bridge
+described above.)
+
 KGA.5 readiness: spatial target sampling as texture,
 layout transitions at composition, same-device
 compositing into the 2D frame, widget viewport binding,
@@ -1392,3 +1395,44 @@ clipping/opacity/damage for spatial surfaces, target
 pooling for multiple viewports, input routing already
 exists (GestureDetector), async frame-slot submits for
 spatial draws, and retirement of the readback bridge.
+
+## KGA.5 3D scenes inside the interface
+
+`SpatialView` replaces the request channel and the readback
+bridge of KGA.4. A view is one display-list command,
+`DrawSpatial`, and the frame that contains it also draws its
+scene: there is no second submission and no frame of delay.
+
+- **Targets.** The render pass, layout and pipelines are shared;
+  they do not depend on the extent. Each view draws into its own
+  color and depth target. Targets are reused by extent, retired
+  after 120 idle frames, and limited to 512 MiB on desktop and
+  128 MiB on phones.
+- **Composition.** Before the 2D passes, each view whose picture
+  changed is drawn into its target. The image pipeline then
+  samples it as premultiplied color, so clips, rounded corners,
+  transforms, layers and opacity need no 3D code. The vertex
+  shader turns y down, so `det >= 0` instances are CCW.
+- **Reuse.** The key of a picture is a fingerprint of its
+  content (meshes, instances, colors, camera) and its extent.
+  Pictures still valid are claimed before any target is given
+  away. `spatial_views_drawn` counts the views drawn.
+- **Quality.** Four samples a pixel, resolved at the end of the
+  pass. Depth and samples are transient attachments, in lazily
+  allocated memory where the device has it. A view whose samples
+  do not fit in the budget is drawn with one.
+- **Limits.** A view that does not fit is left out and reported
+  as an unsupported operation; the rest of the frame is drawn.
+  Meshes are freed when their `SpatialResources` is dropped.
+- **CPU renderer.** It draws the background of the view and
+  prints one notice. There is no CPU rasterizer for 3D.
+
+`tests/spatial_view.rs` covers it, with no errors from the
+Vulkan validation layer. Colors are flat: lights, materials,
+mesh textures, shadows and model loading are not part of KGA.5.
+
+Physical check (2026-12-24, Android phone with Adreno 619):
+the Gallery scene was drawn at 971x660 with four samples
+(23.8 MB). A tap picked the face under it, a drag turned the
+camera, and the 1,000-instance scene and page scrolling were
+right, with no crash. Visual acceptance belongs to the owner.

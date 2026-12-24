@@ -324,15 +324,6 @@ pub(super) trait RenderBackend {
         GpuInfo::default()
     }
 
-    /// Executes one production spatial render request
-    /// (KGA.4). Default: unsupported (CPU backend).
-    fn render_spatial(
-        &mut self,
-        _request: &crate::SpatialRenderRequest,
-    ) -> crate::SpatialRenderOutcome {
-        crate::SpatialRenderOutcome::unsupported("backend has no native spatial renderer")
-    }
-
     /// Attaches a native window surface for direct
     /// presentation. Returns whether attachment succeeded;
     /// false keeps the CPU-mirror presentation path.

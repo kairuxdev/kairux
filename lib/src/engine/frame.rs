@@ -1077,16 +1077,6 @@ impl Frame {
         self.backend.gpu_info()
     }
 
-    /// Executes one explicit spatial render request on
-    /// the active backend (KGA.4). CPU backend reports
-    /// unsupported; Vulkan renders natively.
-    pub fn execute_spatial_request(
-        &mut self,
-        request: &crate::SpatialRenderRequest,
-    ) -> crate::SpatialRenderOutcome {
-        self.backend.render_spatial(request)
-    }
-
     /// Attaches a native window surface for direct GPU
     /// presentation (Linux/X11). Returns whether the
     /// backend accepted it; false keeps mirror presenting.

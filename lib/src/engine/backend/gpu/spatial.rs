@@ -8,8 +8,8 @@
 //!
 //! Camera, materials and scene walk live elsewhere.
 //! Ordinary 2D frames never touch this state (everything
-//! is created on first spatial use). CPU `MeshData` stays the resource
-//! authority; this module is its backend-owned GPU table.
+//! is created on first spatial use). CPU `MeshData` stays the
+//! resource authority; this module is its backend-owned GPU table.
 
 use std::collections::HashMap;
 use std::ptr;
@@ -92,6 +92,8 @@ pub(crate) struct SpatialMeshGpu {
     /// Vulkan memory-requirement bytes (>= requested).
     vertex_req: usize,
     index_req: usize,
+    /// The store the mesh comes from.
+    source: std::sync::Weak<()>,
 }
 
 impl SpatialMeshGpu {
@@ -345,6 +347,20 @@ impl GpuBackend {
         }
     }
 
+    /// Retires the meshes whose store the application dropped.
+    pub(crate) fn spatial_trim_meshes(&mut self) {
+        let dead: Vec<SpatialMeshKey> = self
+            .spatial
+            .meshes
+            .iter()
+            .filter(|(_, mesh)| mesh.source.strong_count() == 0)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in dead {
+            self.spatial_release_mesh(key.store, key.mesh);
+        }
+    }
+
     fn spatial_retire_mesh(&mut self, mesh: SpatialMeshGpu) {
         // Bounded-retirement policy (KRA.2 §8): drain aged
         // entries FIRST so the backlog tracks only the
@@ -451,7 +467,8 @@ impl GpuBackend {
                 "spatial retirement backlog over budget; retry after frames advance".to_string(),
             ));
         }
-        let owned = self.spatial_upload_mesh(mesh, revision)?;
+        let mut owned = self.spatial_upload_mesh(mesh, revision)?;
+        owned.source = resources.alive();
         self.spatial.uploads += 1;
         if let Some(old) = self.spatial.meshes.insert(key, owned) {
             // Replaced revision: old buffers retire at the
@@ -629,6 +646,7 @@ impl GpuBackend {
             index_bytes,
             vertex_req,
             index_req,
+            source: std::sync::Weak::new(),
         };
         self.spatial.live_vertex_bytes += vertex_bytes;
         self.spatial.live_vertex_req += vertex_req;
@@ -1279,48 +1297,17 @@ impl GpuBackend {
         resources: &SpatialResources,
         packet: &crate::PreparedScene,
         camera: &crate::CameraDerived,
-        max_uploads: usize,
-        stats: &mut crate::SpatialRenderStats,
     ) -> GpuResult<Vec<SpatialDraw>> {
         let mut items: Vec<SpatialDraw> = Vec::new();
-        let mut uploads_used = 0usize;
         for entry in packet.eligible() {
-            let Some(revision) = entry.mesh_revision else {
-                stats.stale_skipped += 1;
-                continue;
-            };
-            if resources.revision_of(entry.mesh) != Some(revision) {
-                stats.stale_skipped += 1;
-                continue;
-            }
             let det = entry.transform.determinant();
             if det == 0.0 || !det.is_finite() {
-                stats.degenerate_skipped += 1;
                 continue;
             }
-            let key = SpatialMeshKey::new(resources.store_id(), entry.mesh);
-            let cached = self
-                .spatial
-                .meshes
-                .get(&key)
-                .is_some_and(|g| g.revision == revision);
-            if cached {
-                stats.cache_hits += 1;
-            } else {
-                stats.cache_misses += 1;
-                if uploads_used >= max_uploads {
-                    stats.deferred_uploads += 1;
-                    continue;
-                }
-                match self.spatial_ensure_mesh(resources, entry.mesh) {
-                    Ok(Some(())) => {
-                        uploads_used += 1;
-                        stats.uploads += 1;
-                    }
-                    Ok(None) => continue, // empty mesh: nothing to draw
-                    Err(e) => return Err(e),
-                }
+            if self.spatial_ensure_mesh(resources, entry.mesh)?.is_none() {
+                continue; // Empty mesh: nothing to draw.
             }
+            let key = SpatialMeshKey::new(resources.store_id(), entry.mesh);
             let Some(gpu) = self.spatial.meshes.get(&key) else {
                 continue;
             };
@@ -1343,7 +1330,6 @@ impl GpuBackend {
         cmd: VkCommandBuffer,
         target_id: u64,
         items: &[SpatialDraw],
-        clear_color: [f32; 4],
     ) -> GpuResult<()> {
         // SAFETY: the draws reference cache-owned buffers that
         // stay alive (retirement is frame-margined).
@@ -1360,7 +1346,8 @@ impl GpuBackend {
             let clears = [
                 VkClearValue {
                     color: VkClearColorValueF32 {
-                        float32: clear_color,
+                        // Transparent: the view has its own background.
+                        float32: [0.0; 4],
                     },
                 },
                 depth_clear_value(1.0),
@@ -1541,9 +1528,7 @@ impl GpuBackend {
         let packet = content
             .scene
             .prepare(&content.resources, Some(&camera.frustum));
-        let mut stats = crate::SpatialRenderStats::default();
-        let draws =
-            self.spatial_draws(&content.resources, &packet, &camera, usize::MAX, &mut stats)?;
+        let draws = self.spatial_draws(&content.resources, &packet, &camera)?;
         let id = self.spatial_acquire_target(key.physical.0, key.physical.1)?;
         let view = {
             let target = self.spatial_target(id).expect("acquired above");
@@ -1582,7 +1567,7 @@ impl GpuBackend {
     /// Draws the changed views into their targets.
     pub(crate) fn spatial_record_views(&mut self, cmd: VkCommandBuffer) -> GpuResult<()> {
         for pass in std::mem::take(&mut self.spatial.passes) {
-            self.spatial_record_pass(cmd, pass.target, &pass.draws, [0.0; 4])?;
+            self.spatial_record_pass(cmd, pass.target, &pass.draws)?;
             self.spatial.views_drawn += 1;
             // Only now: a frame that was never recorded leaves
             // the previous picture in the target.
@@ -1605,160 +1590,12 @@ impl GpuBackend {
         }
         self.spatial_process_retired_forced();
     }
-
-    /// Production spatial render (KGA.4): consumes a
-    /// prepared packet + derived camera, draws eligible
-    /// instances from the revision-keyed GPU cache with
-    /// per-instance MVP push constants (CPU-composed
-    /// `view_proj * model`, f32 — documented approximation;
-    /// picking keeps exact transforms separately). Face
-    /// policy: front CCW for det>=0 models, CW for
-    /// reflections, BACK culling.
-    /// Synchronous fence contract (KGA.5 owns
-    /// async frame slots). Uploads are capped per call.
-    pub(crate) fn spatial_render_production(
-        &mut self,
-        request: &crate::SpatialRenderRequest,
-    ) -> GpuResult<crate::SpatialRenderOutcome> {
-        use crate::{SpatialRenderOutcome, SpatialRenderStats};
-        use std::time::Instant;
-
-        if request.packet.store_id != request.resources.store_id() {
-            return Err(GpuError::Unsupported(
-                "prepared packet belongs to a different resource store".to_string(),
-            ));
-        }
-        let width = request.viewport.physical_width;
-        let height = request.viewport.physical_height;
-        if width == 0 || height == 0 {
-            return Err(GpuError::Unsupported(
-                "spatial viewport physical extent is zero".to_string(),
-            ));
-        }
-        let mut stats = SpatialRenderStats {
-            culled_instances: request.packet.stats.culled,
-            ..Default::default()
-        };
-        let prep_start = Instant::now();
-        let target_id = self.spatial_acquire_target(width, height)?;
-        let items = self.spatial_draws(
-            &request.resources,
-            &request.packet,
-            &request.camera,
-            request.max_uploads_per_frame,
-            &mut stats,
-        )?;
-        stats.drawn_instances = items.len();
-        stats.draw_calls = items.len() as u64;
-        stats.triangles = items.iter().map(|i| u64::from(i.index_count / 3)).sum();
-        stats.prep_us = prep_start.elapsed().as_micros() as u64;
-
-        let readback_buffer: Option<GpuBuffer> = if request.readback {
-            let bytes = (width as usize)
-                .checked_mul(height as usize)
-                .and_then(|p| p.checked_mul(4))
-                .ok_or_else(|| GpuError::Unsupported("readback size overflow".to_string()))?;
-            if bytes > MAX_SPATIAL_UPLOAD_BYTES {
-                return Err(GpuError::Unsupported(
-                    "readback target over staging budget".to_string(),
-                ));
-            }
-            Some(GpuBuffer::create(
-                &self.ctx,
-                bytes as u64,
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            )?)
-        } else {
-            None
-        };
-
-        // SAFETY: items reference cache-owned buffers that
-        // stay alive (retirement is frame-margined); the
-        // synchronous fence below completes before return.
-        unsafe {
-            let record_start = Instant::now();
-            self.commands.wait_previous(&self.ctx)?;
-            self.commands.begin(&self.ctx)?;
-            let cmd = self.commands.buffer;
-            self.spatial_record_pass(cmd, target_id, &items, request.clear_color)?;
-            let lib = &self.ctx.lib;
-            let target = self.spatial_target(target_id).expect("acquired above");
-            if let Some(buffer) = &readback_buffer {
-                self.barrier_image(
-                    cmd,
-                    target.color.image,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    VK_ACCESS_TRANSFER_READ_BIT,
-                )?;
-                let copy = VkBufferImageCopy {
-                    buffer_offset: 0,
-                    buffer_row_length: 0,
-                    buffer_image_height: 0,
-                    image_subresource: VkImageSubresourceLayers {
-                        aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
-                        mip_level: 0,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    },
-                    image_offset: VkOffset3D { x: 0, y: 0, z: 0 },
-                    image_extent: VkExtent3D {
-                        width,
-                        height,
-                        depth: 1,
-                    },
-                };
-                lib.dev(&lib.cmd_copy_image_to_buffer, "vkCmdCopyImageToBuffer")?(
-                    cmd,
-                    target.color.image,
-                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    buffer.buffer,
-                    1,
-                    &copy,
-                );
-            }
-            self.commands.submit(&self.ctx)?;
-            stats.record_submit_us = record_start.elapsed().as_micros() as u64;
-            let wait_start = Instant::now();
-            self.commands.wait_previous(&self.ctx)?;
-            stats.fence_wait_us = wait_start.elapsed().as_micros() as u64;
-        }
-        // The GPU is done with it: the next request may take it.
-        if let Some(target) = self.spatial.targets.iter_mut().find(|t| t.id == target_id) {
-            target.last_used = 0;
-        }
-        let pixels = match readback_buffer {
-            Some(mut buffer) => {
-                let mapped = buffer.map(&self.ctx)?;
-                let len = buffer.size as usize;
-                // SAFETY: completion fenced above.
-                let out = unsafe { std::slice::from_raw_parts(mapped, len) }.to_vec();
-                buffer.unmap(&self.ctx);
-                Some(out)
-            }
-            None => None,
-        };
-        Ok(SpatialRenderOutcome {
-            rendered: true,
-            reason: None,
-            pixels,
-            width,
-            height,
-            stats,
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SpatialScene;
     use crate::core::mesh::fixtures;
-    use crate::core::spatial::{Affine3D, Vec3};
 
     fn strict() -> bool {
         std::env::var("KAIRUX_STRICT_GPU").is_ok_and(|v| v != "0")
@@ -1924,292 +1761,27 @@ mod tests {
         assert!(backend.spatial.retired_targets.is_empty());
     }
 
-    fn production_request(
-        resources: crate::SpatialResources,
-        scene: &crate::SpatialScene,
-        camera: &mut crate::Camera,
-        max_uploads: usize,
-    ) -> crate::SpatialRenderRequest {
-        let viewport =
-            crate::Viewport::new(crate::Rect::new(0.0, 0.0, 64.0, 64.0), 64, 64, 1.0).unwrap();
-        camera.set_aspect(viewport.aspect().unwrap());
-        let derived = camera.derived().unwrap();
-        let packet = scene.prepare(&resources, Some(&derived.frustum));
-        crate::SpatialRenderRequest {
-            resources,
-            packet,
-            camera: derived,
-            viewport,
-            clear_color: [0.0, 0.0, 0.0, 1.0],
-            readback: true,
-            max_uploads_per_frame: max_uploads,
+    #[test]
+    fn meshes_go_away_with_their_store() {
+        let Some(mut backend) = backend_or_skip() else {
+            return;
+        };
+        let mut kept = SpatialResources::new();
+        let cube = kept.insert(fixtures::cube()).unwrap();
+        backend.spatial_ensure_mesh(&kept, cube).unwrap();
+        // More stores than the cache holds, one at a time.
+        for _ in 0..MAX_SPATIAL_MESHES + 1 {
+            let mut store = SpatialResources::new();
+            let mesh = store.insert(fixtures::triangle()).unwrap();
+            backend.spatial_ensure_mesh(&store, mesh).unwrap();
+            drop(store);
+            backend.frame_no += 1;
+            backend.spatial_trim_meshes();
         }
-    }
-
-    fn prod_camera() -> crate::Camera {
-        crate::Camera::look_at(
-            Vec3::new(0.0, 0.0, 5.0),
-            Vec3::ZERO,
-            crate::CameraProjection::Perspective { fov_y_radians: 1.0 },
-            0.1,
-            100.0,
-        )
-        .unwrap()
-    }
-
-    fn center_px(pixels: &[u8]) -> [u8; 4] {
-        let i = (32 * 64 + 32) * 4;
-        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
-    }
-
-    #[test]
-    fn production_depth_order_independent() {
-        let Some(mut backend) = backend_or_skip() else {
-            return;
-        };
-        let mut resources = SpatialResources::new();
-        let cube = resources.insert(fixtures::cube()).unwrap();
-        let tri = resources.insert(fixtures::triangle()).unwrap();
-        let mut scene = SpatialScene::new();
-        scene
-            .add_instance(&resources, cube, Affine3D::IDENTITY, true)
-            .unwrap();
-        scene
-            .add_instance(
-                &resources,
-                tri,
-                Affine3D::from_translation(Vec3::new(0.0, 0.0, 0.5)),
-                true,
-            )
-            .unwrap();
-        let mut camera = prod_camera();
-        let mut req = production_request(resources, &scene, &mut camera, 8);
-        let out_a = backend.spatial_render_production(&req).unwrap();
-        // Reverse draw order (same store/instances/colors:
-        // only packet entry order changes).
-        req.packet.entries.reverse();
-        let out_b = backend.spatial_render_production(&req).unwrap();
-        assert!(out_a.rendered && out_b.rendered);
-        assert_eq!(out_a.stats.drawn_instances, 2);
-        assert_eq!(
-            center_px(out_a.pixels.as_ref().unwrap()),
-            center_px(out_b.pixels.as_ref().unwrap()),
-            "depth wins regardless of draw order"
-        );
-        assert_ne!(
-            center_px(out_a.pixels.as_ref().unwrap()),
-            [0, 0, 0, 255],
-            "center covered by geometry"
-        );
-    }
-
-    #[test]
-    fn production_reflection_and_far_clip() {
-        let Some(mut backend) = backend_or_skip() else {
-            return;
-        };
-        // Reflected single triangle (det < 0): correct
-        // front-face policy keeps it visible.
-        let mut resources = SpatialResources::new();
-        let tri = resources.insert(fixtures::triangle()).unwrap();
-        let mut scene = SpatialScene::new();
-        scene
-            .add_instance(
-                &resources,
-                tri,
-                Affine3D::from_linear_translation(
-                    crate::core::spatial::Mat3::from_diagonal(Vec3::new(-1.6, 1.6, 1.6)),
-                    Vec3::new(0.0, 0.0, -1.0),
-                ),
-                true,
-            )
-            .unwrap();
-        let mut camera = prod_camera();
-        let out = backend
-            .spatial_render_production(&production_request(resources, &scene, &mut camera, 8))
-            .unwrap();
-        assert_eq!(out.stats.drawn_instances, 1);
-        assert_ne!(
-            center_px(out.pixels.as_ref().unwrap()),
-            [0, 0, 0, 255],
-            "reflected triangle must be visible (front-face policy)"
-        );
-
-        // Beyond far plane: center stays clear.
-        let mut resources = SpatialResources::new();
-        let cube = resources.insert(fixtures::cube()).unwrap();
-        let mut scene = SpatialScene::new();
-        scene
-            .add_instance(
-                &resources,
-                cube,
-                Affine3D::from_translation(Vec3::new(0.0, 0.0, -500.0)),
-                true,
-            )
-            .unwrap();
-        let mut camera = prod_camera();
-        let out = backend
-            .spatial_render_production(&production_request(resources, &scene, &mut camera, 8))
-            .unwrap();
-        // Frustum classification in prepare excludes it (or
-        // clipping does): either way center is clear.
-        assert_eq!(
-            center_px(out.pixels.as_ref().unwrap()),
-            [0, 0, 0, 255],
-            "far-clipped geometry must not paint center"
-        );
-    }
-
-    #[test]
-    fn production_stale_packet_and_cross_store() {
-        let Some(mut backend) = backend_or_skip() else {
-            return;
-        };
-        let mut resources = SpatialResources::new();
-        let cube = resources.insert(fixtures::cube()).unwrap();
-        let mut scene = SpatialScene::new();
-        scene
-            .add_instance(&resources, cube, Affine3D::IDENTITY, true)
-            .unwrap();
-        let mut camera = prod_camera();
-        camera.set_aspect(1.0);
-        let derived = camera.derived().unwrap();
-        let packet = scene.prepare(&resources, Some(&derived.frustum));
-        // Replace content AFTER preparing: packet revision
-        // is stale and must be skipped, not drawn.
-        resources.replace(cube, fixtures::quad()).unwrap();
-        let viewport =
-            crate::Viewport::new(crate::Rect::new(0.0, 0.0, 64.0, 64.0), 64, 64, 1.0).unwrap();
-        let req = crate::SpatialRenderRequest {
-            resources,
-            packet,
-            camera: derived,
-            viewport,
-            clear_color: [0.0, 0.0, 0.0, 1.0],
-            readback: true,
-            max_uploads_per_frame: 8,
-        };
-        let out = backend.spatial_render_production(&req).unwrap();
-        assert_eq!(out.stats.drawn_instances, 0);
-        assert!(out.stats.stale_skipped >= 1);
-
-        // Cross-store packet rejected.
-        let mut other = SpatialResources::new();
-        let id2 = other.insert(fixtures::cube()).unwrap();
-        let mut scene2 = SpatialScene::new();
-        scene2
-            .add_instance(&other, id2, Affine3D::IDENTITY, true)
-            .unwrap();
-        let mut camera2 = prod_camera();
-        camera2.set_aspect(1.0);
-        let derived2 = camera2.derived().unwrap();
-        let foreign_packet = scene2.prepare(&other, Some(&derived2.frustum));
-        let mut mine = SpatialResources::new();
-        mine.insert(fixtures::cube()).unwrap();
-        let req2 = crate::SpatialRenderRequest {
-            resources: mine,
-            packet: foreign_packet,
-            camera: derived2,
-            viewport: crate::Viewport::new(crate::Rect::new(0.0, 0.0, 64.0, 64.0), 64, 64, 1.0)
-                .unwrap(),
-            clear_color: [0.0, 0.0, 0.0, 1.0],
-            readback: true,
-            max_uploads_per_frame: 8,
-        };
-        assert!(backend.spatial_render_production(&req2).is_err());
-    }
-
-    #[test]
-    fn production_upload_cap_defers_and_resize_retires() {
-        let Some(mut backend) = backend_or_skip() else {
-            return;
-        };
-        let mut resources = SpatialResources::new();
-        let cube = resources.insert(fixtures::cube()).unwrap();
-        let mut scene = SpatialScene::new();
-        scene
-            .add_instance(&resources, cube, Affine3D::IDENTITY, true)
-            .unwrap();
-        // Zero upload budget on a cold cache: deferred.
-        let mut camera = prod_camera();
-        let out = backend
-            .spatial_render_production(&production_request(resources, &scene, &mut camera, 0))
-            .unwrap();
-        assert_eq!(out.stats.drawn_instances, 0);
-        assert_eq!(out.stats.deferred_uploads, 1);
-        // Resize: target recreated, old bundle retired.
-        let mut camera = prod_camera();
-        let mut resources2 = SpatialResources::new();
-        let cube2 = resources2.insert(fixtures::cube()).unwrap();
-        let mut scene2 = SpatialScene::new();
-        scene2
-            .add_instance(&resources2, cube2, Affine3D::IDENTITY, true)
-            .unwrap();
-        camera.set_aspect(2.0);
-        let derived = camera.derived().unwrap();
-        let viewport =
-            crate::Viewport::new(crate::Rect::new(0.0, 0.0, 128.0, 64.0), 128, 64, 1.0).unwrap();
-        let packet = scene2.prepare(&resources2, Some(&derived.frustum));
-        let out2 = backend
-            .spatial_render_production(&crate::SpatialRenderRequest {
-                resources: resources2,
-                packet,
-                camera: derived,
-                viewport,
-                clear_color: [0.0, 0.0, 0.0, 1.0],
-                readback: false,
-                max_uploads_per_frame: 8,
-            })
-            .unwrap();
-        assert_eq!((out2.width, out2.height), (128, 64));
-        assert_eq!(out2.stats.drawn_instances, 1);
+        assert_eq!(backend.spatial_diagnostics().meshes, 1);
+        assert!(backend.spatial.retired.len() <= SPATIAL_RETIRE_MARGIN as usize + 1);
         backend.spatial_process_retired_forced();
-    }
-
-    #[test]
-    fn production_instance_lab_1000() {
-        use std::time::Instant;
-        let Some(mut backend) = backend_or_skip() else {
-            return;
-        };
-        let mut resources = SpatialResources::new();
-        let cube = resources.insert(fixtures::cube()).unwrap();
-        let mut scene = SpatialScene::new();
-        for i in 0..1000u32 {
-            let x = (i % 32) as f32 * 0.7 - 11.0;
-            let y = (i / 32) as f32 * 0.7 - 11.0;
-            scene
-                .add_instance(
-                    &resources,
-                    cube,
-                    Affine3D::from_translation(Vec3::new(x, y, -2.0)),
-                    true,
-                )
-                .unwrap();
-        }
-        let mut camera = prod_camera();
-        camera.set_position(Vec3::new(0.0, 0.0, 14.0));
-        let t = Instant::now();
-        let req = production_request(resources, &scene, &mut camera, 4);
-        let eligible = req.packet.eligible_count();
-        let out = backend.spatial_render_production(&req).unwrap();
-        eprintln!(
-            "PERF production_1000_instances: {:?} drawn={} tris={} uploads={} culled={}",
-            t.elapsed(),
-            out.stats.drawn_instances,
-            out.stats.triangles,
-            out.stats.uploads,
-            out.stats.culled_instances
-        );
-        // Frustum culls grid corners (correct); every
-        // eligible instance draws from ONE shared upload.
-        assert_eq!(out.stats.drawn_instances, eligible);
-        assert!(
-            eligible < 1000 && eligible > 100,
-            "corners culled: {eligible}"
-        );
-        assert_eq!(out.stats.triangles, eligible as u64 * 12);
-        assert_eq!(out.stats.uploads, 1, "one shared upload for all instances");
+        assert_eq!(backend.spatial_diagnostics().retired_bytes, 0);
     }
 
     #[test]
