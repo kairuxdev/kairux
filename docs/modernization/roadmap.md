@@ -1228,7 +1228,7 @@ sanitisation boundary (TYP-09), bidi and complex-script
 shaping (TYP-02/06), color emoji, OTF/CFF/TTC formats.
 Accessibility blockers: AT-SPI Linux bridge and richer
 hierarchy/events (A11Y-02/03, M10); TalkBack validation
-remains device-gated (A11Y-01).
+was device-gated (A11Y-01, closed on 2026-12-23).
 
 ### M07.1 — Unified Theme & Design Tokens (completed)
 
@@ -2419,5 +2419,5 @@ blocks the preview; P2s carry explicit waivers).
   audit) may force `BuildContext` changes that interact with M01.
 - ECO-02: two repos have no remote; until that is resolved (requires
   user action), M11 coordination relies on local state only.
-- A11Y-01 cannot be closed from this environment (no TalkBack-capable
-  device/ROM); M10 must budget a validation session or explicitly waive.
+- A11Y-01 was closed on 2026-12-23 with TalkBack on a physical Android
+  13 device. Its focus rectangle is still not visible.

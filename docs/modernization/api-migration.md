@@ -225,3 +225,20 @@ matches while hiding the variant). Exhaustive matches on
 (Gallery accessibility demo, interaction test app, slider,
 text field) were migrated in the same phase; downstream
 `editor-codigo` migration remains recorded for M11.
+
+## After 0.0.5: `Scaffold::app_bar` becomes `Scaffold::appbar`
+
+| 0.0.5 | Now |
+|---|---|
+| `.app_bar(theme.text("Title"))` | `.appbar(theme.text("Title"))` |
+| `.app_bar(AppBar::new().title(t).build())` | `.appbar(AppBar::new().title(t))` |
+| `AppBar::new().height(29)` (57 px on screen) | `AppBar::new().height(57)` |
+
+`height` is now the total height of the bar inside a `Scaffold`; add 28
+to a previous value to keep the same size, or omit it for the default 56.
+Pass the `AppBar` without `.build()`: a built view is custom content, so
+its title color and background no longer follow the theme.
+
+Exhaustive literals of `SemanticsDesc`, `TextStyle`, `ViewportInfo` and
+`DiagnosticsInfo` need `..Default::default()`. `SemanticsNode` has no
+default: literals must list its new fields.

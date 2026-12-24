@@ -210,7 +210,8 @@ then compile-only status stands.
    subset honestly. Requires hardware for acceptance.
 4. **M10.4 — Accessibility bridges**: A11Y-03 hierarchy/events
    decision first, then AT-SPI (Linux) and UIA (Windows) projectors
-   of the existing tree; TalkBack spoken validation (A11Y-01).
+   of the existing tree. A11Y-03 and TalkBack validation (A11Y-01)
+   are done; the AT-SPI and UIA projectors remain.
 5. **M10.5 — International input completion**: IME preedit +
    candidate positioning feeds (Windows/Linux), Android cursor
    geometry (TYP-10). Typography bidi/shaping (TYP-06/TYP-02)

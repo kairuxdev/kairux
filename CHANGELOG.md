@@ -20,15 +20,7 @@ the primary app-authoring surface. Highlights since 0.0.4:
   `RouterHost`, `Get` handle (`to_named`/`back`),
   page-scoped bindings executed once per stack entry.
 - Declarative widgets: `Scaffold`/`AppBar` reusable in
-  `ui!` (`title:` shorthand or `appbar:`). Slots take
-  components as written in a children block, with only the
-  wanted properties: `appbar: AppBar { background:
-  Colors::RED, title: Text("hi") }`, `body: Center(Text("hi"))`.
-  `Scaffold::appbar` accepts an `AppBar` or any built view;
-  without one no bar is shown. The bar background covers the
-  whole strip and defaults to the theme's. The bar is 56 px
-  tall in total, or exactly its optional `height`, and no
-  menu icon is added unless declared in `leading`.
+  `ui!` (`title:` shorthand or custom `app_bar:`),
   `Button::cursor` setter, `AppBar` in the prelude.
 - Mathematical foundations (IMP-1): `Transform2D`
   decomposition (`T·R·SkewX·S`) with rigid,
@@ -135,11 +127,30 @@ Work since the distributed revision
 This section is not a release; do not depend on its
 contents until the distribution pin is advanced.
 
+### Declarative AppBar (breaking after 0.0.5)
+- `Scaffold::app_bar(widget)` is now `Scaffold::appbar(bar)`, which
+  accepts an `AppBar` or any built view.
+- Slots in `ui!`/`app!` take components as written in a children
+  block, with only the wanted properties: `appbar: AppBar {
+  background: Colors::RED, title: Text("hi") }`,
+  `body: Center(Text("hi"))`.
+- Inside a `Scaffold` the bar is 56 px tall in total, or exactly its
+  optional `height`; the 14 px side margins (or `padding`) do not add
+  to it. Before, `height` excluded 28 px of padding.
+- The bar background covers the whole strip and defaults to the
+  theme's, and a plain title follows the theme's text color.
+- `AppBar::simple` and `AppBar::custom` constructors.
+
+### Rendering
+- The CPU path-mask cache evicts in constant time and never evicts
+  masks used in the current frame.
+
 ### Accessibility tree and Android bridge
 - `SemanticsNode` gained `parent`, `visible_bounds`, `range`, `live`,
   `modal`, `focused`, `blocked`, `merged` and `scroll`;
   `SemanticsDesc` gained `range`, `live` and `modal`. Exhaustive
-  literals need `..Default::default()`.
+  `SemanticsDesc` literals need `..Default::default()`;
+  `SemanticsNode` literals must list the new fields.
 - New roles `RadioGroup`, `Radio`, `ProgressBar` and `ScrollArea`.
   Radio options and progress indicators, previously silent, are now
   described; both accept `semantics_label`.

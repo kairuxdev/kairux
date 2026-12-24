@@ -492,6 +492,29 @@ let view = MaterialApp::new(&theme).build(|theme| {
 });
 ```
 
+In `ui!`/`app!` the bar is declared with only the properties it needs:
+
+```rust
+Scaffold {
+    background: Colors::BLACK,
+    appbar: AppBar {
+        background: Colors::RED,
+        title: Text("My application") { color: Colors::WHITE },
+        height: 72,
+    },
+    body: Center(Text("Welcome") { color: Colors::WHITE }),
+}
+```
+
+`height` is optional and sets the total height; without it the bar is
+56 logical px tall. `leading` and `trailing` are optional too, and
+nothing is drawn for a slot that is not declared. `title: "My
+application"` on the `Scaffold` is the shorthand for a plain bar, and
+without either one no bar is shown.
+
+Version 0.0.5 uses `app_bar(...)` instead of `appbar(...)` and does not
+accept components as property values.
+
 Theme helpers: `text` (body style), `styled_text`, `surface`
 (elevated background for cards), `card`, `badge`,
 `primary_progress`, `filled_tonal_button` and `tonal_button`.
@@ -532,8 +555,12 @@ shown on the [official website](https://kairux.dev).
   closes.
 
 Android exposes the semantics tree through its accessibility provider.
-TalkBack validation is still pending on a device with the service
-installed. Applications provide their own form validation, spell
+It was validated with TalkBack on a physical Android 13 device:
+explore by touch, swipe navigation (which scrolls to off-screen
+content), double-tap activation and speech. TalkBack's focus rectangle
+is not visible yet, and Linux, Windows and macOS have no screen-reader
+bridge. Text follows the system text size on Android; on Linux set
+`KAIRUX_TEXT_SCALE` (for example `1.5`). Applications provide their own form validation, spell
 checking and persistent storage. Use `Navigator` for an in-memory
 screen stack and `Scaffold` to lay out each screen.
 
@@ -864,7 +891,7 @@ through the same click, focus and setter paths as
 pointer input. On Android the tree backs a framework
 `AccessibilityNodeProvider` (virtual nodes over JNI,
 validated with `uiautomator dump` on a physical device;
-TalkBack itself was not available on the test ROM) and
+TalkBack was validated later, see the changelog) and
 reduced motion is honored from theme tokens or the
 host-reported preference (animations land on their final
 state instantly). It also fixes the 07E dispatcher
@@ -1079,10 +1106,9 @@ done
   still come from the `NativeActivity` content rectangle. The
   packaging pipeline uses Cargo, aapt2, zipalign, d8 and apksigner.
 - **Accessibility and editing:** screen-reader exposure
-  exists on Android (virtual nodes over the internal
-  semantics tree; TalkBack validation pending a device with
-  the service installed) but not yet on Linux (AT-SPI
-  deferred); editing is grapheme-cluster aware (UAX #29);
+  exists on Android (validated with TalkBack on a physical
+  device; its focus rectangle is not drawn) but not yet on
+  Linux (AT-SPI deferred), Windows or macOS; editing is grapheme-cluster aware (UAX #29);
   form validation is the app's job.
 - **Fonts:** only Roboto with 5 embedded variants by default;
   the repo's other `.ttf` files are not auto-embedded.

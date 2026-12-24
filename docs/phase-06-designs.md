@@ -506,4 +506,6 @@ reaching the final state. Deferred: nested semantics
 hierarchy (the Android provider flattens under the
 root), semantics `ScrollTo`, structure-change
 accessibility events, spatial (arrow-key) navigation
-beyond focused-control keys, and AT-SPI.
+beyond focused-control keys, and AT-SPI. (Hierarchy,
+`ScrollTo`, change events and TalkBack validation landed
+later; see `modernization/platform-architecture.md`.)

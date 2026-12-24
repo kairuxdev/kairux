@@ -81,7 +81,7 @@ One trait, one runtime, three entries onto the same path:
   `SafeArea`, `VerticalScroll`, `Align`): `child()`/`child_ctx()`
   **replace** (a second call discards the first; documented per type).
 - Constructors accepting children take `impl Widget` (API-16 fixed for
-  `Center::new`, `Scaffold::new/app_bar`, `OverlayView::new`;
+  `Center::new`, `Scaffold::new`, `OverlayView::new`;
   functional `sized_box(Option<View>)`/`container(View)` keep `View`
   signatures as the functional layer).
 - Slot glossary (documentation convention, renames deferred to need):
