@@ -31,6 +31,9 @@ use super::vulkan::pipeline::{create_framebuffer, shader_module};
 pub(crate) const SPATIAL_VERTEX_STRIDE: usize = 24;
 /// Instance: the rows of its transform and its color.
 const SPATIAL_INSTANCE_FLOATS: usize = 16;
+/// Bytes from the lighting of a view to that of the next: the
+/// largest offset alignment a device may ask for is 256.
+const SPATIAL_LIGHTING_STRIDE: usize = 512;
 /// Push constants: the camera matrix, column-major.
 pub(crate) const SPATIAL_PUSH_BYTES: usize = 64;
 /// Aggregate live vertex-buffer budget (requested bytes).
@@ -146,6 +149,190 @@ impl Drop for SpatialPipelines {
     }
 }
 
+/// The descriptor through which the pipelines read the
+/// lighting of the view they draw.
+struct SpatialLighting {
+    set_layout: VkDescriptorSetLayout,
+    pool: VkDescriptorPool,
+    set: VkDescriptorSet,
+    buffer: Option<GpuBuffer>,
+    device: VkDevice,
+    destroy_set_layout: Option<super::vulkan::loader::PFN_vkDestroyDescriptorSetLayout>,
+    destroy_pool: Option<super::vulkan::loader::PFN_vkDestroyDescriptorPool>,
+}
+
+impl SpatialLighting {
+    fn create(ctx: &VulkanContext) -> GpuResult<Self> {
+        let lib = &ctx.lib;
+        // Dropping it on an error destroys what exists.
+        let mut built = Self {
+            set_layout: VK_NULL_HANDLE,
+            pool: VK_NULL_HANDLE,
+            set: VK_NULL_HANDLE,
+            buffer: None,
+            device: ctx.device,
+            destroy_set_layout: lib.destroy_descriptor_set_layout,
+            destroy_pool: lib.destroy_descriptor_pool,
+        };
+        // SAFETY: stack create-infos; checked results.
+        unsafe {
+            let binding = VkDescriptorSetLayoutBinding {
+                binding: 0,
+                descriptor_type: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                descriptor_count: 1,
+                stage_flags: VK_SHADER_STAGE_FRAGMENT_BIT,
+                p_immutable_samplers: ptr::null(),
+            };
+            let layout_info = VkDescriptorSetLayoutCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                binding_count: 1,
+                p_bindings: &binding,
+            };
+            check(
+                lib.dev(
+                    &lib.create_descriptor_set_layout,
+                    "vkCreateDescriptorSetLayout",
+                )?(ctx.device, &layout_info, ptr::null(), &mut built.set_layout),
+                "vkCreateDescriptorSetLayout(spatial)",
+            )?;
+            let size = VkDescriptorPoolSize {
+                ty: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                descriptor_count: 1,
+            };
+            let pool_info = VkDescriptorPoolCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                max_sets: 1,
+                pool_size_count: 1,
+                p_pool_sizes: &size,
+            };
+            check(
+                lib.dev(&lib.create_descriptor_pool, "vkCreateDescriptorPool")?(
+                    ctx.device,
+                    &pool_info,
+                    ptr::null(),
+                    &mut built.pool,
+                ),
+                "vkCreateDescriptorPool(spatial)",
+            )?;
+            let set_info = VkDescriptorSetAllocateInfo {
+                s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                p_next: ptr::null(),
+                descriptor_pool: built.pool,
+                descriptor_set_count: 1,
+                p_set_layouts: &built.set_layout,
+            };
+            check(
+                lib.dev(&lib.allocate_descriptor_sets, "vkAllocateDescriptorSets")?(
+                    ctx.device,
+                    &set_info,
+                    &mut built.set,
+                ),
+                "vkAllocateDescriptorSets(spatial)",
+            )?;
+        }
+        Ok(built)
+    }
+
+    /// Writes the lighting of the views of a frame.
+    fn upload(&mut self, ctx: &VulkanContext, data: &[f32]) -> GpuResult<()> {
+        let held = self.buffer.as_ref().map_or(ptr::null_mut(), |b| b.buffer);
+        write_frame_buffer(
+            ctx,
+            &mut self.buffer,
+            data,
+            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+        )?;
+        let buffer = match &self.buffer {
+            Some(buffer) if buffer.buffer != held => buffer.buffer,
+            _ => return Ok(()),
+        };
+        let info = VkDescriptorBufferInfo {
+            buffer,
+            offset: 0,
+            range: SPATIAL_LIGHTING_STRIDE as u64,
+        };
+        let write = VkWriteDescriptorSet {
+            s_type: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            p_next: ptr::null(),
+            dst_set: self.set,
+            dst_binding: 0,
+            dst_array_element: 0,
+            descriptor_count: 1,
+            descriptor_type: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+            p_image_info: ptr::null(),
+            p_buffer_info: (&raw const info).cast(),
+            p_texel_buffer_view: ptr::null(),
+        };
+        // SAFETY: the set and the buffer are owned here, and no
+        // frame in flight uses the set (see `instance_buffer`).
+        unsafe {
+            ctx.lib
+                .dev(&ctx.lib.update_descriptor_sets, "vkUpdateDescriptorSets")?(
+                ctx.device,
+                1,
+                &write,
+                0,
+                ptr::null(),
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SpatialLighting {
+    fn drop(&mut self) {
+        // SAFETY: as `SpatialPipelines`.
+        unsafe {
+            if let Some(destroy) = self.destroy_pool
+                && !self.pool.is_null()
+            {
+                destroy(self.device, self.pool, ptr::null());
+            }
+            if let Some(destroy) = self.destroy_set_layout
+                && !self.set_layout.is_null()
+            {
+                destroy(self.device, self.set_layout, ptr::null());
+            }
+        }
+    }
+}
+
+/// Copies data that changes every frame into a buffer the GPU
+/// reads, replacing it when it is too small. Every frame slot
+/// has been waited when views are prepared, so none reads it.
+fn write_frame_buffer(
+    ctx: &VulkanContext,
+    slot: &mut Option<GpuBuffer>,
+    data: &[f32],
+    usage: VkFlags,
+) -> GpuResult<()> {
+    let bytes = size_of_val(data);
+    if bytes == 0 {
+        return Ok(());
+    }
+    if slot.as_ref().is_none_or(|b| (b.size as usize) < bytes) {
+        *slot = None;
+        *slot = Some(GpuBuffer::create(
+            ctx,
+            bytes.next_power_of_two() as u64,
+            usage,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        )?);
+    }
+    let buffer = slot.as_mut().expect("just ensured");
+    let mapped = buffer.map(ctx)?;
+    // SAFETY: the buffer holds at least `bytes`.
+    unsafe {
+        ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), mapped, bytes);
+    }
+    buffer.unmap(ctx);
+    Ok(())
+}
+
 /// Identity of the picture of a view: its content and the
 /// extent it is drawn at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -170,6 +357,8 @@ struct SpatialPass {
     target: u64,
     key: SpatialViewKey,
     view_proj: Mat4,
+    /// Index of its lighting.
+    lighting: usize,
     draws: Vec<SpatialDraw>,
 }
 
@@ -260,9 +449,10 @@ pub(crate) struct SpatialGpuState {
     passes: Vec<SpatialPass>,
     /// Instances of those views, `SPATIAL_INSTANCE_FLOATS` each.
     instances: Vec<f32>,
-    /// Where the GPU reads them. Every frame slot has been
-    /// waited when it is written.
     instance_buffer: Option<GpuBuffer>,
+    /// Lighting of those views, `SPATIAL_LIGHTING_STRIDE` apart.
+    lighting_data: Vec<f32>,
+    lighting: Option<SpatialLighting>,
     retired_targets: Vec<(u64, SpatialTargetGpu)>,
     device_token: usize,
     live_vertex_bytes: usize,
@@ -347,6 +537,8 @@ impl GpuBackend {
                 self.spatial.retired_targets.push((frame, target));
             }
             self.spatial.pipelines = [None, None];
+            self.spatial.lighting = None;
+            self.spatial.instance_buffer = None;
             self.spatial.device_token = token;
         }
     }
@@ -903,6 +1095,15 @@ impl GpuBackend {
         if self.spatial_pipelines(samples).is_some() {
             return Ok(());
         }
+        if self.spatial.lighting.is_none() {
+            self.spatial.lighting = Some(SpatialLighting::create(&self.ctx)?);
+        }
+        let set_layout = self
+            .spatial
+            .lighting
+            .as_ref()
+            .expect("just ensured")
+            .set_layout;
         let ctx = &self.ctx;
         let lib = &ctx.lib;
         let (depth_format, has_stencil) = select_spatial_depth_format(ctx);
@@ -1040,8 +1241,8 @@ impl GpuBackend {
                 s_type: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
                 p_next: ptr::null(),
                 flags: 0,
-                set_layout_count: 0,
-                p_set_layouts: ptr::null(),
+                set_layout_count: 1,
+                p_set_layouts: &set_layout,
                 push_constant_range_count: 1,
                 p_push_constant_ranges: &push_range,
             };
@@ -1365,47 +1566,13 @@ impl GpuBackend {
         Ok(draws)
     }
 
-    /// Copies the instances of this frame to the GPU.
-    fn spatial_upload_instances(&mut self) -> GpuResult<()> {
-        let data = &self.spatial.instances;
-        if data.is_empty() {
-            return Ok(());
-        }
-        let bytes = size_of_val(data.as_slice());
-        let held = self.spatial.instance_buffer.as_ref();
-        if held.is_none_or(|b| (b.size as usize) < bytes) {
-            self.spatial.instance_buffer = None;
-            self.spatial.instance_buffer = Some(GpuBuffer::create(
-                &self.ctx,
-                bytes.next_power_of_two() as u64,
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            )?);
-        }
-        let buffer = self.spatial.instance_buffer.as_mut().expect("just ensured");
-        let mapped = buffer.map(&self.ctx)?;
-        // SAFETY: the buffer holds at least `bytes` and no
-        // frame in flight reads it (see `instance_buffer`).
-        unsafe {
-            ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), mapped, bytes);
-        }
-        buffer.unmap(&self.ctx);
-        Ok(())
-    }
-
     /// Records one color+depth pass over an acquired target.
-    fn spatial_record_pass(
-        &self,
-        cmd: VkCommandBuffer,
-        target_id: u64,
-        view_proj: Mat4,
-        items: &[SpatialDraw],
-    ) -> GpuResult<()> {
+    fn spatial_record_pass(&self, cmd: VkCommandBuffer, pass: &SpatialPass) -> GpuResult<()> {
         // SAFETY: the draws reference cache-owned buffers that
         // stay alive (retirement is frame-margined).
         unsafe {
             let lib = &self.ctx.lib;
-            let target = self.spatial_target(target_id).expect("acquired above");
+            let target = self.spatial_target(pass.target).expect("acquired above");
             let pipelines = self
                 .spatial_pipelines(target.samples())
                 .expect("acquired above");
@@ -1460,7 +1627,7 @@ impl GpuBackend {
             let draw_indexed = lib.dev(&lib.cmd_draw_indexed, "vkCmdDrawIndexed")?;
             let mut push = [0f32; SPATIAL_PUSH_BYTES / 4];
             for (c, column) in push.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let col = view_proj.col(c);
+                let col = pass.view_proj.col(c);
                 *column = [col.x, col.y, col.z, col.w];
             }
             push_constants(
@@ -1471,11 +1638,24 @@ impl GpuBackend {
                 SPATIAL_PUSH_BYTES as u32,
                 push.as_ptr() as *const std::ffi::c_void,
             );
+            if let Some(lighting) = &self.spatial.lighting {
+                let offset = (pass.lighting * SPATIAL_LIGHTING_STRIDE) as u32;
+                lib.dev(&lib.cmd_bind_descriptor_sets, "vkCmdBindDescriptorSets")?(
+                    cmd,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    pipelines.layout,
+                    0,
+                    1,
+                    &lighting.set,
+                    1,
+                    &offset,
+                );
+            }
             if let Some(instances) = &self.spatial.instance_buffer {
                 bind_vertex(cmd, 1, 1, &instances.buffer, &0);
             }
             let mut current: Option<VkPipeline> = None;
-            for item in items {
+            for item in &pass.draws {
                 let pipeline = if item.reflected {
                     pipelines.cw
                 } else {
@@ -1539,6 +1719,7 @@ impl GpuBackend {
     ) -> GpuResult<()> {
         self.spatial.passes.clear();
         self.spatial.instances.clear();
+        self.spatial.lighting_data.clear();
         // Pictures that are still good are claimed first, so that
         // a changed view never takes the target of one after it.
         let mut changed = Vec::new();
@@ -1589,7 +1770,16 @@ impl GpuBackend {
                 Err(error) => return Err(error),
             }
         }
-        self.spatial_upload_instances()
+        write_frame_buffer(
+            &self.ctx,
+            &mut self.spatial.instance_buffer,
+            &self.spatial.instances,
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        )?;
+        match &mut self.spatial.lighting {
+            Some(lighting) => lighting.upload(&self.ctx, &self.spatial.lighting_data),
+            None => Ok(()),
+        }
     }
 
     fn spatial_prepare_view(
@@ -1632,10 +1822,19 @@ impl GpuBackend {
         if let Some(set) = set {
             target.set = set;
         }
+        let data = &mut self.spatial.lighting_data;
+        let lighting = data.len() * 4 / SPATIAL_LIGHTING_STRIDE;
+        data.extend(content.scene.packed_lighting(
+            camera.position,
+            camera.backward,
+            !camera.is_perspective,
+        ));
+        data.resize((lighting + 1) * SPATIAL_LIGHTING_STRIDE / 4, 0.0);
         self.spatial.passes.push(SpatialPass {
             target: id,
             key,
             view_proj: camera.view_proj_from_eye(),
+            lighting,
             draws,
         });
         Ok(())
@@ -1644,7 +1843,7 @@ impl GpuBackend {
     /// Draws the changed views into their targets.
     pub(crate) fn spatial_record_views(&mut self, cmd: VkCommandBuffer) -> GpuResult<()> {
         for pass in std::mem::take(&mut self.spatial.passes) {
-            self.spatial_record_pass(cmd, pass.target, pass.view_proj, &pass.draws)?;
+            self.spatial_record_pass(cmd, &pass)?;
             self.stats.draw_calls += pass.draws.len();
             self.spatial.views_drawn += 1;
             // Only now: a frame that was never recorded leaves

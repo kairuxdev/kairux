@@ -13,6 +13,7 @@
 //! read at frame preparation; it does not introduce a
 //! second Runtime, StateStore, widget tree, or event loop.
 
+use crate::core::light::{MAX_LIGHTS, SpatialLight};
 use crate::core::mesh::{MAX_MESH_BYTES, MeshBounds, MeshData, MeshError};
 use crate::core::spatial::{
     Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Ray3D, Vec3, ray_aabb_t,
@@ -44,6 +45,10 @@ pub enum SceneError {
     GenerationExhausted,
     /// Instance references a mesh that does not resolve.
     UnknownMesh,
+    TooManyLights,
+    /// A direction of no length, a range that is not positive,
+    /// or a value that is not finite.
+    InvalidLight,
 }
 
 impl std::fmt::Display for SceneError {
@@ -67,6 +72,8 @@ impl std::fmt::Display for SceneError {
             }
             Self::GenerationExhausted => write!(f, "mesh handle generation exhausted"),
             Self::UnknownMesh => write!(f, "mesh handle does not resolve to a live resource"),
+            Self::TooManyLights => write!(f, "more than {MAX_LIGHTS} lights"),
+            Self::InvalidLight => write!(f, "light with an invalid direction, range or value"),
         }
     }
 }
@@ -390,6 +397,9 @@ pub struct SpatialScene {
     instances: Vec<SpatialInstance>,
     next_instance: u64,
     generations: SceneGenerations,
+    lights: Vec<SpatialLight>,
+    /// `None` until the application sets it.
+    ambient: Option<(crate::Color, f32)>,
 }
 
 impl SpatialScene {
@@ -479,6 +489,51 @@ impl SpatialScene {
         inst.color = color;
         self.generations.appearance += 1;
         true
+    }
+
+    /// Adds a light, up to [`MAX_LIGHTS`]. A scene with no light
+    /// and no ambient light of its own gets a default one.
+    pub fn add_light(&mut self, light: SpatialLight) -> Result<(), SceneError> {
+        if self.lights.len() >= MAX_LIGHTS {
+            return Err(SceneError::TooManyLights);
+        }
+        if !light.is_valid() {
+            return Err(SceneError::InvalidLight);
+        }
+        self.lights.push(light);
+        Ok(())
+    }
+
+    /// Light that reaches every surface from all sides. It is
+    /// white with intensity 0.2 until it is set.
+    pub fn set_ambient(&mut self, color: crate::Color, intensity: f32) -> Result<(), SceneError> {
+        if !intensity.is_finite() || intensity < 0.0 {
+            return Err(SceneError::InvalidLight);
+        }
+        self.ambient = Some((color, intensity));
+        Ok(())
+    }
+
+    pub fn lights(&self) -> &[SpatialLight] {
+        &self.lights
+    }
+
+    /// Lighting for the shader: direction to the camera (used
+    /// when `parallel`), ambient light, and the lights.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+    pub(crate) fn packed_lighting(&self, eye: Vec3, backward: Vec3, parallel: bool) -> Vec<f32> {
+        let default = [SpatialLight::default_light()];
+        let lights = if self.lights.is_empty() && self.ambient.is_none() {
+            &default
+        } else {
+            self.lights.as_slice()
+        };
+        let (color, intensity) = self.ambient.unwrap_or((crate::Color(255, 255, 255), 0.2));
+        let [r, g, b] = super::light::linear(color, intensity);
+        let mut packed = vec![backward.x, backward.y, backward.z, f32::from(parallel)];
+        packed.extend([r, g, b, lights.len() as f32]);
+        packed.extend(lights.iter().flat_map(|light| light.packed(eye)));
+        packed
     }
 
     pub fn get(&self, id: InstanceId) -> Option<&SpatialInstance> {
@@ -889,6 +944,9 @@ impl SpatialContent {
                     value.to_bits().hash(&mut hasher);
                 }
             }
+        }
+        for value in scene.packed_lighting(Vec3::ZERO, Vec3::ZERO, false) {
+            value.to_bits().hash(&mut hasher);
         }
         camera.hash_view(&mut hasher);
         Self {

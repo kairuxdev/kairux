@@ -13,6 +13,7 @@ pub mod camera;
 mod color;
 mod effects;
 mod geometry;
+mod light;
 pub mod mesh;
 mod paint;
 mod scene;
@@ -21,6 +22,7 @@ pub mod spatial;
 mod vector;
 mod view;
 
+pub use light::{MAX_LIGHTS, SpatialLight};
 pub use mesh::{MeshBounds, MeshData, MeshError};
 pub(crate) use scene::SpatialContent;
 pub use scene::{
