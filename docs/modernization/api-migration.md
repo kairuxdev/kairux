@@ -253,5 +253,11 @@ Source-breaking (migration required):
   from the same `SpatialResources`, `SpatialScene` and `Camera`;
   it draws in the same frame and needs no pixels copied back.
 - `SpatialInstance`, `PreparedInstance` and `SceneGenerations`
-  gained a field (`color`, `color` and `appearance`): exhaustive
-  literals and patterns must add it.
+  gained a field (`material`, `material` and `appearance`):
+  exhaustive literals and patterns must add it.
+- `SceneError` gained `TooManyLights` and `InvalidLight`:
+  exhaustive matches must handle them.
+- 3D scenes are lit. A scene with no light of its own gets a
+  default one, so instance colors change with the orientation of
+  each face. For the exact color, use
+  `scene.set_material(id, SpatialMaterial::unlit(color))`.

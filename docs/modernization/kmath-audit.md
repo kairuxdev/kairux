@@ -1436,3 +1436,57 @@ the Gallery scene was drawn at 971x660 with four samples
 (23.8 MB). A tap picked the face under it, a drag turned the
 camera, and the 1,000-instance scene and page scrolling were
 right, with no crash. Visual acceptance belongs to the owner.
+
+## KGA.6 lights and materials
+
+- **Geometry.** Vertices are position and normal (24 bytes).
+  Instances carry their transform and material (80 bytes) in one
+  buffer, so all the instances of a mesh take one draw command;
+  mirrored ones take a second. The CPU makes positions relative
+  to the camera: a scene 1,000,000 units from the origin gives
+  the same pixels as one at the origin.
+- **Normals.** They follow the cofactors of the transform, which
+  holds for uneven scales and mirrors. A mesh without normals
+  uses those of its triangles.
+- **Lights.** Ambient light plus up to 8 directional or point
+  lights (`MAX_LIGHTS`). With intensity 1, a white matte surface
+  that faces the light is white. Point lights fall with the
+  square of the distance and end at their range. A scene that
+  sets neither lights nor ambient gets a default light.
+- **Materials.** `SpatialMaterial` is the metal and roughness
+  model of glTF 2.0 (GGX, height-correlated Smith, Schlick),
+  with emissive color. `unlit` shows the exact color.
+- **Color.** Light adds up in linear values and is converted to
+  sRGB in the shader. What exceeds white is cut: there is no
+  tone mapping.
+- **Ambient reflection.** It uses a fit made for this shader.
+  Karis' published fit was off by up to 0.44 from the integral
+  of these equations at grazing views, and drew polished metal
+  15% too dark seen head-on. This one stays within 0.07.
+
+`tests/spatial_view.rs` holds the equations written apart from
+the shader and compares pixels: angle, distance, range, uneven
+scale, mirrors, 27 materials and angles (3 levels of 255) and
+ambient light against its integral (8 levels of 255). No errors
+from the Vulkan validation layer.
+
+Physical check (2026-12-24, Android phone with Adreno 619, view
+of 971x660 with four samples). Whole-frame GPU time during a
+drag, which includes the 2D page; median of 5 to 7 drags:
+
+| Scene | Before | After |
+|---|---|---|
+| Colored cube, default light | 29.9 ms | 28.1 ms |
+| 1,000 cubes, default light | 26.7 ms | 25.4 ms |
+| Spheres filling the view, default light | - | 23.9 ms |
+| Spheres filling the view, 8 lamps | - | 25.2 ms |
+
+The phone changes its GPU clock on its own: single readings of
+one scene went from 22 to 37 ms, so the first two rows show no
+measurable change, not a gain. The last two were steady: seven
+more lights cost about 1.3 ms, and the limit of 8 stays.
+
+Limits: metals reflect lights but no surroundings, so they look
+dark away from the lights. Shadows, textures, transparency and
+model loading are not part of KGA.6. Visual acceptance belongs
+to the owner.

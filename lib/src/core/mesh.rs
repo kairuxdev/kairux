@@ -288,6 +288,41 @@ pub mod fixtures {
         )
     }
 
+    /// Sphere of radius 1 with smooth normals, of `rings` bands
+    /// from pole to pole (2 or more) and `segments` around (3 or
+    /// more).
+    pub fn sphere(rings: u32, segments: u32) -> MeshData {
+        use std::f32::consts::{PI, TAU};
+        let (rings, segments) = (rings.max(2), segments.max(3));
+        let mut positions = Vec::new();
+        for ring in 0..=rings {
+            let (radius, y) = (PI * ring as f32 / rings as f32).sin_cos();
+            for segment in 0..=segments {
+                let (x, z) = (TAU * segment as f32 / segments as f32).sin_cos();
+                positions.push(Vec3::new(radius * x, y, radius * z));
+            }
+        }
+        let row = segments + 1;
+        let mut indices = Vec::new();
+        for ring in 0..rings {
+            for a in (0..segments).map(|segment| ring * row + segment) {
+                // The poles have one triangle, not two.
+                if ring > 0 {
+                    indices.extend([a, a + row, a + 1]);
+                }
+                if ring + 1 < rings {
+                    indices.extend([a + 1, a + row, a + row + 1]);
+                }
+            }
+        }
+        MeshData {
+            normals: Some(positions.clone()),
+            positions,
+            tex_coords: None,
+            indices,
+        }
+    }
+
     /// Indexed unit cube (side 2, centered at origin) with
     /// per-face normals (24 vertices). Faces wound CCW
     /// seen from outside.
@@ -369,7 +404,12 @@ mod tests {
 
     #[test]
     fn fixtures_validate_and_have_expected_geometry() {
-        for mesh in [fixtures::triangle(), fixtures::quad(), fixtures::cube()] {
+        for mesh in [
+            fixtures::triangle(),
+            fixtures::quad(),
+            fixtures::cube(),
+            fixtures::sphere(6, 9),
+        ] {
             mesh.validate().unwrap();
             let bounds = mesh.bounds().unwrap();
             for p in &mesh.positions {

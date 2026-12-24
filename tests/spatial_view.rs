@@ -736,4 +736,14 @@ fn the_gallery_orbits_and_picks() {
     runtime.render().unwrap();
     let (picked, ..) = scene(&runtime);
     assert_ne!(picked, orbited);
+
+    // Each set of lights shows the materials in another way.
+    common::activate(&mut runtime, "Materials");
+    let mut seen = vec![picked, scene(&runtime).0];
+    for lights in ["Sun", "3 lamps", "8 lamps", "Turn lights"] {
+        common::activate(&mut runtime, lights);
+        let (lit, ..) = scene(&runtime);
+        assert!(!seen.contains(&lit), "{lights} changes nothing");
+        seen.push(lit);
+    }
 }

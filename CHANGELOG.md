@@ -15,12 +15,20 @@ in `release.toml`.
   the Vulkan renderer; the CPU one shows only the background.
 - `SpatialPlacement` finds what a gesture touches in the view,
   and `SpatialScene::set_color` colors an instance.
+- 3D scenes have light: ambient, and up to eight directional and
+  point lights (`SpatialLight`). A scene that sets none gets a
+  default light.
+- `SpatialMaterial` makes an instance look like plastic, metal
+  or a matte surface, give off light, or show its exact color
+  (`unlit`). It follows the metal and roughness model of glTF.
+- The instances of a mesh are drawn by one command, and 3D
+  scenes far from the origin are drawn without shaking.
 - Breaking: `BuildContext::request_spatial`, `spatial_preview`
   and `set_spatial_preview`, `Frame::execute_spatial_request`
   and the `SpatialRenderRequest`, `SpatialRenderOutcome` and
   `SpatialRenderStats` types are gone. Use `SpatialView`.
   `SpatialInstance`, `PreparedInstance` and `SceneGenerations`
-  have a new field.
+  have a new field, and `SceneError` two new variants.
 - The GPU frees the meshes of a dropped `SpatialResources`.
 - Text over other text no longer issues invalid Vulkan calls,
   which some drivers may draw wrong.

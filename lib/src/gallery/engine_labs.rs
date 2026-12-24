@@ -47,13 +47,16 @@ struct SpatialStudioState {
     dist: Signal<f32>,
     ortho: Signal<bool>,
     pick: Signal<Option<crate::PickReport>>,
-    /// 0 colored cube, 1 depth, 2 instances, 3 culling.
+    /// 0 colored cube, 1 depth, 2 instances, 3 culling, 4 materials.
     scenario: Signal<u32>,
+    /// See `spatial_demo_lights`.
+    lights: Signal<u32>,
+    light_turn: Signal<f32>,
     instance_count: Signal<u32>,
     depth_offset: Signal<f32>,
     meshes: std::sync::Arc<crate::SpatialResources>,
-    /// Cube, square and triangle.
-    shapes: [crate::MeshId; 3],
+    /// Cube, square, triangle and sphere.
+    shapes: [crate::MeshId; 4],
     placement: crate::SpatialPlacement,
 }
 
@@ -61,8 +64,13 @@ impl Default for SpatialStudioState {
     fn default() -> Self {
         use crate::core::mesh::fixtures;
         let mut meshes = crate::SpatialResources::new();
-        let shapes = [fixtures::cube(), fixtures::quad(), fixtures::triangle()]
-            .map(|mesh| meshes.insert(mesh).expect("fixture within the budgets"));
+        let shapes = [
+            fixtures::cube(),
+            fixtures::quad(),
+            fixtures::triangle(),
+            fixtures::sphere(24, 48),
+        ]
+        .map(|mesh| meshes.insert(mesh).expect("fixture within the budgets"));
         Self {
             yaw: Signal::new(0.7),
             pitch: Signal::new(0.45),
@@ -70,6 +78,8 @@ impl Default for SpatialStudioState {
             ortho: Signal::new(false),
             pick: Signal::new(None),
             scenario: Signal::new(0),
+            lights: Signal::new(0),
+            light_turn: Signal::new(0.6),
             instance_count: Signal::new(100),
             depth_offset: Signal::new(1.2),
             meshes: std::sync::Arc::new(meshes),
@@ -91,7 +101,7 @@ const SPATIAL_COLORS: [Color; 6] = [
 /// The scene of a scenario. The selected instance is orange.
 fn spatial_demo_scene(
     meshes: &crate::SpatialResources,
-    [cube, quad, triangle]: [crate::MeshId; 3],
+    [cube, quad, triangle, sphere]: [crate::MeshId; 4],
     scenario: u32,
     instance_count: u32,
     depth_offset: f32,
@@ -130,6 +140,16 @@ fn spatial_demo_scene(
             .into_iter()
             .map(|x| (cube, at(x, 0.0, -1.0)))
             .collect(),
+        // Rows of plastic, metal and special surfaces.
+        4 => (0..15)
+            .map(|i| {
+                let (column, row) = ((i % 5) as f32, (i / 5) as f32);
+                (
+                    sphere,
+                    scaled(0.6, (column - 2.0) * 1.4, (1.0 - row) * 1.4, 0.0),
+                )
+            })
+            .collect(),
         // A cube of six colored faces next to a triangle.
         _ => {
             use std::f32::consts::{FRAC_PI_2, PI};
@@ -157,16 +177,75 @@ fn spatial_demo_scene(
         let id = scene
             .add_instance(meshes, mesh, transform, true)
             .expect("demo scene within the budgets");
-        scene.set_color(
-            id,
-            if selected == Some(id) {
-                Color(255, 109, 0)
-            } else {
-                SPATIAL_COLORS[index % SPATIAL_COLORS.len()]
-            },
-        );
+        let material = if scenario == 4 {
+            spatial_demo_material(index)
+        } else {
+            crate::SpatialMaterial::new(SPATIAL_COLORS[index % SPATIAL_COLORS.len()])
+        };
+        scene.set_material(id, material);
+        if selected == Some(id) {
+            scene.set_color(id, Color(255, 109, 0));
+        }
     }
     scene
+}
+
+/// Rougher to the right: blue plastic, gold and, in the last
+/// row, a color that ignores light, one that gives it off,
+/// copper, steel and half a metal.
+fn spatial_demo_material(index: usize) -> crate::SpatialMaterial {
+    use crate::SpatialMaterial;
+    let roughness = 0.1 + 0.225 * (index % 5) as f32;
+    let metal = |color| SpatialMaterial::new(color).metallic(1.0);
+    match index {
+        0..5 => SpatialMaterial::new(Color(40, 90, 220)).roughness(roughness),
+        5..10 => metal(Color(255, 215, 120)).roughness(roughness),
+        10 => SpatialMaterial::unlit(Color(236, 64, 122)),
+        11 => SpatialMaterial::new(Color(20, 20, 20)).emissive(Color(52, 200, 110)),
+        12 => metal(Color(245, 170, 135)).roughness(0.35),
+        13 => metal(Color(200, 205, 210)).roughness(0.25),
+        _ => SpatialMaterial::new(Color(0, 172, 193))
+            .metallic(0.5)
+            .roughness(0.4),
+    }
+}
+
+/// Lights of a demo scene: 0 the default one, 1 a sun, 2 three
+/// colored lamps, 3 as many lamps as a scene may have. `turn`
+/// moves them around the scene.
+fn spatial_demo_lights(scene: &mut crate::SpatialScene, lights: u32, turn: f32) {
+    use crate::SpatialLight;
+    use crate::core::spatial::Vec3;
+    let around = |angle: f32, y: f32, distance: f32| {
+        let (sin, cos) = angle.sin_cos();
+        Vec3::new(distance * sin, y, distance * cos)
+    };
+    let lamps = match lights {
+        0 => return,
+        1 => {
+            let sun = SpatialLight::directional(-around(turn, 0.8, 1.0));
+            scene
+                .add_light(sun.color(Color(255, 244, 225)))
+                .expect("one light with a direction");
+            return;
+        }
+        2 => 3,
+        _ => crate::MAX_LIGHTS,
+    };
+    let colors = [
+        Color(255, 90, 80),
+        Color(90, 255, 120),
+        Color(90, 130, 255),
+        Color(255, 230, 160),
+    ];
+    for lamp in 0..lamps {
+        let angle = turn + std::f32::consts::TAU * lamp as f32 / lamps as f32;
+        let height = if lamp % 2 == 0 { 2.0 } else { -1.0 };
+        let light = SpatialLight::point(around(angle, height, 4.0), 12.0)
+            .color(colors[lamp % colors.len()])
+            .intensity(12.0);
+        scene.add_light(light).expect("as many as a scene may have");
+    }
 }
 
 /// Camera of the Spatial Studio, orbiting the origin.
@@ -1155,6 +1234,8 @@ fn graphics_lab(
     let cam_ortho = ctx.observe(&studio.ortho);
     let pick = ctx.observe(&studio.pick);
     let scenario = ctx.observe(&studio.scenario);
+    let lights = ctx.observe(&studio.lights);
+    let light_turn = ctx.observe(&studio.light_turn);
     let instance_count = ctx.observe(&studio.instance_count);
     let depth_offset = ctx.observe(&studio.depth_offset);
     let pick_status_text = match pick {
@@ -1173,6 +1254,11 @@ fn graphics_lab(
     // Owned clone: widget callbacks below need &mut ctx
     // while these rows read diagnostics.
     let d = ctx.diagnostics().clone();
+    // During a drag, that of a frame which drew the scene.
+    let pick_status_text = format!(
+        "{pick_status_text} | GPU {}",
+        fmt_opt_ms(d.gpu_execution_ms, "unavailable")
+    );
     let mut kind_row = Wrap::new().spacing(6);
     for (index, label) in KINDS.iter().enumerate() {
         kind_row = kind_row.child(Button::new(*label).id(ButtonId(2300 + index as u64)));
@@ -1194,14 +1280,16 @@ fn graphics_lab(
                 .child(match spatial_demo_camera(cam_yaw, cam_pitch, cam_dist, cam_ortho) {
                     Some(camera) if state.prim == 7 => {
                         let meshes = studio.meshes.clone();
-                        let scene = std::sync::Arc::new(spatial_demo_scene(
+                        let mut scene = spatial_demo_scene(
                             &meshes,
                             studio.shapes,
                             scenario,
                             instance_count,
                             depth_offset,
                             pick.and_then(|report| report.hit).map(|hit| hit.instance),
-                        ));
+                        );
+                        spatial_demo_lights(&mut scene, lights, light_turn);
+                        let scene = std::sync::Arc::new(scene);
                         let view = crate::SpatialView::new(
                             meshes.clone(),
                             scene.clone(),
@@ -1305,10 +1393,15 @@ fn graphics_lab(
         })
         .child({
             let scenario_button = |label: &str, key: &'static str, scenario: u32| {
-                let (scenarios, pick) = (studio.scenario.clone(), studio.pick.clone());
+                let studio = studio.clone();
                 (Button::new(label), key, move || {
-                    scenarios.set(scenario);
-                    pick.set(None);
+                    studio.scenario.set(scenario);
+                    studio.pick.set(None);
+                    if scenario == 4 {
+                        // The rows are seen from the front.
+                        studio.yaw.set(0.0);
+                        studio.pitch.set(0.0);
+                    }
                 })
             };
             let mut scenarios = Wrap::new().spacing(6);
@@ -1317,14 +1410,37 @@ fn graphics_lab(
                 scenario_button("Depth", "spatial-sc1", 1),
                 scenario_button("Instances", "spatial-sc2", 2),
                 scenario_button("Culling", "spatial-sc3", 3),
+                scenario_button("Materials", "spatial-sc4", 4),
             ] {
                 scenarios = scenarios.child(button.callback(ctx, key, choose));
             }
+            let mut lighting = Wrap::new().spacing(6);
+            for (label, key, preset) in [
+                ("Default light", "spatial-l0", 0),
+                ("Sun", "spatial-l1", 1),
+                ("3 lamps", "spatial-l2", 2),
+                ("8 lamps", "spatial-l3", 3),
+            ] {
+                let lights = studio.lights.clone();
+                lighting = lighting
+                    .child(Button::new(label).callback(ctx, key, move || {
+lights.set(preset);
+}));
+            }
+            let turn = studio.light_turn.clone();
+            lighting = lighting.child(Button::new("Turn lights").callback(
+                ctx,
+                "spatial-lturn",
+                move || {
+turn.set((turn.get() + 0.3).rem_euclid(std::f32::consts::TAU));
+},
+            ));
             let count_s = studio.instance_count.clone();
             let offset_s = studio.depth_offset.clone();
             Column::new()
                 .spacing(6)
                 .child(scenarios.build())
+                .child(lighting.build())
                 .child(
                     Wrap::new()
                         .spacing(6)
