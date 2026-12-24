@@ -1,8 +1,8 @@
 use super::modifiers::{ViewModifiers, box_modifiers};
 use super::text::DEFAULT_TEXT_COLOR;
-use super::{Align, Container, Expanded, Icon, Row, SizedBox, Text, Widget};
+use super::{Align, Container, Expanded, Row, SizedBox, Text, Widget};
 use crate::core::Content;
-use crate::{Color, IconGlyph, VerticalAlignment, View, colors::Colors};
+use crate::{Color, VerticalAlignment, View, colors::Colors};
 
 /// Top bar of the scaffold.
 ///
@@ -26,10 +26,12 @@ use crate::{Color, IconGlyph, VerticalAlignment, View, colors::Colors};
 /// * `AppBar::custom(container)`: any `Widget` replaces the content.
 /// * Struct literal, completed with `..Default::default()`.
 ///
-/// The bar always reserves a fixed height (56 logical px by default) so it
-/// never stretches and steals the body's space inside a `Scaffold`.
+/// Inside a `Scaffold` the bar is 56 logical px tall, or exactly the
+/// optional `height`, so it never steals the body's space. Its side
+/// margins (14 px, or `padding`) do not add to that height. Nothing is
+/// drawn that was not declared: a menu icon goes in `leading`.
 pub struct AppBar {
-    /// Leading content (icon, back button, …).
+    /// Leading content (icon, back button, …). Empty by default.
     pub leading: Option<View>,
     /// Title text centered and expanded.
     pub title: Option<View>,
@@ -38,7 +40,7 @@ pub struct AppBar {
     /// Background color. The default (`Colors::SURFACE`) follows the
     /// theme: the bar shows the surface it is placed on.
     pub background: Color,
-    /// Fixed height in logical pixels (default 56).
+    /// Total height in logical pixels; `None` uses the default (56).
     pub height: Option<usize>,
     /// Fully custom content, replaces leading/title/trailing/background.
     pub custom: Option<View>,
@@ -47,6 +49,8 @@ pub struct AppBar {
 }
 
 const APP_BAR_DEFAULT_HEIGHT: usize = 56;
+/// Side margin of the bar inside a `Scaffold`.
+const APP_BAR_SIDE_MARGIN: usize = 14;
 
 impl Default for AppBar {
     fn default() -> Self {
@@ -90,7 +94,7 @@ impl AppBar {
             }
         };
         Self {
-            leading: Some(Icon::new(IconGlyph::Menu).build()),
+            leading: None,
             title: Some(Text::new(title).build()),
             trailing,
             background,
@@ -136,7 +140,7 @@ impl AppBar {
         self
     }
 
-    /// Fixed height in logical pixels (default 56).
+    /// Total height in logical pixels, replacing the default (56).
     pub fn height(mut self, pixels: usize) -> Self {
         self.height = Some(pixels);
         self
@@ -167,10 +171,26 @@ impl AppBar {
         if self.is_unset() {
             return None;
         }
-        let strip = |content| theme.surface(content).padding(14).elevation(2);
+        // Margins only at the sides, so they never add to the height.
+        let strip = |content, margin| {
+            let side = || SizedBox::new().width(margin);
+            let row = Row::new()
+                .child(side())
+                .child(Expanded::new(content))
+                .child(side());
+            theme.surface(row.build()).elevation(2)
+        };
         if self.custom.is_some() {
-            // Custom content keeps its own look on the theme's strip.
-            return Some(strip(self.build()));
+            // Custom content keeps its own look on the theme's strip,
+            // and its own height unless one is given.
+            return Some(if self.height.is_some() {
+                strip(self.build(), APP_BAR_SIDE_MARGIN)
+            } else {
+                theme
+                    .surface(self.build())
+                    .padding(APP_BAR_SIDE_MARGIN)
+                    .elevation(2)
+            });
         }
         if self.background != Colors::SURFACE && !self.modifiers.has_background() {
             self.modifiers.set_background(self.background.into());
@@ -187,12 +207,11 @@ impl AppBar {
             {
                 *color = ink;
             }
-            self.leading
-                .get_or_insert_with(|| Icon::new(IconGlyph::Menu).color(ink).build());
         }
-        let modifiers = std::mem::take(&mut self.modifiers);
+        let mut modifiers = std::mem::take(&mut self.modifiers);
+        let margin = modifiers.take_padding().unwrap_or(APP_BAR_SIDE_MARGIN);
         self.background = Colors::SURFACE;
-        Some(modifiers.apply(strip(self.build())))
+        Some(modifiers.apply(strip(self.build(), margin)))
     }
 
     pub fn build(self) -> View {
@@ -226,8 +245,6 @@ impl AppBar {
 
         if let Some(leading) = leading {
             row = row.child(leading);
-        } else {
-            row = row.child(Icon::new(IconGlyph::Menu).build());
         }
 
         match title {

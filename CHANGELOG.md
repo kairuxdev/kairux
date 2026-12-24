@@ -26,7 +26,9 @@ the primary app-authoring surface. Highlights since 0.0.4:
   Colors::RED, title: Text("hi") }`, `body: Center(Text("hi"))`.
   `Scaffold::appbar` accepts an `AppBar` or any built view;
   without one no bar is shown. The bar background covers the
-  whole strip and defaults to the theme's.
+  whole strip and defaults to the theme's. The bar is 56 px
+  tall in total, or exactly its optional `height`, and no
+  menu icon is added unless declared in `leading`.
   `Button::cursor` setter, `AppBar` in the prelude.
 - Mathematical foundations (IMP-1): `Transform2D`
   decomposition (`T·R·SkewX·S`) with rigid,

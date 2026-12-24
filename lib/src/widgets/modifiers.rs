@@ -118,6 +118,10 @@ impl ViewModifiers {
         self.min_height = Some(pixels);
     }
 
+    pub(crate) fn take_padding(&mut self) -> Option<usize> {
+        self.padding.take()
+    }
+
     pub(crate) fn has_background(&self) -> bool {
         self.background.is_some()
     }

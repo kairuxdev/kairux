@@ -308,7 +308,7 @@ fn declarative_appbar_slots_match_the_builder_form() {
     let expected = pixels(&expected.build(&MaterialTheme::light()));
     assert_eq!(pixels(&declared), expected);
     // The background reaches every edge of the strip.
-    for at in [0, 239, 40 * 240, 40 * 240 + 239] {
+    for at in [0, 239, 55 * 240, 55 * 240 + 239] {
         assert_eq!(expected[at], Colors::RED, "pixel {at}");
     }
     assert_eq!(expected[199 * 240], Colors::BLACK);
@@ -333,7 +333,7 @@ fn declarative_appbar_slots_match_the_builder_form() {
     assert!(!themed.contains(&Colors::WHITE), "no light fill in dark");
     assert!(
         themed[..240 * 80].contains(&theme.colors.on_surface),
-        "plain title and icon follow the dark theme"
+        "plain title follows the dark theme"
     );
 
     // A full Rust struct literal keeps working.
@@ -348,6 +348,34 @@ fn declarative_appbar_slots_match_the_builder_form() {
         }
     };
     assert_eq!(pixels(&literal)[0], Colors::RED);
+}
+
+/// The bar is 56 px tall by default and `height` replaces that
+/// total; margins and padding never add to it.
+#[test]
+fn appbar_height_is_the_total_and_nothing_undeclared_is_drawn() {
+    let strip = |view: &kairux::View| {
+        let mut frame = Frame::new(160, 160, Color(0, 0, 0)).unwrap();
+        frame.render(view).unwrap();
+        let column = |x: usize| {
+            (0..160)
+                .take_while(|y| frame.pixels()[y * 160 + x] == Colors::RED)
+                .count()
+        };
+        assert_eq!(column(0), column(159));
+        column(0)
+    };
+    let default = ui! { Scaffold { appbar: AppBar { background: Colors::RED } } };
+    let tall = ui! { Scaffold { appbar: AppBar { background: Colors::RED, height: 80 } } };
+    let short = ui! {
+        Scaffold { appbar: AppBar { background: Colors::RED, height: 40, padding: 24 } }
+    };
+    assert_eq!([strip(&default), strip(&tall), strip(&short)], [56, 80, 40]);
+
+    // Without `leading` the strip holds only its background.
+    let mut frame = Frame::new(160, 160, Color(0, 0, 0)).unwrap();
+    frame.render(&default).unwrap();
+    assert!(frame.pixels()[..56 * 160].iter().all(|p| *p == Colors::RED));
 }
 
 #[test]
