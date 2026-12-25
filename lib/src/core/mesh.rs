@@ -7,7 +7,8 @@
 //! does not define any future shader upload ABI (see the
 //! KGA.1 record in `kmath-audit.md`).
 
-use crate::core::spatial::{Aabb3d, BoundingSphere, Vec3};
+use crate::core::skeleton::VertexJoints;
+use crate::core::spatial::{Aabb3d, Affine3D, BoundingSphere, Vec3};
 
 /// Maximum vertices in one mesh (checked before allocation
 /// by callers that build untrusted data; `validate`
@@ -25,16 +26,48 @@ pub const MESH_METADATA_BYTES: usize = 64;
 /// never silently repaired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeshError {
-    TooManyVertices { count: usize },
-    TooManyIndices { count: usize },
-    IndexCountNotMultipleOfThree { count: usize },
-    IndexOutOfBounds { index: u32, vertex_count: usize },
-    NonFinitePosition { vertex: usize },
-    NonFiniteNormal { vertex: usize },
-    NonFiniteTexCoord { vertex: usize },
-    NormalLengthMismatch { normals: usize, positions: usize },
-    TexCoordLengthMismatch { tex_coords: usize, positions: usize },
-    MeshTooLarge { bytes: usize },
+    TooManyVertices {
+        count: usize,
+    },
+    TooManyIndices {
+        count: usize,
+    },
+    IndexCountNotMultipleOfThree {
+        count: usize,
+    },
+    IndexOutOfBounds {
+        index: u32,
+        vertex_count: usize,
+    },
+    NonFinitePosition {
+        vertex: usize,
+    },
+    NonFiniteNormal {
+        vertex: usize,
+    },
+    NonFiniteTexCoord {
+        vertex: usize,
+    },
+    NormalLengthMismatch {
+        normals: usize,
+        positions: usize,
+    },
+    TexCoordLengthMismatch {
+        tex_coords: usize,
+        positions: usize,
+    },
+    JointLengthMismatch {
+        joints: usize,
+        positions: usize,
+    },
+    /// A joint over the limit, or weights that are negative or do
+    /// not add up to 1.
+    InvalidJoints {
+        vertex: usize,
+    },
+    MeshTooLarge {
+        bytes: usize,
+    },
 }
 
 impl std::fmt::Display for MeshError {
@@ -76,6 +109,12 @@ impl std::fmt::Display for MeshError {
             } => {
                 write!(f, "{tex_coords} tex coords for {positions} positions")
             }
+            Self::JointLengthMismatch { joints, positions } => {
+                write!(f, "joints of {joints} vertices for {positions} positions")
+            }
+            Self::InvalidJoints { vertex } => {
+                write!(f, "joints or weights of vertex {vertex} are not valid")
+            }
             Self::MeshTooLarge { bytes } => {
                 write!(f, "mesh accounts {bytes} bytes (limit {MAX_MESH_BYTES})")
             }
@@ -92,8 +131,13 @@ impl std::error::Error for MeshError {}
 pub struct MeshData {
     pub positions: Vec<Vec3>,
     pub normals: Option<Vec<Vec3>>,
+    /// Place of each vertex in the textures of the material,
+    /// from `[0.0, 0.0]` at the top left corner of the picture.
     pub tex_coords: Option<Vec<[f32; 2]>>,
     pub indices: Vec<u32>,
+    /// Joints that each vertex follows, in meshes that bend (see
+    /// [`SpatialSkeleton`](crate::SpatialSkeleton)).
+    pub joints: Option<Vec<VertexJoints>>,
 }
 
 /// Local-space bounds of a validated mesh. `None` only for
@@ -117,6 +161,7 @@ impl MeshData {
             normals,
             tex_coords,
             indices,
+            joints: None,
         }
     }
 
@@ -151,6 +196,9 @@ impl MeshData {
         }
         if let Some(t) = &self.tex_coords {
             add(&mut total, t.capacity(), size_of::<[f32; 2]>());
+        }
+        if let Some(joints) = &self.joints {
+            add(&mut total, joints.capacity(), size_of::<VertexJoints>());
         }
         add(&mut total, self.indices.capacity(), size_of::<u32>());
         total
@@ -195,6 +243,17 @@ impl MeshData {
                 tex_coords: self.tex_coords.as_ref().unwrap().len(),
                 positions: self.positions.len(),
             });
+        }
+        if let Some(joints) = &self.joints {
+            if joints.len() != self.positions.len() {
+                return Err(MeshError::JointLengthMismatch {
+                    joints: joints.len(),
+                    positions: self.positions.len(),
+                });
+            }
+            if let Some(vertex) = joints.iter().position(|joints| !joints.is_valid()) {
+                return Err(MeshError::InvalidJoints { vertex });
+            }
         }
         for (vertex, p) in self.positions.iter().enumerate() {
             if !p.is_finite() {
@@ -251,6 +310,56 @@ impl MeshData {
     }
 }
 
+/// Where the vertices of each joint are when nothing is bent. A
+/// bent vertex is between the places its joints take it to, so the
+/// boxes, moved by a pose, hold the bent mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct JointBounds {
+    /// Joints that a pose needs.
+    pub(crate) count: usize,
+    boxes: Vec<(usize, Aabb3d)>,
+}
+
+impl JointBounds {
+    /// `None` for a mesh that does not bend.
+    pub(crate) fn of(mesh: &MeshData) -> Option<Self> {
+        let joints = mesh.joints.as_ref()?;
+        let named = joints.iter().flat_map(|vertex| vertex.joints);
+        let count = named.map(|joint| usize::from(joint) + 1).max()?;
+        let mut boxes: Vec<Option<Aabb3d>> = vec![None; count];
+        for (point, vertex) in mesh.positions.iter().zip(joints) {
+            for (joint, weight) in vertex.joints.iter().zip(vertex.weights) {
+                if weight > 0.0 {
+                    let held = &mut boxes[usize::from(*joint)];
+                    let (min, max) = held.map_or((*point, *point), |b| (b.min, b.max));
+                    *held = Some(Aabb3d {
+                        min: min.min(*point),
+                        max: max.max(*point),
+                    });
+                }
+            }
+        }
+        let boxes = boxes.into_iter().enumerate();
+        Some(Self {
+            count,
+            boxes: boxes.filter_map(|(i, b)| Some((i, b?))).collect(),
+        })
+    }
+
+    /// Box of the mesh in a pose, moved by `place`. `None` when it
+    /// is not finite.
+    pub(crate) fn posed(&self, pose: &[Affine3D], place: &Affine3D) -> Option<Aabb3d> {
+        self.boxes
+            .iter()
+            .map(|(joint, held)| held.transform_affine(&place.compose(pose[*joint])))
+            .reduce(|a, b| Aabb3d {
+                min: a.min.min(b.min),
+                max: a.max.max(b.max),
+            })
+            .filter(|held| held.min.is_finite() && held.max.is_finite())
+    }
+}
+
 /// Minimal deterministic geometry fixtures (tests and
 /// Gallery). Independently defined coordinates/indices; no
 /// procedural modeling engine.
@@ -267,7 +376,7 @@ pub mod fixtures {
                 Vec3::new(0.0, 0.5, 0.0),
             ],
             Some(vec![Vec3::UNIT_Z, Vec3::UNIT_Z, Vec3::UNIT_Z]),
-            Some(vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]),
+            Some(vec![[0.0, 1.0], [1.0, 1.0], [0.5, 0.0]]),
             vec![0, 1, 2],
         )
     }
@@ -283,7 +392,7 @@ pub mod fixtures {
                 Vec3::new(-1.0, 1.0, 0.0),
             ],
             Some(vec![Vec3::UNIT_Z; 4]),
-            Some(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+            Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
             vec![0, 1, 2, 0, 2, 3],
         )
     }
@@ -295,11 +404,13 @@ pub mod fixtures {
         use std::f32::consts::{PI, TAU};
         let (rings, segments) = (rings.max(2), segments.max(3));
         let mut positions = Vec::new();
+        let mut tex_coords = Vec::new();
         for ring in 0..=rings {
             let (radius, y) = (PI * ring as f32 / rings as f32).sin_cos();
             for segment in 0..=segments {
                 let (x, z) = (TAU * segment as f32 / segments as f32).sin_cos();
                 positions.push(Vec3::new(radius * x, y, radius * z));
+                tex_coords.push([segment as f32 / segments as f32, ring as f32 / rings as f32]);
             }
         }
         let row = segments + 1;
@@ -318,13 +429,15 @@ pub mod fixtures {
         MeshData {
             normals: Some(positions.clone()),
             positions,
-            tex_coords: None,
+            tex_coords: Some(tex_coords),
             indices,
+            joints: None,
         }
     }
 
     /// Indexed unit cube (side 2, centered at origin) with
-    /// per-face normals (24 vertices). Faces wound CCW
+    /// per-face normals (24 vertices) and a whole picture on
+    /// each face. Faces wound CCW
     /// seen from outside.
     pub fn cube() -> MeshData {
         // (face normal, four corners CCW from outside)
@@ -386,14 +499,16 @@ pub mod fixtures {
         ];
         let mut positions = Vec::with_capacity(24);
         let mut normals = Vec::with_capacity(24);
+        let mut tex_coords = Vec::with_capacity(24);
         let mut indices = Vec::with_capacity(36);
         for (normal, corners) in &faces {
             let base = positions.len() as u32;
             positions.extend_from_slice(corners);
             normals.extend(std::iter::repeat_n(*normal, 4));
+            tex_coords.extend([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-        MeshData::new(positions, Some(normals), None, indices)
+        MeshData::new(positions, Some(normals), Some(tex_coords), indices)
     }
 }
 
@@ -511,6 +626,7 @@ mod tests {
         let expected = MESH_METADATA_BYTES
             + mesh.positions.capacity() * size_of::<Vec3>()
             + mesh.normals.as_ref().unwrap().capacity() * size_of::<Vec3>()
+            + mesh.tex_coords.as_ref().unwrap().capacity() * size_of::<[f32; 2]>()
             + mesh.indices.capacity() * size_of::<u32>();
         assert_eq!(bytes, expected);
         assert!(bytes >= fixtures::cube().positions.len() * size_of::<Vec3>());

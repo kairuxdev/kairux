@@ -30,6 +30,10 @@ pub(crate) struct MemoryBudget {
     pub pool_entries: usize,
     /// Color and depth of the 3D views.
     pub spatial_target_bytes: usize,
+    /// Textures of the 3D views.
+    pub spatial_texture_bytes: usize,
+    /// Texels of a side of the shadow map of the 3D views.
+    pub spatial_shadow_side: u32,
 }
 
 impl MemoryBudget {
@@ -43,6 +47,8 @@ impl MemoryBudget {
             atlas_pages: 8,
             pool_entries: 4096,
             spatial_target_bytes: 512 * MIB,
+            spatial_texture_bytes: 512 * MIB,
+            spatial_shadow_side: 2048,
         }
     }
 
@@ -58,6 +64,9 @@ impl MemoryBudget {
             atlas_pages: 4,
             pool_entries: 1024,
             spatial_target_bytes: 128 * MIB,
+            // Two objects with three maps of 2048x2048 each.
+            spatial_texture_bytes: 128 * MIB,
+            spatial_shadow_side: 1024,
         }
     }
 
@@ -79,7 +88,18 @@ impl MemoryBudget {
     /// sized by the framebuffer extent, not by the budget.
     pub(crate) fn aggregate_bytes(&self) -> usize {
         let atlas = (self.atlas_pages + self.color_atlas_pages() * 4) * MIB;
-        self.texture_bytes + self.mask_bytes + self.pool_bytes + self.spatial_target_bytes + atlas
+        self.texture_bytes
+            + self.mask_bytes
+            + self.pool_bytes
+            + self.spatial_target_bytes
+            + self.spatial_texture_bytes
+            + self.spatial_shadow_bytes()
+            + atlas
+    }
+
+    /// Four bytes a texel at most.
+    fn spatial_shadow_bytes(&self) -> usize {
+        (self.spatial_shadow_side as usize).pow(2) * 4
     }
 
     pub(crate) fn color_atlas_pages(&self) -> usize {
@@ -100,6 +120,7 @@ mod tests {
         assert!(m.pool_bytes < d.pool_bytes);
         assert!(m.atlas_pages <= d.atlas_pages);
         assert!(m.spatial_target_bytes < d.spatial_target_bytes);
+        assert!(m.spatial_texture_bytes < d.spatial_texture_bytes);
         assert!(m.aggregate_bytes() < d.aggregate_bytes());
     }
 
@@ -112,6 +133,8 @@ mod tests {
                 + b.mask_bytes
                 + b.pool_bytes
                 + b.spatial_target_bytes
+                + b.spatial_texture_bytes
+                + 16 * MIB
                 + (8 + 4 * 4) * MIB
         );
     }

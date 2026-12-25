@@ -19,7 +19,11 @@ pub mod mesh;
 mod paint;
 mod scene;
 mod semantics;
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub(crate) mod shadow;
+mod skeleton;
 pub mod spatial;
+mod texture;
 mod vector;
 mod view;
 
@@ -32,6 +36,9 @@ pub use scene::{
     PreparedInstance, PreparedScene, SceneError, SceneGenerations, SpatialInstance,
     SpatialPlacement, SpatialResources, SpatialScene,
 };
+
+pub use skeleton::{Joint, MAX_JOINTS, SpatialSkeleton, VertexJoints};
+pub use texture::{MAX_TEXTURE_SIDE, SpatialTexture, TextureId, TextureWrap};
 
 pub use color::{BlendMode, Color, ColorA, Premultiplied};
 pub use effects::{ImageFilter, LayerOptions, OpacityMask};

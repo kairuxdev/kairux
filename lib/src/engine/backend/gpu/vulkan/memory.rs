@@ -242,6 +242,7 @@ impl GpuImage {
             VK_FORMAT_R8G8B8A8_UNORM,
             VK_IMAGE_ASPECT_COLOR_BIT,
             VK_SAMPLE_COUNT_1_BIT,
+            1,
         )
     }
 
@@ -261,6 +262,7 @@ impl GpuImage {
             ctx.info.depth_stencil_format,
             VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT,
             VK_SAMPLE_COUNT_1_BIT,
+            1,
         )
     }
 
@@ -285,6 +287,7 @@ impl GpuImage {
                 format,
                 aspect,
                 samples,
+                1,
             )
         };
         let lazy = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
@@ -292,6 +295,25 @@ impl GpuImage {
             Err(GpuError::Unsupported(_)) => create(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
             result => result,
         }
+    }
+
+    /// Depth that shaders read, `side` texels wide and tall.
+    pub(crate) fn create_shadow_map(
+        ctx: &VulkanContext,
+        side: u32,
+        format: u32,
+    ) -> GpuResult<Self> {
+        Self::create_with_usage(
+            ctx,
+            side,
+            side,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            format,
+            VK_IMAGE_ASPECT_DEPTH_BIT,
+            VK_SAMPLE_COUNT_1_BIT,
+            1,
+        )
     }
 
     /// Color scratch copy of the current target: holds a
@@ -318,6 +340,7 @@ impl GpuImage {
             format,
             VK_IMAGE_ASPECT_COLOR_BIT,
             VK_SAMPLE_COUNT_1_BIT,
+            1,
         )
     }
 
@@ -336,6 +359,7 @@ impl GpuImage {
             VK_FORMAT_R8_UNORM,
             VK_IMAGE_ASPECT_COLOR_BIT,
             VK_SAMPLE_COUNT_1_BIT,
+            1,
         )
     }
 
@@ -350,6 +374,31 @@ impl GpuImage {
             VK_FORMAT_R8G8B8A8_UNORM,
             VK_IMAGE_ASPECT_COLOR_BIT,
             VK_SAMPLE_COUNT_1_BIT,
+            1,
+        )
+    }
+
+    /// Sampled image with room for `levels` sizes, which are
+    /// copied from one another.
+    pub(crate) fn create_mipmapped_texture(
+        ctx: &VulkanContext,
+        width: u32,
+        height: u32,
+        format: u32,
+        levels: u32,
+    ) -> GpuResult<Self> {
+        Self::create_with_usage(
+            ctx,
+            width,
+            height,
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            format,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_SAMPLE_COUNT_1_BIT,
+            levels,
         )
     }
 
@@ -363,6 +412,7 @@ impl GpuImage {
         format: u32,
         aspect_mask: VkFlags,
         samples: u32,
+        mip_levels: u32,
     ) -> GpuResult<Self> {
         // SAFETY: as GpuBuffer::create; partial failures
         // destroy in reverse order.
@@ -380,7 +430,7 @@ impl GpuImage {
                     height,
                     depth: 1,
                 },
-                mip_levels: 1,
+                mip_levels,
                 array_layers: 1,
                 samples,
                 tiling: VK_IMAGE_TILING_OPTIMAL,
@@ -455,7 +505,7 @@ impl GpuImage {
                 subresource_range: VkImageSubresourceRange {
                     aspect_mask,
                     base_mip_level: 0,
-                    level_count: 1,
+                    level_count: mip_levels,
                     base_array_layer: 0,
                     layer_count: 1,
                 },

@@ -1,10 +1,15 @@
 //! Surface of a 3D object.
 
-use super::Color;
+use super::{Color, TextureId};
 
 /// How the surface of an instance answers to light: the metal
 /// and roughness model that glTF files use. A smooth plastic,
 /// matte or metal surface differs only in two numbers.
+///
+/// The maps need a mesh with texture coordinates. Without them,
+/// or when the texture is no longer in the
+/// [`SpatialResources`](crate::SpatialResources) of the view, the
+/// surface is drawn as if it had no map.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpatialMaterial {
     pub color: Color,
@@ -17,6 +22,15 @@ pub struct SpatialMaterial {
     pub emissive: Color,
     /// Shows `color` as it is, with no light at all.
     pub unlit: bool,
+    /// Picture that multiplies `color`.
+    pub color_map: Option<TextureId>,
+    /// Picture whose green multiplies `roughness` and whose blue
+    /// multiplies `metallic`, as in glTF files.
+    pub metal_rough_map: Option<TextureId>,
+    /// Picture of the small bumps of the surface: red, green and
+    /// blue are how much it faces the right, the top and the
+    /// front of the picture. (128, 128, 255) is flat.
+    pub normal_map: Option<TextureId>,
 }
 
 impl SpatialMaterial {
@@ -28,6 +42,9 @@ impl SpatialMaterial {
             roughness: 0.6,
             emissive: Color(0, 0, 0),
             unlit: false,
+            color_map: None,
+            metal_rough_map: None,
+            normal_map: None,
         }
     }
 
@@ -54,7 +71,27 @@ impl SpatialMaterial {
         self
     }
 
-    /// What the shader reads: color and metallic, then emissive
+    pub fn color_map(mut self, texture: TextureId) -> Self {
+        self.color_map = Some(texture);
+        self
+    }
+
+    pub fn metal_rough_map(mut self, texture: TextureId) -> Self {
+        self.metal_rough_map = Some(texture);
+        self
+    }
+
+    pub fn normal_map(mut self, texture: TextureId) -> Self {
+        self.normal_map = Some(texture);
+        self
+    }
+
+    /// Color, metal and roughness, and normal maps.
+    pub(crate) fn maps(&self) -> [Option<TextureId>; 3] {
+        [self.color_map, self.metal_rough_map, self.normal_map]
+    }
+
+    /// What the shader reads for each instance: color and metallic, then emissive
     /// and roughness, which is negative when unlit.
     pub(crate) fn packed(&self) -> [f32; 8] {
         let part = |value: f32| {

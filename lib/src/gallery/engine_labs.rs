@@ -47,7 +47,8 @@ struct SpatialStudioState {
     dist: Signal<f32>,
     ortho: Signal<bool>,
     pick: Signal<Option<crate::PickReport>>,
-    /// 0 colored cube, 1 depth, 2 instances, 3 culling, 4 materials.
+    /// 0 colored cube, 1 depth, 2 instances, 3 culling, 4 materials,
+    /// 5 textures, 6 poses.
     scenario: Signal<u32>,
     /// See `spatial_demo_lights`.
     lights: Signal<u32>,
@@ -55,8 +56,12 @@ struct SpatialStudioState {
     instance_count: Signal<u32>,
     depth_offset: Signal<f32>,
     meshes: std::sync::Arc<crate::SpatialResources>,
-    /// Cube, square, triangle and sphere.
-    shapes: [crate::MeshId; 4],
+    /// Cube, square, triangle, sphere, floor and worm.
+    shapes: [crate::MeshId; 6],
+    /// Joints of the worm.
+    worm: std::sync::Arc<crate::SpatialSkeleton>,
+    /// See `spatial_demo_pictures`.
+    pictures: [crate::TextureId; 4],
     placement: crate::SpatialPlacement,
 }
 
@@ -64,13 +69,22 @@ impl Default for SpatialStudioState {
     fn default() -> Self {
         use crate::core::mesh::fixtures;
         let mut meshes = crate::SpatialResources::new();
+        let (worm, joints) = spatial_demo_worm();
         let shapes = [
             fixtures::cube(),
             fixtures::quad(),
             fixtures::triangle(),
             fixtures::sphere(24, 48),
+            tiled(fixtures::quad(), 12.0),
+            worm,
         ]
         .map(|mesh| meshes.insert(mesh).expect("fixture within the budgets"));
+        let pictures = spatial_demo_pictures().map(|picture| {
+            let texture = crate::SpatialTexture::new(picture);
+            meshes
+                .insert_texture(texture)
+                .expect("small pictures within the budgets")
+        });
         Self {
             yaw: Signal::new(0.7),
             pitch: Signal::new(0.45),
@@ -84,6 +98,8 @@ impl Default for SpatialStudioState {
             depth_offset: Signal::new(1.2),
             meshes: std::sync::Arc::new(meshes),
             shapes,
+            worm: std::sync::Arc::new(joints),
+            pictures,
             placement: crate::SpatialPlacement::new(),
         }
     }
@@ -98,16 +114,103 @@ const SPATIAL_COLORS: [Color; 6] = [
     Color(236, 64, 122),
 ];
 
+/// A mesh that shows its picture `times` times on each side.
+fn tiled(mut mesh: crate::MeshData, times: f32) -> crate::MeshData {
+    for place in mesh.tex_coords.iter_mut().flatten() {
+        *place = place.map(|value| value * times);
+    }
+    mesh
+}
+
+/// A long body along y with a joint every half unit.
+fn spatial_demo_worm() -> (crate::MeshData, crate::SpatialSkeleton) {
+    use crate::core::spatial::{Affine3D, Vec3};
+    const JOINTS: u16 = 8;
+    let mut mesh = crate::core::mesh::fixtures::sphere(48, 24);
+    for point in &mut mesh.positions {
+        *point = Vec3::new(point.x * 0.3, point.y * 2.0 + 2.0, point.z * 0.3);
+    }
+    for normal in mesh.normals.iter_mut().flatten() {
+        let across = Vec3::new(normal.x / 0.3, normal.y / 2.0, normal.z / 0.3);
+        *normal = across.normalized().unwrap_or(Vec3::UNIT_Y);
+    }
+    let follow = |point: &Vec3| {
+        // Each joint is strongest halfway to the next one.
+        let at = (point.y * 2.0 - 0.5).clamp(0.0, f32::from(JOINTS - 1));
+        let joint = (at as u16).min(JOINTS - 2);
+        let part = at - f32::from(joint);
+        crate::VertexJoints::strongest([(joint, 1.0 - part), (joint + 1, part)])
+            .expect("a part is positive")
+    };
+    mesh.joints = Some(mesh.positions.iter().map(follow).collect());
+    let joint = |index: u16| crate::Joint {
+        parent: index.checked_sub(1),
+        rest: Affine3D::from_translation(Vec3::new(0.0, if index > 0 { 0.5 } else { 0.0 }, 0.0)),
+    };
+    let joints = crate::SpatialSkeleton::new((0..JOINTS).map(joint).collect());
+    (mesh, joints.expect("parents come first"))
+}
+
+/// Gold and blue tiles as a color, a metal and roughness and a
+/// normal map, and a checkerboard.
+fn spatial_demo_pictures() -> [crate::widgets::RgbImage; 4] {
+    const SIDE: usize = 256;
+    const TILE: usize = SIDE / 4;
+    // Height of the tiles: 1, falling to 0 in the joints.
+    let height = |x: usize, y: usize| {
+        let edge = |v: usize| (v % TILE).min(TILE - 1 - v % TILE) as f32;
+        let part = ((edge(x).min(edge(y)) - 1.0) / 6.0).clamp(0.0, 1.0);
+        part * part * (3.0 - 2.0 * part)
+    };
+    let slope = |low: f32, high: f32| (low - high) * 1.8;
+    let paint = |pixel: &dyn Fn(usize, usize) -> [u8; 3]| {
+        let pixels: Vec<u8> = (0..SIDE * SIDE)
+            .flat_map(|i| pixel(i % SIDE, i / SIDE))
+            .collect();
+        crate::widgets::RgbImage::new_shared(pixels.into(), SIDE, SIDE)
+            .expect("three bytes a pixel")
+    };
+    let gold = |x: usize, y: usize| (x / TILE + y / TILE).is_multiple_of(2);
+    let joint = |x, y| height(x, y) < 0.3;
+    [
+        paint(&|x, y| match (joint(x, y), gold(x, y)) {
+            (true, _) => [120, 116, 110],
+            (_, true) => [255, 200, 95],
+            (_, false) => [35, 90, 190],
+        }),
+        paint(&|x, y| match (joint(x, y), gold(x, y)) {
+            (true, _) => [0, 240, 0],
+            (_, true) => [0, 90, 255],
+            (_, false) => [0, 60, 0],
+        }),
+        paint(&|x, y| {
+            let (before, after) = (|v: usize| (v + SIDE - 1) % SIDE, |v: usize| (v + 1) % SIDE);
+            let right = slope(height(before(x), y), height(after(x), y));
+            let top = slope(height(x, after(y)), height(x, before(y)));
+            let size = (right * right + top * top + 1.0).sqrt();
+            [right, top, 1.0].map(|part| ((part / size + 1.0) * 127.5).round() as u8)
+        }),
+        paint(&|x, y| {
+            if (x * 2 / SIDE + y * 2 / SIDE).is_multiple_of(2) {
+                [235, 235, 230]
+            } else {
+                [60, 70, 85]
+            }
+        }),
+    ]
+}
+
 /// The scene of a scenario. The selected instance is orange.
 fn spatial_demo_scene(
-    meshes: &crate::SpatialResources,
-    [cube, quad, triangle, sphere]: [crate::MeshId; 4],
+    studio: &SpatialStudioState,
     scenario: u32,
     instance_count: u32,
     depth_offset: f32,
     selected: Option<crate::InstanceId>,
 ) -> crate::SpatialScene {
     use crate::core::spatial::{Affine3D, Mat3, Quat, Vec3};
+    let meshes = &*studio.meshes;
+    let [cube, quad, triangle, sphere, floor, worm] = studio.shapes;
     let at = |x: f32, y: f32, z: f32| Affine3D::from_translation(Vec3::new(x, y, z));
     let scaled = |scale: f32, x: f32, y: f32, z: f32| {
         Affine3D::from_linear_translation(
@@ -150,6 +253,25 @@ fn spatial_demo_scene(
                 )
             })
             .collect(),
+        // A cube and a sphere of tiles over a floor that goes far
+        // away. Its squares turn gray there instead of flickering.
+        5 => {
+            let lying = Quat::from_axis_angle(Vec3::UNIT_X, -std::f32::consts::FRAC_PI_2);
+            let floor_place = Affine3D::from_translation(Vec3::new(0.0, -1.2, 0.0))
+                .compose(Affine3D::from_rotation_quat(
+                    lying.unwrap_or(Quat::IDENTITY),
+                ))
+                .compose(Affine3D::from_scale(Vec3::new(24.0, 24.0, 1.0)));
+            vec![
+                (floor, floor_place),
+                (cube, at(-1.4, -0.2, 0.0)),
+                (sphere, scaled(1.2, 1.4, 0.0, 0.0)),
+            ]
+        }
+        // One mesh with a pose for each instance.
+        6 => (0..7)
+            .map(|i| (worm, scaled(0.7, (i as f32 - 3.0) * 0.95, -1.4, 0.0)))
+            .collect(),
         // A cube of six colored faces next to a triangle.
         _ => {
             use std::f32::consts::{FRAC_PI_2, PI};
@@ -177,12 +299,29 @@ fn spatial_demo_scene(
         let id = scene
             .add_instance(meshes, mesh, transform, true)
             .expect("demo scene within the budgets");
-        let material = if scenario == 4 {
-            spatial_demo_material(index)
-        } else {
-            crate::SpatialMaterial::new(SPATIAL_COLORS[index % SPATIAL_COLORS.len()])
+        let [color, metal_rough, normal, checkers] = studio.pictures;
+        let white = crate::SpatialMaterial::new(Color(255, 255, 255));
+        let material = match (scenario, index) {
+            (4, _) => spatial_demo_material(index),
+            (5, 0) => white.color_map(checkers).roughness(0.9),
+            (5, _) => white
+                .metallic(1.0)
+                .roughness(1.0)
+                .color_map(color)
+                .metal_rough_map(metal_rough)
+                .normal_map(normal),
+            _ => crate::SpatialMaterial::new(SPATIAL_COLORS[index % SPATIAL_COLORS.len()]),
         };
         scene.set_material(id, material);
+        if scenario == 6 {
+            let angle = (index as f32 - 3.0) * 0.09;
+            let bend = Quat::from_axis_angle(Vec3::UNIT_Z, -angle).unwrap_or(Quat::IDENTITY);
+            let bend = Affine3D::from_rotation_quat(bend);
+            let pose = studio.worm.pose(|_, rest| rest.compose(bend));
+            scene
+                .set_pose(meshes, id, pose)
+                .expect("a place for each joint");
+        }
         if selected == Some(id) {
             scene.set_color(id, Color(255, 109, 0));
         }
@@ -222,8 +361,10 @@ fn spatial_demo_lights(scene: &mut crate::SpatialScene, lights: u32, turn: f32) 
     };
     let lamps = match lights {
         0 => return,
-        1 => {
-            let sun = SpatialLight::directional(-around(turn, 0.8, 1.0));
+        1 | 4 => {
+            // From a side, so that the shadows are in sight.
+            let sun = SpatialLight::directional(-around(turn - 0.7, 0.8, 1.0));
+            let sun = if lights == 4 { sun.cast_shadows() } else { sun };
             scene
                 .add_light(sun.color(Color(255, 244, 225)))
                 .expect("one light with a direction");
@@ -1281,8 +1422,7 @@ fn graphics_lab(
                     Some(camera) if state.prim == 7 => {
                         let meshes = studio.meshes.clone();
                         let mut scene = spatial_demo_scene(
-                            &meshes,
-                            studio.shapes,
+                            &studio,
                             scenario,
                             instance_count,
                             depth_offset,
@@ -1397,10 +1537,14 @@ fn graphics_lab(
                 (Button::new(label), key, move || {
                     studio.scenario.set(scenario);
                     studio.pick.set(None);
-                    if scenario == 4 {
+                    if scenario == 4 || scenario == 6 {
                         // The rows are seen from the front.
                         studio.yaw.set(0.0);
                         studio.pitch.set(0.0);
+                    } else if scenario == 5 {
+                        // Low, to see the floor go away.
+                        studio.yaw.set(0.4);
+                        studio.pitch.set(0.2);
                     }
                 })
             };
@@ -1411,6 +1555,8 @@ fn graphics_lab(
                 scenario_button("Instances", "spatial-sc2", 2),
                 scenario_button("Culling", "spatial-sc3", 3),
                 scenario_button("Materials", "spatial-sc4", 4),
+                scenario_button("Textures", "spatial-sc5", 5),
+                scenario_button("Poses", "spatial-sc6", 6),
             ] {
                 scenarios = scenarios.child(button.callback(ctx, key, choose));
             }
@@ -1418,6 +1564,7 @@ fn graphics_lab(
             for (label, key, preset) in [
                 ("Default light", "spatial-l0", 0),
                 ("Sun", "spatial-l1", 1),
+                ("Sun and shadows", "spatial-l4", 4),
                 ("3 lamps", "spatial-l2", 2),
                 ("8 lamps", "spatial-l3", 3),
             ] {
@@ -1615,11 +1762,13 @@ turn.set((turn.get() + 0.3).rem_euclid(std::f32::consts::TAU));
                 theme,
                 "3D view",
                 format!(
-                    "views drawn={} meshes={} vtx={}B idx={}B uploads={} retired={}B depthfmt={} target={}x{}({}B){}",
+                    "views drawn={} meshes={} vtx={}B idx={}B textures={}({}B) uploads={} retired={}B depthfmt={} target={}x{}({}B){}",
                     d.spatial_views_drawn,
                     d.spatial_meshes,
                     d.spatial_vertex_bytes,
                     d.spatial_index_bytes,
+                    d.spatial_textures,
+                    d.spatial_texture_bytes,
                     d.spatial_uploads,
                     d.spatial_retired_bytes,
                     d.spatial_depth_format,

@@ -72,6 +72,8 @@ impl<A: Application> Runtime<A> {
             spatial_target_width: gpu.spatial_target_width,
             spatial_target_height: gpu.spatial_target_height,
             spatial_target_bytes: gpu.spatial_target_bytes,
+            spatial_textures: gpu.spatial_textures,
+            spatial_texture_bytes: gpu.spatial_texture_bytes,
             root_build_executions: self.root_build_executions,
             regional_build_executions: self.regional_build_executions,
             invalidated_boundaries: self.invalidated_boundaries,

@@ -288,7 +288,8 @@ let large = image.cover(200, 200);
 - `SpatialInstance`, `PreparedInstance` and `SceneGenerations`
   gained a field (`material`, `material` and `appearance`):
   exhaustive literals and patterns must add it.
-- `SceneError` gained `TooManyLights` and `InvalidLight`:
+- `SceneError` gained `TextureTooLarge`, `TooManyLights` and
+  `InvalidLight`:
   exhaustive matches must handle them.
 - 3D scenes are lit. A scene with no light of its own gets a
   default one, so instance colors change with the orientation of

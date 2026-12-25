@@ -354,6 +354,9 @@ pub struct GpuInfo {
     pub spatial_target_height: u32,
     /// Allocated spatial target bytes (memory requirements).
     pub spatial_target_bytes: usize,
+    /// Textures of the 3D views on the GPU, and their bytes.
+    pub spatial_textures: usize,
+    pub spatial_texture_bytes: usize,
     /// Summary of skipped operations ("DrawPath×3, ...").
     pub unsupported_ops: String,
     /// Total skipped operations in the last frame.

@@ -56,10 +56,11 @@ pub use core::{
     transform_view, vertical_scroll,
 };
 pub use core::{
-    InstanceId, MAX_LIGHTS, MeshBounds, MeshData, MeshError, MeshId, PickBudgets, PickHit,
-    PickReport, PickStatus, PrepareStats, PreparedInstance, PreparedScene, SceneError,
-    SceneGenerations, SpatialInstance, SpatialLight, SpatialMaterial, SpatialPlacement,
-    SpatialResources, SpatialScene,
+    InstanceId, Joint, MAX_JOINTS, MAX_LIGHTS, MAX_TEXTURE_SIDE, MeshBounds, MeshData, MeshError,
+    MeshId, PickBudgets, PickHit, PickReport, PickStatus, PrepareStats, PreparedInstance,
+    PreparedScene, SceneError, SceneGenerations, SpatialInstance, SpatialLight, SpatialMaterial,
+    SpatialPlacement, SpatialResources, SpatialScene, SpatialSkeleton, SpatialTexture, TextureId,
+    TextureWrap, VertexJoints,
 };
 pub use editing::{EditError, TextEditingController, TextSelection};
 pub use engine::{

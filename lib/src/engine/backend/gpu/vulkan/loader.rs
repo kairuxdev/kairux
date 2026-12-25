@@ -338,6 +338,16 @@ pub(crate) type PFN_vkCmdCopyImageToBuffer = unsafe extern "system" fn(
 );
 pub(crate) type PFN_vkCmdCopyImage =
     unsafe extern "system" fn(VkCommandBuffer, VkImage, u32, VkImage, u32, u32, *const VkImageCopy);
+pub(crate) type PFN_vkCmdBlitImage = unsafe extern "system" fn(
+    VkCommandBuffer,
+    VkImage,
+    u32,
+    VkImage,
+    u32,
+    u32,
+    *const VkImageBlit,
+    u32,
+);
 pub(crate) type PFN_vkCmdClearColorImage = unsafe extern "system" fn(
     VkCommandBuffer,
     VkImage,
@@ -455,6 +465,8 @@ pub(crate) type PFN_vkCreateDescriptorSetLayout = unsafe extern "system" fn(
 ) -> VkResult;
 pub(crate) type PFN_vkDestroyDescriptorSetLayout =
     unsafe extern "system" fn(VkDevice, VkDescriptorSetLayout, *const c_void);
+pub(crate) type PFN_vkResetDescriptorPool =
+    unsafe extern "system" fn(VkDevice, VkDescriptorPool, VkFlags) -> VkResult;
 pub(crate) type PFN_vkCreateDescriptorPool = unsafe extern "system" fn(
     VkDevice,
     *const VkDescriptorPoolCreateInfo,
@@ -599,6 +611,7 @@ pub(crate) struct VulkanLib {
     pub(crate) cmd_draw_indexed: Option<PFN_vkCmdDrawIndexed>,
     pub(crate) cmd_copy_image_to_buffer: Option<PFN_vkCmdCopyImageToBuffer>,
     pub(crate) cmd_copy_image: Option<PFN_vkCmdCopyImage>,
+    pub(crate) cmd_blit_image: Option<PFN_vkCmdBlitImage>,
     pub(crate) cmd_clear_color_image: Option<PFN_vkCmdClearColorImage>,
     pub(crate) cmd_copy_buffer: Option<PFN_vkCmdCopyBuffer>,
     pub(crate) cmd_copy_buffer_to_image: Option<PFN_vkCmdCopyBufferToImage>,
@@ -623,6 +636,7 @@ pub(crate) struct VulkanLib {
     pub(crate) create_descriptor_set_layout: Option<PFN_vkCreateDescriptorSetLayout>,
     pub(crate) destroy_descriptor_set_layout: Option<PFN_vkDestroyDescriptorSetLayout>,
     pub(crate) create_descriptor_pool: Option<PFN_vkCreateDescriptorPool>,
+    pub(crate) reset_descriptor_pool: Option<PFN_vkResetDescriptorPool>,
     pub(crate) destroy_descriptor_pool: Option<PFN_vkDestroyDescriptorPool>,
     pub(crate) allocate_descriptor_sets: Option<PFN_vkAllocateDescriptorSets>,
     pub(crate) free_descriptor_sets: Option<PFN_vkFreeDescriptorSets>,
@@ -735,6 +749,7 @@ impl VulkanLib {
                 cmd_draw_indexed: None,
                 cmd_copy_image_to_buffer: None,
                 cmd_copy_image: None,
+                cmd_blit_image: None,
                 cmd_clear_color_image: None,
                 cmd_copy_buffer: None,
                 cmd_copy_buffer_to_image: None,
@@ -759,6 +774,7 @@ impl VulkanLib {
                 create_descriptor_set_layout: None,
                 destroy_descriptor_set_layout: None,
                 create_descriptor_pool: None,
+                reset_descriptor_pool: None,
                 destroy_descriptor_pool: None,
                 allocate_descriptor_sets: None,
                 free_descriptor_sets: None,
@@ -999,6 +1015,7 @@ impl VulkanLib {
             self.cmd_copy_buffer_to_image =
                 dev!("vkCmdCopyBufferToImage", PFN_vkCmdCopyBufferToImage);
             self.cmd_copy_image = dev!("vkCmdCopyImage", PFN_vkCmdCopyImage);
+            self.cmd_blit_image = dev!("vkCmdBlitImage", PFN_vkCmdBlitImage);
             self.cmd_clear_color_image = dev!("vkCmdClearColorImage", PFN_vkCmdClearColorImage);
             self.create_fence = dev!("vkCreateFence", PFN_vkCreateFence);
             self.destroy_fence = dev!("vkDestroyFence", PFN_vkDestroyFence);
@@ -1027,6 +1044,7 @@ impl VulkanLib {
                 "vkDestroyDescriptorSetLayout",
                 PFN_vkDestroyDescriptorSetLayout
             );
+            self.reset_descriptor_pool = dev!("vkResetDescriptorPool", PFN_vkResetDescriptorPool);
             self.create_descriptor_pool =
                 dev!("vkCreateDescriptorPool", PFN_vkCreateDescriptorPool);
             self.destroy_descriptor_pool =

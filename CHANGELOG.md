@@ -23,7 +23,7 @@ Changes since 0.0.5. The steps to update an app are in
   and the `SpatialRenderRequest`, `SpatialRenderOutcome` and
   `SpatialRenderStats` types are gone. Use `SpatialView`.
   `SpatialInstance`, `PreparedInstance` and `SceneGenerations`
-  have a new field, and `SceneError` two new variants.
+  have a new field, and `SceneError` three new variants.
 - `SemanticsDesc`, `SemanticsNode`, `TextStyle`, `ViewportInfo` and
   `DiagnosticsInfo` have new public fields, and `AccessibilityRole`
   and `SemanticsAction` new variants.
@@ -43,12 +43,30 @@ Changes since 0.0.5. The steps to update an app are in
 - `SpatialMaterial` makes an instance look like plastic, metal
   or a matte surface, give off light, or show its exact color
   (`unlit`). It follows the metal and roughness model of glTF.
+- 3D objects have textures. `SpatialResources::insert_texture`
+  keeps a `SpatialTexture`, and `SpatialMaterial` uses it as
+  `color_map`, `metal_rough_map` or `normal_map`. Pictures repeat,
+  mirror or stop at their edges (`TextureWrap`) and stay smooth
+  from far away.
+- Meshes bend with joints. `MeshData::joints` says which joints
+  each vertex follows, `SpatialSkeleton` turns the places of the
+  joints into a pose, and `SpatialScene::set_pose` gives it to an
+  instance. The GPU bends the mesh, so only the pose is sent when
+  something moves, and instances of one mesh may each have their
+  own. `SpatialPlacement::pick` touches the bent mesh.
+- Shadows of the sun. `SpatialLight::cast_shadows` lets objects stop
+  one directional light of a scene. They have soft edges, follow
+  poses, and come from objects out of the picture too. Unlit objects
+  take no part.
 - Fixed: `SpatialPlacement::pick` and `SpatialScene::pick` missed
   floors, walls and faces along the axes when the ray came at a low
   angle.
+- The meshes of `core::mesh::fixtures` all have texture
+  coordinates, from the top left corner of the picture. Those of
+  the square and the triangle were upside down.
 - The instances of a mesh are drawn by one command, and 3D
   scenes far from the origin are drawn without shaking.
-- The GPU frees the meshes of a dropped `SpatialResources`.
+- The GPU frees the meshes and textures of a dropped `SpatialResources`.
 
 ### Theme and widgets
 - `Slider` can follow the theme with `themed()` or

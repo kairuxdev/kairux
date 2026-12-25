@@ -17,6 +17,7 @@ pub struct SpatialLight {
     kind: LightKind,
     color: Color,
     intensity: f32,
+    shadows: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,6 +45,7 @@ impl SpatialLight {
             kind,
             color: Color(255, 255, 255),
             intensity: 1.0,
+            shadows: false,
         }
     }
 
@@ -55,6 +57,29 @@ impl SpatialLight {
     pub fn intensity(mut self, intensity: f32) -> Self {
         self.intensity = intensity;
         self
+    }
+
+    /// Objects stop this light. One directional light of a scene
+    /// may do it; see [`SpatialScene::add_light`](crate::SpatialScene::add_light).
+    /// Unlit objects neither cast shadows nor show them.
+    ///
+    /// The shadows of what the camera sees share one picture, so
+    /// they are sharper in small scenes.
+    pub fn cast_shadows(mut self) -> Self {
+        self.shadows = true;
+        self
+    }
+
+    pub(crate) fn casts_shadows(&self) -> bool {
+        self.shadows
+    }
+
+    /// Where the light goes, when it is the same everywhere.
+    pub(crate) fn direction(&self) -> Option<Vec3> {
+        match self.kind {
+            LightKind::Directional { direction } => Some(direction),
+            LightKind::Point { .. } => None,
+        }
     }
 
     pub(crate) fn is_valid(&self) -> bool {

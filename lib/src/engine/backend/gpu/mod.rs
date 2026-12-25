@@ -23,6 +23,8 @@ mod glyph_atlas;
 mod path_mask_cache;
 mod prepared;
 mod spatial;
+mod spatial_shadow;
+mod spatial_texture;
 mod texture_cache;
 mod vector;
 pub(super) mod vulkan;
@@ -1274,6 +1276,8 @@ impl RenderBackend for GpuBackend {
             spatial_target_width: self.spatial_diagnostics().target_width,
             spatial_target_height: self.spatial_diagnostics().target_height,
             spatial_target_bytes: self.spatial_diagnostics().target_bytes,
+            spatial_textures: self.spatial_diagnostics().textures,
+            spatial_texture_bytes: self.spatial_diagnostics().texture_bytes,
             unsupported_ops: self.stats.unsupported_summary(),
             unsupported_count: self.stats.unsupported_count,
             submit_duration: self.stats.submit_duration,
@@ -5218,7 +5222,7 @@ impl GpuBackend {
         self.frame_no += 1;
         self.process_retired_textures();
         self.spatial_trim_targets(0);
-        self.spatial_trim_meshes();
+        self.spatial_trim_resources();
         self.spatial_process_retired();
         let mut quads = 0usize;
         let mut image_quads = 0usize;

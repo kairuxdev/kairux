@@ -558,6 +558,9 @@ pub struct DiagnosticsInfo {
     pub spatial_target_width: u32,
     pub spatial_target_height: u32,
     pub spatial_target_bytes: usize,
+    /// Textures of the 3D views on the GPU, and their bytes.
+    pub spatial_textures: usize,
+    pub spatial_texture_bytes: usize,
     pub glyph_hits: u64,
     pub glyph_misses: u64,
     /// Debug representations of pending invalidation and lifecycle.

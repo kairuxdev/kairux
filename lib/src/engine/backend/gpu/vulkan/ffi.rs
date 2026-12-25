@@ -117,8 +117,13 @@ pub(crate) const VK_FORMAT_B8G8R8A8_UNORM: u32 = 44;
 pub(crate) const VK_FORMAT_R8G8B8A8_SRGB: u32 = 43;
 pub(crate) const VK_FORMAT_B8G8R8A8_SRGB: u32 = 50;
 pub(crate) const VK_FILTER_NEAREST: u32 = 0;
+pub(crate) const VK_FILTER_LINEAR: u32 = 1;
+pub(crate) const VK_SAMPLER_ADDRESS_MODE_REPEAT: u32 = 0;
+pub(crate) const VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT: u32 = 1;
 pub(crate) const VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE: u32 = 2;
 pub(crate) const VK_SAMPLER_MIPMAP_MODE_LINEAR: u32 = 1;
+pub(crate) const VK_SAMPLER_MIPMAP_MODE_NEAREST: u32 = 0;
+pub(crate) const VK_LOD_CLAMP_NONE: f32 = 1000.0;
 pub(crate) const VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: u32 = 1;
 pub(crate) const VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT: VkFlags = 0x1;
 pub(crate) const VK_ACCESS_SHADER_READ_BIT: VkFlags = 0x0000_0020;
@@ -170,9 +175,11 @@ pub(crate) const VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT: VkFlags = 0x0000_0040;
 pub(crate) const VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT: VkFlags = 0x0000_0080;
 pub(crate) const VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: u32 = 10;
 pub(crate) const VK_FORMAT_R32_SFLOAT: u32 = 100;
+pub(crate) const VK_FORMAT_R16G16B16A16_UINT: u32 = 95;
 pub(crate) const VK_FORMAT_R32G32B32A32_SFLOAT: u32 = 109;
 pub(crate) const VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT: VkFlags = 0x0000_0080;
 pub(crate) const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: VkFlags = 0x0000_0001;
+pub(crate) const VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT: VkFlags = 0x0000_1000;
 
 pub(crate) const VK_IMAGE_TYPE_2D: u32 = 1;
 pub(crate) const VK_IMAGE_TILING_OPTIMAL: u32 = 0;
@@ -868,6 +875,15 @@ pub(crate) struct VkImageCopy {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VkImageBlit {
+    pub src_subresource: VkImageSubresourceLayers,
+    pub src_offsets: [VkOffset3D; 2],
+    pub dst_subresource: VkImageSubresourceLayers,
+    pub dst_offsets: [VkOffset3D; 2],
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct VkLayerProperties {
     pub layer_name: [c_char; 256],
@@ -1294,6 +1310,7 @@ mod abi_tests {
         assert_eq!(size_of::<VkMemoryBarrier>(), 32);
         assert_eq!(size_of::<VkWriteDescriptorSet>(), 64);
         assert_eq!(size_of::<VkImageMemoryBarrier>(), 72);
+        assert_eq!(size_of::<VkImageBlit>(), 80);
         assert_eq!(size_of::<VkStencilOpState>(), 28);
         assert_eq!(size_of::<VkPipelineDepthStencilStateCreateInfo>(), 104);
         // 05E.0: sizes/offsets verified against
@@ -1348,6 +1365,7 @@ mod abi_tests {
         assert_eq!(VK_FORMAT_R32_SFLOAT, 100);
         assert_eq!(VK_FORMAT_R32G32_SFLOAT, 103);
         assert_eq!(VK_FORMAT_R32G32B32_SFLOAT, 106);
+        assert_eq!(VK_FORMAT_R16G16B16A16_UINT, 95);
         assert_eq!(VK_FORMAT_R32G32B32A32_SFLOAT, 109);
         assert_eq!(VK_FORMAT_D16_UNORM, 124);
         assert_eq!(VK_FORMAT_D32_SFLOAT, 126);
@@ -1362,6 +1380,7 @@ mod abi_tests {
         assert_eq!(VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, 0x40);
         assert_eq!(VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT, 0x80);
         assert_eq!(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, 0x1);
+        assert_eq!(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT, 0x1000);
         assert_eq!(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, 0x80);
         assert_eq!(VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, 0x200);
         assert_eq!(

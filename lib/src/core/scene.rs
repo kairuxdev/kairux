@@ -15,16 +15,22 @@
 
 use crate::core::light::{MAX_LIGHTS, SpatialLight};
 use crate::core::material::SpatialMaterial;
-use crate::core::mesh::{MAX_MESH_BYTES, MeshBounds, MeshData, MeshError};
+use crate::core::mesh::{JointBounds, MAX_MESH_BYTES, MeshBounds, MeshData, MeshError};
+use crate::core::skeleton::is_finite;
 use crate::core::spatial::{
     Aabb3d, Affine3D, BoundingSphere, Frustum, FrustumClass, Ray3D, Vec3, ray_aabb_t,
     ray_triangle_watertight,
 };
+use crate::core::texture::{MAX_TEXTURE_SIDE, SpatialTexture, TextureEntry, TextureId};
 
 /// Maximum simultaneously retained meshes.
 pub const MAX_MESH_RESOURCES: usize = 1024;
 /// Maximum accounted aggregate retained mesh bytes.
 pub const MAX_TOTAL_MESH_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum live textures in one store.
+pub const MAX_TEXTURE_RESOURCES: usize = 1024;
+/// Maximum aggregate bytes of the pictures of those textures.
+pub const MAX_TOTAL_TEXTURE_BYTES: usize = 256 * 1024 * 1024;
 /// Maximum instances in one scene.
 pub const MAX_INSTANCES: usize = 100_000;
 
@@ -46,10 +52,29 @@ pub enum SceneError {
     GenerationExhausted,
     /// Instance references a mesh that does not resolve.
     UnknownMesh,
+    /// A side of the picture is over [`MAX_TEXTURE_SIDE`].
+    TextureTooLarge {
+        width: usize,
+        height: usize,
+    },
     TooManyLights,
     /// A direction of no length, a range that is not positive,
     /// or a value that is not finite.
     InvalidLight,
+    /// Only one light of a scene casts shadows, and it is
+    /// directional.
+    UnsupportedShadow,
+    /// Too many joints, one before its parent, or one whose place
+    /// at rest cannot be undone.
+    InvalidSkeleton {
+        joint: usize,
+    },
+    UnknownInstance,
+    /// A pose needs a finite place for each joint of the mesh,
+    /// which has none when it does not bend.
+    InvalidPose {
+        joints: usize,
+    },
 }
 
 impl std::fmt::Display for SceneError {
@@ -59,13 +84,13 @@ impl std::fmt::Display for SceneError {
             Self::TooManyResources { count } => {
                 write!(
                     f,
-                    "{count} mesh resources still live (limit {MAX_MESH_RESOURCES})"
+                    "{count} meshes or textures still live (limit {MAX_MESH_RESOURCES} of each)"
                 )
             }
             Self::TotalBytesExceeded { bytes } => {
                 write!(
                     f,
-                    "aggregate mesh bytes {bytes} exceed limit {MAX_TOTAL_MESH_BYTES}"
+                    "aggregate bytes {bytes} exceed limit {MAX_TOTAL_MESH_BYTES}"
                 )
             }
             Self::TooManyInstances { count } => {
@@ -73,8 +98,25 @@ impl std::fmt::Display for SceneError {
             }
             Self::GenerationExhausted => write!(f, "mesh handle generation exhausted"),
             Self::UnknownMesh => write!(f, "mesh handle does not resolve to a live resource"),
+            Self::TextureTooLarge { width, height } => {
+                write!(
+                    f,
+                    "texture of {width}x{height} (limit {MAX_TEXTURE_SIDE} a side)"
+                )
+            }
             Self::TooManyLights => write!(f, "more than {MAX_LIGHTS} lights"),
             Self::InvalidLight => write!(f, "light with an invalid direction, range or value"),
+            Self::UnsupportedShadow => {
+                write!(
+                    f,
+                    "shadows need one directional light, the only one with them"
+                )
+            }
+            Self::InvalidSkeleton { joint } => write!(f, "joint {joint} is not valid"),
+            Self::UnknownInstance => write!(f, "the scene has no such instance"),
+            Self::InvalidPose { joints } => {
+                write!(f, "pose without a finite place for each of {joints} joints")
+            }
         }
     }
 }
@@ -108,6 +150,7 @@ struct MeshEntry {
     revision: u64,
     mesh: MeshData,
     bounds: Option<MeshBounds>,
+    joints: Option<JointBounds>,
     bytes: usize,
 }
 
@@ -129,8 +172,9 @@ enum Slot {
 /// prepared packets. Id 0 is never assigned.
 static NEXT_STORE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Owns all mesh resources. The single authority for CPU
-/// mesh data; instances reference it by `MeshId`.
+/// Owns the meshes and textures of 3D scenes. The single
+/// authority for their CPU data; instances reference them by
+/// `MeshId` and `TextureId`.
 pub struct SpatialResources {
     /// Process-unique store identity (see `NEXT_STORE_ID`).
     store_id: u64,
@@ -142,6 +186,9 @@ pub struct SpatialResources {
     live_count: usize,
     retained_bytes: usize,
     generation: u64,
+    textures: std::collections::HashMap<TextureId, TextureEntry>,
+    next_texture: std::num::NonZeroU32,
+    texture_bytes: usize,
 }
 
 impl Default for SpatialResources {
@@ -154,6 +201,9 @@ impl Default for SpatialResources {
             live_count: 0,
             retained_bytes: 0,
             generation: 0,
+            textures: std::collections::HashMap::new(),
+            next_texture: std::num::NonZeroU32::MIN,
+            texture_bytes: 0,
         }
     }
 }
@@ -204,6 +254,7 @@ impl SpatialResources {
             return Err(SceneError::TotalBytesExceeded { bytes: new_total });
         }
         let bounds = mesh.bounds();
+        let joints = JointBounds::of(&mesh);
         let id = if let Some(slot) = self.free_slots.pop() {
             let Slot::Free { generation } = self.slots[slot as usize] else {
                 unreachable!("free list only holds Free slots")
@@ -213,6 +264,7 @@ impl SpatialResources {
                 revision: 0,
                 mesh,
                 bounds,
+                joints,
                 bytes,
             }));
             MeshId { slot, generation }
@@ -223,6 +275,7 @@ impl SpatialResources {
                 revision: 0,
                 mesh,
                 bounds,
+                joints,
                 bytes,
             })));
             MeshId {
@@ -314,6 +367,7 @@ impl SpatialResources {
         mesh.validate()?;
         let bytes = mesh.accounted_bytes();
         let bounds = mesh.bounds();
+        let joints = JointBounds::of(&mesh);
         let Some(Slot::Live(entry)) = self.slots.get_mut(id.slot as usize) else {
             return Err(SceneError::UnknownMesh);
         };
@@ -339,11 +393,68 @@ impl SpatialResources {
         }
         entry.mesh = mesh;
         entry.bounds = bounds;
+        entry.joints = joints;
         entry.bytes = bytes;
         entry.revision = next_revision;
         self.retained_bytes = new_total;
         self.generation = next_generation;
         Ok(())
+    }
+
+    /// Registers a texture for the maps of the materials. The
+    /// store may hold 1,024 of them and 256 MiB of pictures.
+    pub fn insert_texture(&mut self, texture: SpatialTexture) -> Result<TextureId, SceneError> {
+        let (width, height) = (texture.image.width, texture.image.height);
+        if width.max(height) > MAX_TEXTURE_SIDE {
+            return Err(SceneError::TextureTooLarge { width, height });
+        }
+        if self.textures.len() >= MAX_TEXTURE_RESOURCES {
+            return Err(SceneError::TooManyResources {
+                count: self.textures.len(),
+            });
+        }
+        let bytes = self.texture_bytes.saturating_add(texture.bytes());
+        if bytes > MAX_TOTAL_TEXTURE_BYTES {
+            return Err(SceneError::TotalBytesExceeded { bytes });
+        }
+        let id = TextureId(self.next_texture);
+        self.next_texture = self
+            .next_texture
+            .checked_add(1)
+            .ok_or(SceneError::GenerationExhausted)?;
+        self.texture_bytes = bytes;
+        self.textures.insert(
+            id,
+            TextureEntry {
+                texture,
+                alive: std::sync::Arc::new(()),
+            },
+        );
+        Ok(id)
+    }
+
+    /// Removes a texture. Materials that use it are drawn
+    /// without it. Returns `false` when it was not here.
+    pub fn remove_texture(&mut self, id: TextureId) -> bool {
+        let Some(entry) = self.textures.remove(&id) else {
+            return false;
+        };
+        self.texture_bytes -= entry.texture.bytes();
+        true
+    }
+
+    pub fn texture(&self, id: TextureId) -> Option<&SpatialTexture> {
+        self.textures.get(&id).map(|entry| &entry.texture)
+    }
+
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+    pub(crate) fn texture_entry(&self, id: TextureId) -> Option<&TextureEntry> {
+        self.textures.get(&id)
+    }
+
+    /// Bytes of the pictures of the live textures.
+    pub fn texture_bytes(&self) -> usize {
+        self.texture_bytes
     }
 
     pub fn live_count(&self) -> usize {
@@ -396,6 +507,7 @@ pub struct SpatialScene {
     next_instance: u64,
     generations: SceneGenerations,
     lights: Vec<SpatialLight>,
+    poses: std::collections::HashMap<InstanceId, std::sync::Arc<[Affine3D]>>,
     /// `None` until the application sets it.
     ambient: Option<(crate::Color, f32)>,
 }
@@ -448,6 +560,7 @@ impl SpatialScene {
             return false;
         };
         self.instances.remove(pos);
+        self.poses.remove(&id);
         self.generations.structure += 1;
         true
     }
@@ -462,6 +575,65 @@ impl SpatialScene {
         inst.transform = transform;
         self.generations.transforms += 1;
         true
+    }
+
+    /// Bends an instance of a mesh with joints: `pose` has a value
+    /// for each one, usually from
+    /// [`SpatialSkeleton::pose`](crate::SpatialSkeleton::pose). An instance
+    /// without a pose shows its mesh at rest.
+    pub fn set_pose(
+        &mut self,
+        resources: &SpatialResources,
+        id: InstanceId,
+        pose: impl Into<std::sync::Arc<[Affine3D]>>,
+    ) -> Result<(), SceneError> {
+        let next = self.generations.transforms.checked_add(1);
+        let next = next.ok_or(SceneError::GenerationExhausted)?;
+        let mesh = self.get(id).ok_or(SceneError::UnknownInstance)?.mesh;
+        let entry = resources.entry(mesh).ok_or(SceneError::UnknownMesh)?;
+        let joints = entry.joints.as_ref().map_or(0, |joints| joints.count);
+        let pose = pose.into();
+        if joints == 0 || pose.len() < joints || !pose.iter().all(is_finite) {
+            return Err(SceneError::InvalidPose { joints });
+        }
+        self.poses.insert(id, pose);
+        self.generations.transforms = next;
+        Ok(())
+    }
+
+    /// The pose of an instance, with the joints of its mesh. `None`
+    /// when it has none, or not enough for a mesh that was replaced.
+    pub(crate) fn posed<'a>(
+        &'a self,
+        resources: &'a SpatialResources,
+        id: InstanceId,
+        mesh: MeshId,
+    ) -> Option<(&'a [Affine3D], &'a JointBounds)> {
+        let pose = self.poses.get(&id)?;
+        let joints = resources.entry(mesh)?.joints.as_ref()?;
+        Some((pose.get(..joints.count)?, joints))
+    }
+
+    /// World bounds of an instance whose mesh has some.
+    fn instance_bounds(
+        &self,
+        resources: &SpatialResources,
+        inst: &SpatialInstance,
+        local: &MeshBounds,
+    ) -> (Option<Aabb3d>, BoundingSphere) {
+        let Some((pose, joints)) = self.posed(resources, inst.id, inst.mesh) else {
+            return transform_bounds(local, &inst.transform);
+        };
+        match joints.posed(pose, &inst.transform) {
+            Some(aabb) => (Some(aabb), BoundingSphere::from_aabb(&aabb)),
+            None => (
+                None,
+                BoundingSphere {
+                    center: inst.transform.apply_point(local.sphere.center),
+                    radius: f32::INFINITY,
+                },
+            ),
+        }
     }
 
     pub fn set_visible(&mut self, id: InstanceId, visible: bool) -> bool {
@@ -508,6 +680,9 @@ impl SpatialScene {
         if !light.is_valid() {
             return Err(SceneError::InvalidLight);
         }
+        if light.casts_shadows() && (light.direction().is_none() || self.shadow_light().is_some()) {
+            return Err(SceneError::UnsupportedShadow);
+        }
         self.lights.push(light);
         Ok(())
     }
@@ -522,14 +697,29 @@ impl SpatialScene {
         Ok(())
     }
 
+    /// The light that casts shadows: its place among the others
+    /// and where it goes.
+    pub(crate) fn shadow_light(&self) -> Option<(usize, Vec3)> {
+        let index = self.lights.iter().position(SpatialLight::casts_shadows)?;
+        Some((index, self.lights[index].direction()?))
+    }
+
     pub fn lights(&self) -> &[SpatialLight] {
         &self.lights
     }
 
     /// Lighting for the shader: direction to the camera (used
-    /// when `parallel`), ambient light, and the lights.
+    /// when `parallel`), ambient light, the lights, and the
+    /// shadow map with its texel and the light it belongs to
+    /// (-1 without shadows).
     #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
-    pub(crate) fn packed_lighting(&self, eye: Vec3, backward: Vec3, parallel: bool) -> Vec<f32> {
+    pub(crate) fn packed_lighting(
+        &self,
+        eye: Vec3,
+        backward: Vec3,
+        parallel: bool,
+        shadow: Option<&super::shadow::ShadowView>,
+    ) -> Vec<f32> {
         let default = [SpatialLight::default_light()];
         let lights = if self.lights.is_empty() && self.ambient.is_none() {
             &default
@@ -541,6 +731,13 @@ impl SpatialScene {
         let mut packed = vec![backward.x, backward.y, backward.z, f32::from(parallel)];
         packed.extend([r, g, b, lights.len() as f32]);
         packed.extend(lights.iter().flat_map(|light| light.packed(eye)));
+        packed.resize(8 + MAX_LIGHTS * 8, 0.0);
+        let map = shadow.zip(self.shadow_light());
+        for i in 0..4 {
+            let column = map.map_or(Default::default(), |(map, _)| map.view_proj.col(i));
+            packed.extend([column.x, column.y, column.z, column.w]);
+        }
+        packed.extend(map.map_or([0.0, -1.0], |(map, (light, _))| [map.texel, light as f32]));
         packed
     }
 
@@ -575,7 +772,7 @@ impl SpatialScene {
             let resolved = resources.generation_of(inst.mesh);
             let entry_bounds = resources.bounds(inst.mesh);
             let (world_aabb, world_sphere) = match entry_bounds {
-                Some(Some(b)) => transform_bounds(&b, &inst.transform),
+                Some(Some(b)) => self.instance_bounds(resources, inst, &b),
                 Some(None) => (
                     None,
                     BoundingSphere {
@@ -835,7 +1032,7 @@ impl SpatialScene {
             }
             let bounds = resources.bounds(inst.mesh).expect("live");
             let world_aabb = match &bounds {
-                Some(b) => transform_bounds(b, &inst.transform).0,
+                Some(b) => self.instance_bounds(resources, inst, b).0,
                 None => None,
             };
             if let Some(aabb) = &world_aabb
@@ -851,6 +1048,16 @@ impl SpatialScene {
                 inv.apply_point(ray.origin),
                 inv.apply_direction(ray.direction),
             );
+            // Bent meshes are tested as they are seen.
+            let joints = mesh.joints.as_deref().unwrap_or(&[]);
+            let pose = self.posed(resources, inst.id, inst.mesh);
+            let bent: Option<Vec<Vec3>> = pose.map(|(pose, _)| {
+                let vertices = mesh.positions.iter().zip(joints);
+                vertices
+                    .map(|(point, joints)| joints.blend(pose).apply_point(*point))
+                    .collect()
+            });
+            let positions = bent.as_ref().unwrap_or(&mesh.positions);
             for (tri_idx, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
                 if report.tested_triangles >= budgets.max_triangles {
                     report.status = PickStatus::BudgetExhausted;
@@ -859,9 +1066,9 @@ impl SpatialScene {
                 }
                 report.tested_triangles += 1;
                 let (a, b, c) = (
-                    mesh.positions[tri[0] as usize],
-                    mesh.positions[tri[1] as usize],
-                    mesh.positions[tri[2] as usize],
+                    positions[tri[0] as usize],
+                    positions[tri[1] as usize],
+                    positions[tri[2] as usize],
                 );
                 let Some((t, bary)) = ray_triangle_watertight(&local_ray, a, b, c) else {
                     continue;
@@ -877,9 +1084,15 @@ impl SpatialScene {
                 let wc = inst.transform.apply_point(c);
                 let geometric = (wb - wa).cross(wc - wa).normalized().unwrap_or(Vec3::ZERO);
                 let interpolated = mesh.normals.as_ref().and_then(|ns| {
-                    let local = ns[tri[0] as usize] * bary[0]
-                        + ns[tri[1] as usize] * bary[1]
-                        + ns[tri[2] as usize] * bary[2];
+                    let mut local = Vec3::ZERO;
+                    for (vertex, part) in tri.iter().zip(bary) {
+                        let vertex = *vertex as usize;
+                        let normal = match pose {
+                            Some((pose, _)) => joints[vertex].blend(pose).apply_normal(ns[vertex]),
+                            None => Some(ns[vertex]),
+                        };
+                        local = local + normal.unwrap_or(Vec3::ZERO) * part;
+                    }
                     inst.transform.apply_normal(local)
                 });
                 best = Some(PickHit {
@@ -942,21 +1155,33 @@ impl SpatialContent {
             for value in instance.material.packed() {
                 value.to_bits().hash(&mut hasher);
             }
-            let t = &instance.transform;
-            for column in [
-                t.linear.col(0),
-                t.linear.col(1),
-                t.linear.col(2),
-                t.translation,
-            ] {
-                for value in [column.x, column.y, column.z] {
-                    value.to_bits().hash(&mut hasher);
+            for map in instance.material.maps() {
+                map.filter(|id| resources.texture(*id).is_some())
+                    .hash(&mut hasher);
+            }
+            let pose = scene.posed(&resources, instance.id, instance.mesh);
+            let pose = pose.map_or(&[][..], |(pose, _)| pose);
+            pose.len().hash(&mut hasher);
+            for t in [&instance.transform].into_iter().chain(pose) {
+                for column in [
+                    t.linear.col(0),
+                    t.linear.col(1),
+                    t.linear.col(2),
+                    t.translation,
+                ] {
+                    for value in [column.x, column.y, column.z] {
+                        value.to_bits().hash(&mut hasher);
+                    }
                 }
             }
         }
-        for value in scene.packed_lighting(Vec3::ZERO, Vec3::ZERO, false) {
+        for value in scene.packed_lighting(Vec3::ZERO, Vec3::ZERO, false, None) {
             value.to_bits().hash(&mut hasher);
         }
+        scene
+            .shadow_light()
+            .map(|(light, _)| light)
+            .hash(&mut hasher);
         camera.hash_view(&mut hasher);
         Self {
             resources,
@@ -1131,6 +1356,36 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    #[test]
+    fn textures_are_limited_and_never_come_back() {
+        let picture = |width: usize, height: usize| {
+            let pixels = std::sync::Arc::from(vec![9u8; width * height * 3]);
+            SpatialTexture::new(crate::core::RgbImage::new_shared(pixels, width, height).unwrap())
+        };
+        let mut res = SpatialResources::new();
+        let first = res.insert_texture(picture(4, 2)).unwrap();
+        assert_eq!(res.texture_bytes(), 24);
+        assert!(res.remove_texture(first) && !res.remove_texture(first));
+        assert_eq!(res.texture_bytes(), 0);
+        let second = res.insert_texture(picture(4, 2)).unwrap();
+        assert_ne!(first, second);
+        assert!(res.texture(first).is_none() && res.texture(second).is_some());
+
+        assert!(matches!(
+            res.insert_texture(picture(MAX_TEXTURE_SIDE + 1, 1)),
+            Err(SceneError::TextureTooLarge { .. })
+        ));
+        // Six pictures of 48 MiB: the sixth does not fit.
+        let large = picture(MAX_TEXTURE_SIDE, MAX_TEXTURE_SIDE);
+        for _ in 0..5 {
+            res.insert_texture(large.clone()).unwrap();
+        }
+        assert!(matches!(
+            res.insert_texture(large),
+            Err(SceneError::TotalBytesExceeded { .. })
+        ));
     }
 
     #[test]
@@ -1818,9 +2073,11 @@ mod tests {
     fn type_sizes_are_compact() {
         assert_eq!(size_of::<MeshId>(), 8);
         assert_eq!(size_of::<InstanceId>(), 8);
-        assert_eq!(size_of::<SpatialInstance>(), 88);
-        // Packet budget: <= 160 B per prepared instance.
-        assert!(size_of::<PreparedInstance>() <= 160);
+        // The maps of the material take twelve bytes.
+        assert_eq!(size_of::<SpatialInstance>(), 96);
+        // Packet budget: <= 168 B per prepared instance, 12 of
+        // them for the maps of the material.
+        assert!(size_of::<PreparedInstance>() <= 168);
         assert_eq!(size_of::<SceneGenerations>(), 32);
     }
 }

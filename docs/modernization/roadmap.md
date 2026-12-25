@@ -1847,6 +1847,27 @@ are diagnosed unavailable under this Wayland session
 pending until a compositor-supported capture exists.
 Engine Labs carries a Spatial Studio diagnostics section.
 
+KGA.9 (completed on Linux; physical Android check pending):
+shadows of one directional light — a shadow map fitted to what the
+camera sees and something may shade, with soft edges and poses. It
+also fixed the ray-triangle test of picking, which missed triangles
+seen edge-on along the main axis of the ray. See the KGA.9 record in
+kmath-audit.md.
+
+KGA.8 (completed on Linux; physical Android check pending):
+meshes with joints for 3D scenes — up to four joints for each
+vertex, a skeleton that computes poses, a pose for each instance,
+bending in the vertex shader, and culling and touch that follow
+the pose. The first user is the `ajolote` example. See the KGA.8
+record in kmath-audit.md.
+
+KGA.7 (completed on Linux; physical Android check pending):
+textures for 3D scenes — a texture store with limits, color,
+metal and roughness, and normal maps, three ways to wrap,
+mipmaps made by the GPU, a GPU budget with eviction, and a
+Gallery scene. Loading glTF models is next and is not started.
+See the KGA.7 record in kmath-audit.md.
+
 KGA.6 (completed): lights and materials for 3D scenes —
 normals on the GPU, one draw command per mesh, ambient light
 plus up to 8 directional and point lights, metal and roughness

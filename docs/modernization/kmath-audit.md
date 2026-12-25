@@ -1490,3 +1490,134 @@ Limits: metals reflect lights but no surroundings, so they look
 dark away from the lights. Shadows, textures, transparency and
 model loading are not part of KGA.6. Visual acceptance belongs
 to the owner.
+
+## KGA.7 textures
+
+- **Store.** `SpatialResources` owns the textures next to the
+  meshes: up to 1,024, of 4,096 pixels a side and 256 MiB in all.
+  A `TextureId` is never used again. Pictures are `RgbImage`;
+  there is no alpha until transparent materials exist.
+- **Maps.** `SpatialMaterial` has a color map, a metal and
+  roughness map (blue and green, as in glTF) and a normal map.
+  Each multiplies or tilts what the material says. A map is
+  ignored when the mesh has no texture coordinates or its texture
+  was removed.
+- **Coordinates.** `[0, 0]` is the top left corner of the
+  picture. Vertices take 32 bytes. The test meshes had them upside
+  down or not at all; nothing drew them before.
+- **Color.** The map decides how a picture is read: color maps
+  use an sRGB format, so filtering and mipmaps average light, and
+  the others a linear one. A picture used both ways takes two
+  images.
+- **Normals.** The directions of the picture on the surface come
+  from screen derivatives, so meshes need no tangents. Uneven
+  scales, mirrored objects and mirrored pictures are right.
+- **Mipmaps.** The GPU halves each picture down to one pixel.
+  Sampling is trilinear, without anisotropy: floors seen at a low
+  angle lose detail sooner than they could.
+- **Binding.** Instances with the same mesh and maps share a draw
+  command. The descriptor sets live for one frame. The shader
+  reads only the maps that a draw has.
+- **Budget.** 512 MiB on desktop and 128 MiB on phones, apart
+  from the 2D images. The least recently used textures give way;
+  a view whose own textures do not fit is left out and reported.
+  `spatial_textures` and `spatial_texture_bytes` are in the
+  diagnostics.
+
+`tests/spatial_view.rs` compares pixels with values computed apart
+from the shader (3 levels of 255): orientation, tint, wrapping,
+the light of an averaged checkerboard, metal and roughness against
+the same material without maps, and tilted normals in six cases.
+No errors from the Vulkan validation layer. The Gallery scene is
+Engine Labs, Graphics, Spatial 3D, Textures.
+
+Pending: the physical Android check, its frame time and its GPU
+memory. Visual acceptance belongs to the owner.
+
+## KGA.8 joints and poses
+
+- **Mesh.** `MeshData::joints` has a `VertexJoints` for each vertex:
+  up to four joints and their weights, as in glTF. Weights that are
+  negative or do not add up to 1 (within 0.001) are refused; what is
+  left of the difference is divided away when the mesh bends.
+- **Skeleton.** `SpatialSkeleton` holds up to 1,024 joints, parents
+  first, with their places at rest. `pose` takes a place for each
+  one, relative to its parent, and returns what moves the mesh from
+  its rest. It has no names, clips or blending: the app decides.
+- **Scene.** `set_pose` belongs to an instance and is shared by the
+  clones of a scene. An instance without a pose shows its mesh at
+  rest, and so does one whose mesh was replaced by another with more
+  joints. A pose with missing or not finite places is refused.
+- **GPU.** The joints of the vertices, 24 bytes each, follow the
+  vertices in the same buffer. The poses of a frame go to one
+  storage buffer, 48 bytes a joint and at most 64 MiB. Instances of
+  a mesh that have a pose share a draw command. They have their own
+  pipelines, built when the first one is drawn, so scenes without
+  joints cost the same as before.
+- **Normals** follow the cofactors of the blended transform, which
+  is right for uneven scales. A joint that mirrors the mesh shows
+  its inside: mirror the instance instead.
+- **Bounds.** Each joint has the box of the vertices that follow it.
+  A bent vertex lies between the places where its joints take it,
+  so those boxes, moved by the pose, hold the bent mesh. Culling
+  and picking use them. Picking then bends the mesh on the CPU.
+- **Shaders.** `spatial.vert` makes two files: `spatial.vert.spv`
+  and, with `glslc -DSKINNED`, `spatial_skinned.vert.spv`.
+
+`tests/spatial_view.rs` compares four instances, bent by the GPU,
+with the same shapes computed on the CPU and drawn without joints:
+at rest, bent both ways and mirrored, with uneven scales and light.
+It also checks culling, picking and what is refused. No errors from
+the Vulkan validation layer. The Gallery scene is Engine Labs,
+Graphics, Spatial 3D, Poses.
+
+Joints blend linearly: a joint that twists a lot makes the mesh
+thinner there. Use more joints for those parts.
+
+Pending: the physical Android check and its frame time. Visual
+acceptance belongs to the owner.
+
+## KGA.9 shadows
+
+- **Light.** `SpatialLight::cast_shadows`, for one directional light
+  of a scene. A second one, or a point light, is refused with
+  `SceneError::UnsupportedShadow`. Unlit objects neither cast nor
+  show shadows: one of them may be the sky around the scene.
+- **Map.** One depth picture of 2048 texels a side, 1024 on Android,
+  for all the views, which are drawn in turn. It takes 16 MiB, 4 MiB
+  on Android, only while scenes have shadows: 120 frames after the
+  last one it goes back to a texel.
+- **Fit** (`core::shadow`). The map covers what is at the same time
+  in the picture, on a lit object and under something that casts.
+  Objects out of the picture cast too. The size grows in steps of a
+  quarter of an octave and the map moves by whole texels, so still
+  shadows do not shimmer when the camera moves.
+- **Depth pass.** It uses the vertex shaders of the picture, so poses
+  bend the shadows too, without a fragment shader. Both sides of a
+  mesh cast.
+- **Filter.** Nine reads that compare and blend, a tent of five
+  texels. The surface is read off its place along its normal, by the
+  reach of the filter times the sine of the angle of the light. That
+  is what a flat surface needs not to shade itself, and it is zero
+  where the light falls straight.
+- **Picking.** `ray_triangle_watertight` projected each triangle along
+  the main axis of the ray. A triangle that holds that axis has no
+  area there and was missed: a floor seen from less than 45 degrees,
+  for one. The test now takes the sign of the volume of the ray with
+  each side, which has no such case and is exactly opposite for the
+  two triangles of a shared side.
+
+`tests/spatial_view.rs` follows a ray to the light for each pixel of a
+scene with a cube, a mirrored ball, a bent mesh and a sheet out of the
+picture. Away from the edges, pixels in shadow must look as without
+the light and the others as without shadows. That test found the error
+of the picking. No errors from the Vulkan validation layer. The
+Gallery shows it in Engine Labs, Graphics, Spatial 3D, Sun and
+shadows.
+
+Limits: one map covers the whole picture, so large scenes get coarse
+shadows; there are no cascades. Smooth meshes with few triangles may
+show their facets where the light just grazes them.
+
+Pending: point lights, the physical Android check and its frame time.
+Visual acceptance belongs to the owner.
