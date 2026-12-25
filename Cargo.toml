@@ -1,6 +1,6 @@
 [package]
 name = "kairux"
-version = "0.0.6"
+version = "0.0.5"
 rust-version = "1.88"
 edition = "2024"
 license = "MIT OR Apache-2.0"
@@ -17,7 +17,7 @@ gpu = ["vulkan"]
 vulkan = []
 
 [dependencies]
-kairux-macros = { version = "0.0.6", path = "macros" }
+kairux-macros = { version = "0.0.5", path = "macros" }
 
 [workspace]
 members = ["macros"]

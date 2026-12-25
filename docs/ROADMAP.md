@@ -27,7 +27,7 @@ update an app in the
 
 | Gate | State on 2026-12-24 |
 |---|---|
-| Engine, macros and example lockfiles at 0.0.6 | Prepared |
+| Engine, macros and example lockfiles at 0.0.6 | Pending; they stay at 0.0.5 until step 1 of the release sequence |
 | Changelog and migration guide | Done |
 | Default and Vulkan suites, clippy, formatting | See "Evidence" |
 | A project created by the CLI builds, starts and counts clicks on this engine | Done with a local checkout |
