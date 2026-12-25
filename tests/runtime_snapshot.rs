@@ -234,16 +234,18 @@ fn task_hub_counts_are_observable_without_consuming() {
     for _ in 0..3 {
         let _handle = hub.spawn(|_token| Ok::<u32, String>(7));
     }
-    let now = std::time::Instant::now();
-    for i in 0..40 {
-        runtime
-            .tick(now + std::time::Duration::from_millis(33 * (i + 1)))
-            .unwrap();
-        if runtime.runtime_snapshot().tasks_delivered >= 3 {
-            break;
+    // Workers run in real time, whatever time the ticks are given, and
+    // stop counting as running just after their completion is queued.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let snap = loop {
+        let now = std::time::Instant::now();
+        runtime.tick(now).unwrap();
+        let snap = runtime.runtime_snapshot();
+        if (snap.tasks_delivered >= 3 && snap.tasks_running == 0) || now >= deadline {
+            break snap;
         }
-    }
-    let snap = runtime.runtime_snapshot();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
     assert!(
         snap.tasks_submitted >= 3,
         "submitted counted: {}",
