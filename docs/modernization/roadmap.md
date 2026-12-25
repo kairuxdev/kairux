@@ -1,5 +1,8 @@
 # Kairux Modernization Roadmap (from Phase M00 Audit)
 
+This is the record of finished work. What comes next is in
+[the development route](../ROADMAP.md).
+
 Baseline: HEAD `e9e3f75` (07H.2). This roadmap is a plan, not a commitment
 to dates; each phase keeps the acceptance discipline in `AGENTS.md`
 (targeted checks during work, strict suites at phase end, full regressions

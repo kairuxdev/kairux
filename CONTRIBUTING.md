@@ -31,8 +31,9 @@ evidence-backed changes that keep that property intact.
 
 ## Workflow
 
-Development proceeds in numbered milestones with explicit
-objectives (see `docs/modernization/roadmap.md`). Work one
+Development proceeds in stages with explicit objectives
+(see `docs/ROADMAP.md`; finished milestones are recorded in
+`docs/modernization/roadmap.md`). Work one
 milestone at a time; do not start the next increment
 unprompted. Audit before modifying a subsystem, fix root
 causes at the contract level, and validate by risk:

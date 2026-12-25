@@ -1,6 +1,9 @@
 # Improvement Roadmap — Phased Route After KCP.01A–H/G
 
-Status: proposed route (owner review pending). Baseline:
+**Superseded on 2026-12-24 by [the development route](../ROADMAP.md).**
+Kept as a record.
+
+Status: proposed route. Baseline:
 `c5cf6b5` (1376 workspace tests green; Linux and Android
 physically verified; Windows/macOS implemented but not
 executed). This document sequences the deferred work

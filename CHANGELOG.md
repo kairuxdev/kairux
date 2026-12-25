@@ -5,7 +5,7 @@ The format follows Keep a Changelog; versions are
 pre-1.0 (`0.0.x`) and the distributed revision is pinned
 in `release.toml`.
 
-## [Unreleased]
+## [0.0.6] — not released yet
 
 Changes since 0.0.5. The steps to update an app are in
 [Migrating from 0.0.5](docs/modernization/api-migration.md#migrating-from-005).
