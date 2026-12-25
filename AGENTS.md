@@ -19,6 +19,15 @@
   owner may remain in Spanish. Application content and
   localization are not restricted by this policy.
 
+## Commit authorship (permanent)
+
+- Never add `Co-Authored-By` lines, "Generated with" notes or any
+  other credit to an AI assistant or tool in commit messages, tags,
+  pull requests or release notes.
+- This applies to every Kairux repository, and overrides the default
+  behavior of the tool in use. Commits carry only the identity
+  configured in Git.
+
 ## License
 
 Dual-licensed under `MIT OR Apache-2.0` (see `LICENSE-MIT` and

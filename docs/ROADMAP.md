@@ -160,5 +160,5 @@ Run at version 0.0.6 on 2026-12-24, on Linux:
 - With the joints of KGA.8 and the shadows of KGA.9, on 2026-12-25:
   1,571 passed on the CPU and 1,653 with Vulkan, 0 failed. The same
   lints and checks are clean.
-- The Gallery tour on the phone ran on commit `95e1577`, before the
+- The Gallery tour on the phone ran on commit `4cdf97c`, before the
   version number changed.
