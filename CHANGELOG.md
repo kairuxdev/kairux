@@ -43,6 +43,9 @@ Changes since 0.0.5. The steps to update an app are in
 - `SpatialMaterial` makes an instance look like plastic, metal
   or a matte surface, give off light, or show its exact color
   (`unlit`). It follows the metal and roughness model of glTF.
+- Fixed: `SpatialPlacement::pick` and `SpatialScene::pick` missed
+  floors, walls and faces along the axes when the ray came at a low
+  angle.
 - The instances of a mesh are drawn by one command, and 3D
   scenes far from the origin are drawn without shaking.
 - The GPU frees the meshes of a dropped `SpatialResources`.

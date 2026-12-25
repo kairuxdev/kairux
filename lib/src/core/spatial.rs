@@ -1766,127 +1766,50 @@ pub fn ray_triangle_t(ray: &Ray3D, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     (t >= 0.0 && t.is_finite()).then_some(t)
 }
 
-/// Watertight ray-triangle intersection (KGA.3 §22):
-/// the triangle is projected onto the plane perpendicular
-/// to the ray's dominant axis (cyclic permutation,
-/// orientation preserving); edge functions are evaluated
-/// at the plane parameter `t_hit` (f64) via
-/// `num_i = E_i0*V + U*E_i'`, whose signs classify
-/// inclusion. A ray through a shared edge has `num_i == 0`
-/// in exact arithmetic for both adjacent triangles and
-/// counts as inside for both — coverage has no cracks
-/// (double-hits are the caller's deterministic tie-break).
-/// Residual ambiguity is bounded by f64 rounding of the
-/// degree-3 sign products (~1e-13 relative on adversarial
-/// inputs); the shared-edge fixture suite in the tests is
-/// the demonstrated scope. Returns
-/// `(t, [lambda_a, lambda_b, lambda_c])` (`t >= 0`
-/// required); barycentric values and `t` are f64-derived
-/// approximations (grazing rays amplify error). Zero
-/// projected area (edge-on) or plane-parallel rays return
-/// `None`.
+/// Watertight ray-triangle intersection, from both sides.
+///
+/// The ray passes a side of the triangle on its left or on its
+/// right by the sign of the volume that they span. It is inside
+/// when all three agree, and a zero agrees with both. The volume
+/// of a side takes nothing else from the triangle, and in the
+/// other direction it is exactly the opposite. So a ray through
+/// the side that two triangles share always meets one of them,
+/// and callers choose when it meets both.
+///
+/// Returns `(t, [lambda_a, lambda_b, lambda_c])` with `t >= 0`,
+/// computed in `f64`; grazing rays amplify their error. `None` on
+/// a miss, for a triangle without area, and for a ray in its
+/// plane.
 pub fn ray_triangle_watertight(ray: &Ray3D, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, [f32; 3])> {
-    use crate::core::vector::{Point, orient2d_sign};
-
     if !(ray.is_finite() && a.is_finite() && b.is_finite() && c.is_finite()) {
         return None;
     }
-    let d = ray.direction;
-    if d.length_squared() == 0.0 {
-        return None;
-    }
-    // Cyclic projection dropping the dominant axis:
-    // drop x -> (y,z); drop y -> (z,x); drop z -> (x,y).
-    let drop = if d.x.abs() >= d.y.abs() && d.x.abs() >= d.z.abs() {
-        0
-    } else if d.y.abs() >= d.z.abs() {
-        1
-    } else {
-        2
+    let wide = |p: Vec3| [p.x, p.y, p.z].map(f64::from);
+    let minus = |p: [f64; 3], q: [f64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let cross = |p: [f64; 3], q: [f64; 3]| {
+        [
+            p[1] * q[2] - p[2] * q[1],
+            p[2] * q[0] - p[0] * q[2],
+            p[0] * q[1] - p[1] * q[0],
+        ]
     };
-    let proj = |p: Vec3| match drop {
-        0 => Point::new(p.y, p.z),
-        1 => Point::new(p.z, p.x),
-        _ => Point::new(p.x, p.y),
-    };
-    let (pa, pb, pc) = (proj(a), proj(b), proj(c));
-    let pp = proj(ray.origin);
-    // Exact projected-area sign (inclusion consistency
-    // anchor): zero means edge-on in projection.
-    let total_sign = orient2d_sign(pa, pb, pc);
-    if total_sign == 0 {
+    let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let (origin, direction) = (wide(ray.origin), wide(ray.direction));
+    let [a, b, c] = [a, b, c].map(|p| minus(wide(p), origin));
+    let volumes = [(b, c), (c, a), (a, b)].map(|(from, to)| dot(direction, cross(from, to)));
+    if volumes.iter().any(|v| *v < 0.0) && volumes.iter().any(|v| *v > 0.0) {
         return None;
     }
-    let orient_f64 = |u: Point, v: Point, w: Point| -> f64 {
-        (f64::from(v.x) - f64::from(u.x)) * (f64::from(w.y) - f64::from(u.y))
-            - (f64::from(v.y) - f64::from(u.y)) * (f64::from(w.x) - f64::from(u.x))
-    };
-    let total = orient_f64(pa, pb, pc);
-    if total == 0.0 || !total.is_finite() {
+    let total = volumes[0] + volumes[1] + volumes[2];
+    let normal = cross(minus(b, a), minus(c, a));
+    let along = dot(direction, normal);
+    if total == 0.0 || along == 0.0 {
         return None;
     }
-    // Plane parameter in f64: n = (B-A)x(C-A),
-    // t_hit = U/V with U = (A-O).n, V = D.n.
-    let (o, a3, b3, c3) = (
-        (
-            f64::from(ray.origin.x),
-            f64::from(ray.origin.y),
-            f64::from(ray.origin.z),
-        ),
-        (f64::from(a.x), f64::from(a.y), f64::from(a.z)),
-        (f64::from(b.x), f64::from(b.y), f64::from(b.z)),
-        (f64::from(c.x), f64::from(c.y), f64::from(c.z)),
-    );
-    let e1 = (b3.0 - a3.0, b3.1 - a3.1, b3.2 - a3.2);
-    let e2 = (c3.0 - a3.0, c3.1 - a3.1, c3.2 - a3.2);
-    let n = (
-        e1.1 * e2.2 - e1.2 * e2.1,
-        e1.2 * e2.0 - e1.0 * e2.2,
-        e1.0 * e2.1 - e1.1 * e2.0,
-    );
-    let big_u = (a3.0 - o.0) * n.0 + (a3.1 - o.1) * n.1 + (a3.2 - o.2) * n.2;
-    let big_v = f64::from(d.x) * n.0 + f64::from(d.y) * n.1 + f64::from(d.z) * n.2;
-    if big_v == 0.0 || !big_v.is_finite() || !big_u.is_finite() {
-        return None; // parallel to the triangle plane
-    }
-    let t_hit = big_u / big_v;
-    if !t_hit.is_finite() || t_hit < 0.0 {
-        return None;
-    }
-    let t32 = t_hit as f32;
-    if !t32.is_finite() {
-        return None;
-    }
-    // Edge functions at the hit: E_i(t) = E_i0 + t*E_i'.
-    // Classification signs use num_i = E_i0*V + U*E_i'
-    // (E_i(t_hit) = num_i / V): inside iff every num_i*V
-    // is >= 0 (CCW projection) or <= 0 (CW). Exact zero
-    // (ray through the edge in exact arithmetic) counts
-    // as inside for both adjacent triangles: coverage is
-    // watertight, double-hits resolve by caller tie-break.
-    let d2 = proj(d);
-    let edges = [(pb, pc), (pc, pa), (pa, pb)];
-    let mut bary = [0f64; 3];
-    for (i, &(j, k)) in edges.iter().enumerate() {
-        let e0 = orient_f64(j, k, pp);
-        let deriv = (f64::from(k.x) - f64::from(j.x)) * f64::from(d2.y)
-            - (f64::from(k.y) - f64::from(j.y)) * f64::from(d2.x);
-        let num = e0 * big_v + big_u * deriv;
-        let signed = num * big_v;
-        if !signed.is_finite() {
-            return None;
-        }
-        let inside = if total_sign > 0 {
-            signed >= 0.0
-        } else {
-            signed <= 0.0
-        };
-        if !inside {
-            return None;
-        }
-        bary[i] = (e0 + t_hit * deriv) / total;
-    }
-    Some((t32, [bary[0] as f32, bary[1] as f32, bary[2] as f32]))
+    let t = dot(a, normal) / along;
+    let weights = volumes.map(|v| (v / total) as f32);
+    let t32 = t as f32;
+    (t >= 0.0 && t32.is_finite() && weights.iter().all(|w| w.is_finite())).then_some((t32, weights))
 }
 
 /// Exact sign of the 3D orientation determinant
@@ -2776,6 +2699,28 @@ mod tests {
                 got.distance_to(expect) <= 1e-4 * (1.0 + expect.length()),
                 "param {param}: {got:?} vs {expect:?}"
             );
+        }
+    }
+
+    /// Triangles that hold an axis are met from any side.
+    #[test]
+    fn grazing_rays_meet_floors_and_walls() {
+        let p = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        let turns: [fn(Vec3) -> Vec3; 3] = [
+            |v| v,
+            |v| Vec3::new(v.y, v.z, v.x),
+            |v| Vec3::new(v.z, v.x, v.y),
+        ];
+        for turned in turns {
+            let [a, b, c] = [p(-5.0, 0.0, 5.0), p(5.0, 0.0, 5.0), p(0.0, 0.0, -9.0)].map(turned);
+            for eye in [p(0.0, 5.0, 7.0), p(0.3, 0.2, 9.0), p(9.0, 1.0, 0.5)] {
+                let place = p(0.2, 0.0, 0.4);
+                let ray = Ray3D::new(turned(eye), turned(place - eye));
+                let (t, weights) = ray_triangle_watertight(&ray, a, b, c).expect("in the middle");
+                assert!((t - 1.0).abs() < 1e-5, "{t}");
+                let found = a * weights[0] + b * weights[1] + c * weights[2];
+                assert!((found - turned(place)).length() < 1e-4, "{found:?}");
+            }
         }
     }
 }
